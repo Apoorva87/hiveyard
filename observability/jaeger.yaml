@@ -1,0 +1,40 @@
+# Jaeger 2.23.0. The named Badger volume is writable by uid 10001.
+extensions:
+  jaeger_storage:
+    backends:
+      hiveyard:
+        badger:
+          ephemeral: false
+          directories:
+            keys: /var/lib/jaeger
+            values: /var/lib/jaeger
+          ttl:
+            spans: 168h
+  jaeger_query:
+    storage:
+      traces: hiveyard
+    http:
+      endpoint: 0.0.0.0:16686
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch: {}
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: hiveyard
+
+service:
+  extensions: [jaeger_storage, jaeger_query]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]
