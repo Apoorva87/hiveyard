@@ -43,12 +43,34 @@ case $1 in
 build)
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
-    git -C "$work" init -q
-    git -C "$work" fetch -q --depth 1 https://github.com/garrytan/gbrain.git "$GBRAIN_COMMIT"
-    git -C "$work" checkout -q --detach FETCH_HEAD
-    [[ $(git -C "$work" rev-parse HEAD) == "$GBRAIN_COMMIT" ]]
-    (cd "$work" && container build --platform linux/arm64 --build-arg "BUN_IMAGE=$BUN_IMAGE" \
-        -f tests/docker/Dockerfile -t "$image" .)
+    source_dir="$work/source"
+    git init -q "$source_dir"
+    git -C "$source_dir" fetch -q --depth 1 https://github.com/garrytan/gbrain.git "$GBRAIN_COMMIT"
+    git -C "$source_dir" checkout -q --detach FETCH_HEAD
+    [[ $(git -C "$source_dir" rev-parse HEAD) == "$GBRAIN_COMMIT" ]]
+    build_image() (
+        cd "$source_dir"
+        container build --platform linux/arm64 --build-arg "BUN_IMAGE=$BUN_IMAGE" \
+            -f tests/docker/Dockerfile -t "$image" .
+    )
+    if ! build_image 2>&1 | tee "$work/build.log"; then
+        grep -Fq 'Rosetta is not installed' "$work/build.log" || exit 1
+        config="${XDG_CONFIG_HOME:-$HOME/.config}/container/config.toml"
+        if [[ ! -e "$config" && ! -L "$config" ]]; then
+            printf 'Apple Container requested Rosetta. Disable Rosetta for this Mac login’s image builder in %s? [y/N] ' "$config"
+            IFS= read -r reply
+            case "$reply" in [yY]|[yY][eE][sS]) ;; *) exit 1 ;; esac
+            mkdir -p "$(dirname "$config")"
+            # noclobber preserves a configuration created concurrently.
+            (set -C; printf '[build]\nrosetta = false\n' > "$config")
+        fi
+        container system start
+        container system property list --format json | jq -e '.build.rosetta == false' >/dev/null || {
+            printf 'Set rosetta = false under [build] in %s, then run container system start and retry.\n' "$config" >&2
+            exit 1
+        }
+        build_image
+    fi
     digest=$(manifest_digest)
     [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
     digest_file=$(mktemp "$private/.gbrain-image.XXXXXX")

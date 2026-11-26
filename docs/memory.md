@@ -8,6 +8,8 @@ The build command records the resulting Linux/arm64 manifest digest at `${HIVEYA
 
 Start Apple Container, then run from the repository root in an owner's terminal.
 
+Apple Container 1.3.1 enables Rosetta by default for its BuildKit VM. If the VM reports “Rosetta is not installed,” the build offers to create a per-user configuration with `[build]` and `rosetta = false`. It preserves existing files, runs `container system start` to refresh the configuration, and checks the effective value before retrying the same ARM64 build once. For an existing configuration, set that key in its build section if required. The relay and its volumes stay in place. [Apple builder settings](https://github.com/apple/container/blob/1.3.1/docs/container-system-config.md#build) · [Pinned configuration load](https://github.com/apple/container/blob/1.3.1/Sources/ContainerCommands/System/SystemStart.swift)
+
 ```sh
 infra/apple-container/memory/service build
 infra/apple-container/memory/service provision
