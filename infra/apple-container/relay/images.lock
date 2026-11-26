@@ -7,3 +7,7 @@ BUZZ_REDIS_IMAGE=docker.io/library/redis@sha256:52d1ea8a654b10f06af3ecda4e9dbcd0
 BUZZ_SILO_IMAGE=docker.io/pgsty/silo@sha256:1ff329e4507f742a8437f1773d43cf6adb0131477074dd45c770d1a1db19e99c
 BUZZ_MC_IMAGE=docker.io/pgsty/mc@sha256:c44abbbd8f1b31ecfcc3aa71c210645a104c4f6f515baf85be37ab7ca4fb520d
 BUZZ_CADDY_IMAGE=docker.io/library/caddy@sha256:9ee998103a2bc0d4392bbe9738b4069da1562d6920b3cd8088cfd098a8270120
+
+# Optional one-time owner key generator, macOS arm64 nodb release.
+NAK_VERSION=v0.22.3
+NAK_SHA256=f80e2a219177336a3fa5e676e0448941b8f27ecc1c37dcb732bba5502b3a1358

@@ -4,13 +4,18 @@ Use Apple Container 1.3.1 on an Apple Silicon Mac, Bash, jq, OpenSSL, and curl. 
 
 ## First launch
 
-1. Start the Apple Container system. In native Buzz, open **Buzz → Identity** and copy the human owner's 64-character hexadecimal **public** key. The relay grants that identity owner membership at startup.
-2. From this directory, run the commands below. Replace the quoted placeholder. The first command creates the private operator file exactly once. Preserve it across restarts. `HIVEYARD_RELAY_STATE` selects an alternative private directory outside the checkout. The default is `${XDG_STATE_HOME:-$HOME/.local/state}/hiveyard/relay`.
-3. Trust the public certificate for the relay hostname on the Mac and open the HTTPS community address in Buzz. Approve these actions in the owner's session. The launcher checks TLS with an explicit CA file before trust installation.
+Run the commands in this section from `infra/apple-container/relay/`. Start with the owner's identity. A fresh self-hosted Buzz installation discovers the online community before it offers a private-key import, so generate the owner key before launching the relay.
+
+**Fresh owner.** Run `./relay.sh init-new`. This fetches the pinned macOS ARM64 NAK utility, verifies its SHA-256, then runs its local key-generation and derivation commands. It initializes the closed relay with the public key and saves the matching private import file as `owner-key.txt` (mode 0600) in the private operator directory. To initialize fully offline, point `HIVEYARD_NAK` at a predownloaded executable copy of the same release asset. The command checks the same digest for both paths. [NAK release](https://github.com/fiatjaf/nak/releases/tag/v0.22.3)
+
+**Existing owner.** Run `./relay.sh init 'your-64-character-lowercase-hex-public-key'` instead. A signed-in Buzz owner can copy this value from **Buzz → Identity**. Keep the matching private key in the owner's custody.
+
+Both init commands preserve existing relay configuration. `HIVEYARD_RELAY_STATE` selects an alternative private directory outside the checkout. Preserve the operator files and the owner's private key across restarts. Keep the private key out of agent workspaces, containers and transcripts.
+
+Start the services, inspect the CA fingerprint and trust that CA for the relay hostname in the owner's macOS login. Replace `localhost` in the trust command if the configuration uses a custom hostname.
 
 ```sh
 container system start
-./relay.sh init 'replace-with-64-hex-public-key'
 ./relay.sh up
 
 relay_state=${HIVEYARD_RELAY_STATE:-${XDG_STATE_HOME:-"$HOME/.local/state"}/hiveyard/relay}
@@ -18,6 +23,8 @@ openssl x509 -in "$relay_state/root.crt" -noout -fingerprint -sha256
 security add-trusted-cert -r trustRoot -p ssl -s localhost \
   -k "$HOME/Library/Keychains/login.keychain-db" "$relay_state/root.crt"
 ```
+
+On first launch of Buzz, enter the relay's HTTPS origin in **Community URL**, select **Continue**, then **I already have a key** if prompted. On **Enter your private key**, choose **Browse** and select the private `owner-key.txt`. Use **⌘⇧G** in the picker to navigate to the private operator directory. Confirm the identity preview and complete the community join. Preserve the owner's key in a protected backup. [Buzz first-run identity flow](https://github.com/block/buzz-app/blob/v1.0.6/docs/identity.md)
 
 The default community is **https://localhost:8443**. The launcher enables relay membership checks and authenticated requests. The human and each Buzz-managed agent keep their own identities. Use Buzz's native membership and agent setup to admit them. The desktop Join field accepts secure origins. [Desktop origin parser](https://github.com/block/buzz-app/blob/v1.0.6/src/features/communities/destination.ts)
 

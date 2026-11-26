@@ -10,19 +10,23 @@ label=org.hiveyard.service
 services=(pg redis silo relay tls)
 
 die() { echo "$*" >&2; exit 1; }
-usage() { die "Usage: $0 {init OWNER_HEX_PUBLIC_KEY|up|down|check|status|logs {pg|redis|silo|relay|tls}}"; }
+usage() { die "Usage: $0 {init-new|init OWNER_HEX_PUBLIC_KEY|up|down|check|status|logs {pg|redis|silo|relay|tls}}"; }
 name() { echo "hiveyard-buzz-$1"; }
 
-init() {
-    [[ $1 =~ ^[0-9a-f]{64}$ && ! $1 =~ ^0+$ ]] || die "Supply the Buzz owner's lowercase hex public key."
-    local host=${HIVEYARD_RELAY_HOST:-localhost}
-    [[ $host =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "Use a lowercase DNS hostname."
+prepare_init() {
     mkdir -p "$state"
     local root physical_state
     root=$(cd "$here/../../.." && pwd -P)
     physical_state=$(cd "$state" && pwd -P)
     case "$physical_state/" in "$root/"*) die "Choose private relay storage outside the checkout." ;; esac
     [[ ! -e "$state/relay.env" ]] || die "Existing relay.env retained."
+}
+
+init() {
+    [[ $1 =~ ^[0-9a-f]{64}$ && ! $1 =~ ^0+$ ]] || die "Supply the Buzz owner's lowercase hex public key."
+    local host=${HIVEYARD_RELAY_HOST:-localhost}
+    [[ $host =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "Use a lowercase DNS hostname."
+    prepare_init
     local draft
     draft=$(mktemp "$state/.relay.env.XXXXXX")
     trap 'rm -f "$draft"' RETURN
@@ -37,6 +41,34 @@ init() {
     ln "$draft" "$state/relay.env" || die "Could not install relay.env. Existing credentials were retained."
     echo "Saved private operator configuration in $state/relay.env"
 }
+
+init_new() (
+    prepare_init
+    local key="$state/owner-key.txt" scratch nak digest owner
+    scratch=$(mktemp -d "$state/.owner.XXXXXX")
+    trap 'rm -rf "$scratch"' EXIT
+    if [[ -n ${HIVEYARD_NAK:-} ]]; then
+        nak=$HIVEYARD_NAK
+    else
+        nak=$scratch/nak
+        curl -fsS --retry 2 --proto '=https' --proto-redir '=https' -L \
+            "https://github.com/fiatjaf/nak/releases/download/$NAK_VERSION/nak-nodb-$NAK_VERSION-darwin-arm64" -o "$nak"
+    fi
+    digest=$(shasum -a 256 "$nak")
+    [[ ${digest%% *} == "$NAK_SHA256" ]] || die "Owner key utility checksum mismatch."
+    if [[ $nak == "$scratch/nak" ]]; then chmod 700 "$nak"; fi
+    if [[ ! -e $key ]]; then
+        { "$nak" key generate | "$nak" encode nsec > "$scratch/owner-key.txt"; } 2>/dev/null ||
+            die "Could not generate the owner key."
+        ln "$scratch/owner-key.txt" "$key" || die "Owner key already exists. Retry to use it."
+    fi
+    [[ -f $key && ! -L $key && -O $key && $(stat -f '%Lp' "$key") == 600 ]] ||
+        die "Expected a private owner-key.txt file owned by this user (mode 0600)."
+    # An interrupted run reuses the existing import file. Keep keys off argv and terminal output.
+    owner=$("$nak" key public < "$key" 2>/dev/null) || die "Could not derive the owner public key."
+    init "$owner"
+    echo "After starting and trusting the relay, use Buzz's file picker to import $key"
+)
 
 load_config() {
     [[ -r "$state/relay.env" ]] || die "Run init with the owner's Buzz public key first."
@@ -166,6 +198,7 @@ check() {
 }
 
 case ${1:-} in
+    init-new) [[ $# == 1 ]] || usage; init_new ;;
     init) [[ $# == 2 ]] || usage; init "$2" ;;
     up) up ;;
     check) check ;;
