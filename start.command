@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 root=$PWD
 . ./versions.lock
 . checks/output.sh
+. config/buzz/relay-trust.sh
 case "$#:${1:-}" in
     0:|1:--full) mode=full; total=6 ;;
     1:--core) mode=core; total=3 ;;
@@ -40,22 +41,22 @@ done_step 'TLS readiness from the Mac and the Linux client'
 begin trust 'Verify the community certificate using macOS trust'
 host=$(sed -n 's/^HIVEYARD_RELAY_HOST=//p' "$state/relay.env")
 origin="https://$host:8443"
-trust_probe() { /usr/bin/curl --disable --noproxy '*' --fail --silent --max-time 8 "$origin/_readiness" -o /dev/null; }
 trust_status=0
-trust_probe || trust_status=$?
-if [[ "$trust_status" -eq 60 ]]; then
-    openssl x509 -in "$state/root.crt" -noout -fingerprint -sha256
-    report ask relay "Trust this relay certificate for $host in your login keychain? [y/N]"
+relay_trust_probe "$origin" || trust_status=$?
+if [[ $trust_status == 60 ]]; then
+    keychain="$HOME/Library/Keychains/login.keychain-db"
+    relay_trust_install_needed "$origin" "$state/root.crt" "$keychain" || exit 1
+    /usr/bin/openssl x509 -in "$state/root.crt" -noout -fingerprint -sha256
+    report ask trust "Trust this certificate for $host in your login keychain? [y/N]"
     IFS= read -r trust
     case "$trust" in
         [yY]|[yY][eE][sS])
-            security add-trusted-cert -r trustRoot -p ssl -s "$host" \
-                -k "$HOME/Library/Keychains/login.keychain-db" "$state/root.crt"
-            trust_probe || { report fail trust "The Mac still cannot verify $origin."; exit 1; } ;;
+            /usr/bin/security add-trusted-cert -r trustRoot -p ssl -s "$host" -k "$keychain" "$state/root.crt"
+            relay_trust_probe "$origin" || { report fail trust 'macOS still cannot verify relay readiness. Inspect the hostname and login-keychain trust.'; exit 1; } ;;
         *) report skip trust 'Relay is running. Complete certificate trust before joining Buzz.'; exit 1 ;;
     esac
-elif [[ "$trust_status" -ne 0 ]]; then
-    report fail trust "The Mac could not reach $origin (curl exit $trust_status). Check DNS and relay readiness."
+elif [[ $trust_status != 0 ]]; then
+    report fail trust 'Inspect the reported network or HTTP error before changing certificate trust.'
     exit 1
 fi
 done_step "macOS verified $origin"

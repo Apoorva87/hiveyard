@@ -12,7 +12,9 @@ Run the commands in this section from `infra/apple-container/relay/`. Start with
 
 Both init commands preserve existing relay configuration. `HIVEYARD_RELAY_STATE` selects an alternative private directory outside the checkout. Preserve the operator files and the owner's private key across restarts. Keep the private key out of agent workspaces, containers and transcripts.
 
-Start the services, inspect the CA fingerprint and trust that CA for the relay hostname in the owner's macOS login. Replace `localhost` in the trust command if the configuration uses a custom hostname.
+The launcher checks the HTTPS readiness endpoint using Apple's URLSession client in the owner's macOS login. It requires HTTP 200 for the configured hostname and disables redirects. If the issuer is untrusted, it verifies the same endpoint with the exported CA and checks the login keychain before offering to install the hostname-specific trust. A connection error or an inaccessible keychain stops that step. Retry from Terminal.app with the owner's login keychain available.
+
+For manual setup, start the services and inspect the CA fingerprint. If this CA needs trust, install it for the configured relay hostname. Replace `localhost` in the trust command when using a custom hostname.
 
 ```sh
 container system start
