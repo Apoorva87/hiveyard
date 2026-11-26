@@ -9,11 +9,12 @@ case "${1:-}" in
   start)
     . "$here/../versions.lock"
     container system status >/dev/null
-    if container inspect "$name" >/dev/null 2>&1; then
+    if details=$(container inspect "$name" 2>/dev/null); then
+      if [ "$(printf '%s' "$details" | jq -er '.[0].status.state')" = running ]; then exit 0; fi
       exec container start "$name"
     fi
     if ! container network inspect "$network" >/dev/null 2>&1; then
-      container network create "$network"
+      container network create --internal "$network"
     fi
     # A named ext4 volume starts root-owned. Prepare it before Badger takes its lock.
     container run --rm --platform linux/arm64 --user 0:0 \

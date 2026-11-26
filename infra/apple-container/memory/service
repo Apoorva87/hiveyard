@@ -35,7 +35,13 @@ build)
     [[ $(git -C "$work" rev-parse HEAD) == "$GBRAIN_COMMIT" ]]
     (cd "$work" && container build --platform linux/arm64 --build-arg "BUN_IMAGE=$BUN_IMAGE" \
         -f tests/docker/Dockerfile -t "$image" .)
-    container image inspect "$image" > "$private/gbrain-image-inspect.json"
+    digest=$(container image inspect "$image" | jq -er \
+        '.[0].variants[] | select(.platform.os == "linux" and .platform.architecture == "arm64") | .digest')
+    [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+    digest_file=$(mktemp "$private/.gbrain-image.XXXXXX")
+    printf '%s\n' "$digest" > "$digest_file"
+    mv "$digest_file" "$private/gbrain-$GBRAIN_COMMIT.arm64.digest"
+    printf 'Built %s (%s)\n' "$image" "$digest"
     ;;
 provision)
     stopped

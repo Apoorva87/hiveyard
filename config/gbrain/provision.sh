@@ -15,6 +15,7 @@ gb() {
 if [ ! -f "$GBRAIN_HOME/.gbrain/config.json" ]; then
     gb init --pglite --no-embedding
 fi
+gb config set search.mcp_keyword_only true
 
 # The CLI rejects duplicate source/member names. Fail on ambiguous partial setup.
 for source in shared-core project-smoke agent-coordinator agent-builder; do

@@ -4,6 +4,8 @@ Hiveyard builds GBrain's checked-in Bun image recipe from the commit in `version
 
 ## First run
 
+The build command records the resulting Linux/arm64 manifest digest at `${HIVEYARD_PRIVATE_DIR:-$HOME/.hiveyard}/gbrain-COMMIT.arm64.digest`. Keep it with the run record. Rebuilding a source pin can change the manifest when the upstream recipe installs OS packages.
+
 Start Apple Container, then run from the repository root in an owner's terminal.
 
 ```sh
@@ -14,7 +16,7 @@ curl -fsS 'http://127.0.0.1:3131/health?deep=1'
 checks/memory.py
 ```
 
-Provisioning initializes a fresh PGLite with embeddings disabled. Team sources are database-only and unfederated. The server uses its native keyword search and explicit page writes. Initial provisioning runs while the service is stopped. For later changes, stop it for native CLI administration or use its authenticated owner dashboard. [PGLite administration](https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/docs/guides/remote-mcp.md)
+Provisioning initializes a fresh PGLite with embeddings disabled. Team sources are database-only and unfederated. Provisioning sets `search.mcp_keyword_only=true`. The server uses its native keyword search and explicit page writes. Initial provisioning runs while the service is stopped. For later changes, stop it for native CLI administration or use its authenticated owner dashboard. [PGLite administration](https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/docs/guides/remote-mcp.md)
 
 | Private credential | Reads | Writes |
 |---|---|---|

@@ -1,0 +1,15 @@
+# Shell assignments sourced by the launch and verification scripts. Public data only.
+APPLE_CONTAINER_VERSION=1.3.1
+BUZZ_VERSION=1.0.6
+BUZZ_COMMIT=be9373d0ad838b05cf3d89020de27bfedea7dec9
+BUZZ_APP_ARCHIVE_SHA256=7c9a39494242edda02c4bc1817d3cdbbaf8800fb891a7fc0412c04fd0ac214ec
+BUZZ_CLI_COMMIT=630922a9e1f891380a61f5b7d726d05ca948cc64
+# The relay and its dependencies have a deployment-specific lock in infra/apple-container/relay/images.lock.
+GBRAIN_VERSION=0.60.772.0
+GBRAIN_COMMIT=d12c584e087952cf48a170ce36011e0370ab9e27
+# Bun 1.4.4 and Jaeger 2.23.0, Linux/arm64 manifests.
+BUN_IMAGE=docker.io/oven/bun@sha256:f2b798e7ce1c056cd2149a6be7f014b3fde68a0c7165a3011ce3896e8404a6cd
+JAEGER_IMAGE=docker.io/jaegertracing/jaeger@sha256:c8c9a90a7cd02710a9ba7406ebab7126017da76a7b77724b2725184eab418455
+# PATH versions on this Mac. Buzz manages additional copies and checks them for updates.
+HOST_CLAUDE_VERSION=2.1.332
+HOST_CODEX_VERSION=0.172.0

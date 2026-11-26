@@ -59,7 +59,7 @@ def expect_denial(tokens, role, tool, **arguments):
         if error.code == "permission_denied":
             return
         raise
-    raise RuntimeError(f"{role} unexpectedly succeeded at {tool} in {arguments['source_id']}")
+    raise RuntimeError(f"{role} unexpectedly succeeded at the restricted {tool} call")
 
 
 def read(tokens, role, source, slug, marker):
@@ -134,6 +134,11 @@ def main():
             raise RuntimeError("Shared revision did not advance")
     for role in ("builder", "coordinator"):
         read(tokens, role, "shared-core", slug, evidence)
+    results = call(tokens, "builder", "search", query=run_id, match="keyword",
+                   source_ids=["shared-core"], fields="full")
+    if not any(row.get("source_id") == "shared-core" and row.get("slug") == slug for row in results):
+        raise RuntimeError("Keyword search did not return the shared fixture")
+    expect_denial(tokens, "builder", "search", query=run_id, source_ids=["agent-coordinator"])
     print(f"Verified agent grants and shared promotion for {run_id}")
 
 

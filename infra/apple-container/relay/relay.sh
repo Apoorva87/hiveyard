@@ -18,6 +18,10 @@ init() {
     local host=${HIVEYARD_RELAY_HOST:-localhost}
     [[ $host =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "Use a lowercase DNS hostname."
     mkdir -p "$state"
+    local root physical_state
+    root=$(cd "$here/../../.." && pwd -P)
+    physical_state=$(cd "$state" && pwd -P)
+    case "$physical_state/" in "$root/"*) die "Choose private relay storage outside the checkout." ;; esac
     [[ ! -e "$state/relay.env" ]] || die "Existing relay.env retained."
     local draft
     draft=$(mktemp "$state/.relay.env.XXXXXX")

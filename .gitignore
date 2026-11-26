@@ -1,0 +1,15 @@
+.DS_Store
+.local/
+.private/
+.env
+.env.*
+!.env.example
+relay.env
+__pycache__/
+*.pyc
+*.token
+*.pem
+*.key
+*.jsonl
+*.gbrain-backup
+auth.json
