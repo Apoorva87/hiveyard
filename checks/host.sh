@@ -1,40 +1,57 @@
 #!/bin/bash
-# Read-only. Authentication status is filtered before printing.
+# Read-only. Report subscription state without account identifiers.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/versions.lock"
+. "$root/config/buzz/runtime.sh"
+. "$root/checks/output.sh"
 failed=0
 check() {
-  local label=$1
-  shift
-  if "$@" >/dev/null 2>&1; then
-    printf 'ok       %s\n' "$label"
-  else
-    printf 'failed   %s\n' "$label"
-    failed=1
-  fi
+    local label=$1
+    shift
+    if "$@" >/dev/null 2>&1; then report pass host "$label"
+    else report fail host "$label"; failed=1; fi
 }
 check 'Apple Silicon Mac' test "$(uname -sm)" = 'Darwin arm64'
-container_version() { container --version | grep -Fq "version $APPLE_CONTAINER_VERSION ("; }
-claude_plan() { claude auth status --json | jq -e '.loggedIn and .authMethod == "claude.ai" and .apiProvider == "firstParty"'; }
-codex_plan() { codex login status 2>&1 | grep -Fq 'Logged in using ChatGPT'; }
+container_version() { [[ $(container --version) == *"version $APPLE_CONTAINER_VERSION ("* ]]; }
 check "Apple Container $APPLE_CONTAINER_VERSION" container_version
 check 'Apple Container API ready' container ls --all
-check "PATH Claude Code $HOST_CLAUDE_VERSION" test "$(claude --version 2>/dev/null)" = "$HOST_CLAUDE_VERSION (Claude Code)"
-check "PATH Codex $HOST_CODEX_VERSION" test "$(codex --version 2>/dev/null)" = "codex-cli $HOST_CODEX_VERSION"
-check 'Claude plan login' claude_plan
-check 'Codex ChatGPT login' codex_plan
-app=${BUZZ_APP:-/Applications/Buzz.app}
-if [ -z "${BUZZ_APP:-}" ] && [ ! -d "$app" ]; then app="$root/.local/Buzz.app"; fi
-check "Buzz desktop $BUZZ_VERSION" test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null)" = "$BUZZ_VERSION"
-check 'Buzz code signature' codesign --verify --deep --strict "$app"
-for harness in claude-code codex; do
-  current="$HOME/Library/Application Support/Buzz/$harness/current"
-  if [ -f "$current" ] && grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' "$current"; then
-    printf 'managed  %s %s\n' "$harness" "$(cat "$current")"
-  else
-    printf 'missing  Buzz-managed %s release\n' "$harness"
-    failed=1
-  fi
+
+path_version() {
+    local name=$1 expected=$2 actual
+    if ! actual=$("$name" --version 2>/dev/null); then
+        report warn host "PATH $name unavailable"
+    elif [[ "$actual" != "$expected" ]]; then
+        if [[ $actual =~ [0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            report warn host "PATH $name reports ${BASH_REMATCH[0]} (recorded $expected)"
+        else report warn host "PATH $name version output differs from $expected"; fi
+    else report pass host "PATH $expected"; fi
+}
+path_version claude "$HOST_CLAUDE_VERSION (Claude Code)"
+path_version codex "codex-cli $HOST_CODEX_VERSION"
+if command -v claude >/dev/null; then check 'PATH Claude subscription login' claude_plan claude; fi
+if command -v codex >/dev/null; then check 'PATH Codex ChatGPT login' codex_plan codex; fi
+
+app=${BUZZ_APP:-"$root/.local/Buzz.app"}
+if [[ -d $app ]]; then
+    version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null)
+    if [[ $version == "$BUZZ_VERSION" ]]; then report pass host "Buzz desktop $version"
+    else report warn host "Buzz app version differs from $BUZZ_VERSION at $app"; fi
+    check 'Buzz signature, publisher and bundle identity' codesign --verify --deep --strict \
+        -R='identifier "xyz.block.buzz.desktop" and anchor apple generic and certificate leaf[subject.OU] = "EYF346PHUG"' "$app"
+else
+    report fail host "Buzz app missing at $app"; failed=1
+fi
+for runtime in claude codex; do
+    if ! binary=$(managed_binary "$runtime"); then
+        report fail host "Buzz-managed $runtime release missing or invalid. Install it in Buzz Agent setup."
+        failed=1
+        continue
+    fi
+    report pass host "Buzz-managed $runtime executable $binary"
+    if [[ $runtime == claude ]]; then check 'Managed Claude subscription login' claude_plan "$binary"
+    elif [[ -d "$buzz_data/codex-home" ]]; then
+        CODEX_HOME="$buzz_data/codex-home" check 'Managed Codex ChatGPT login' codex_plan "$binary"
+    else report fail host 'Buzz-managed Codex home missing'; failed=1; fi
 done
 exit "$failed"
