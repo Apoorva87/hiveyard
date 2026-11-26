@@ -3,9 +3,9 @@
 Use a private Buzz room and synthetic fixtures. Keep this checkout as the trusted source of the checker. Create a separate worktree and a planning folder in the team account. Run these commands from the repository root and select the respective folders in Buzz.
 
 ```sh
-lab="$HOME/hiveyard-smoke"
+lab="$PWD/.local/handoff"
 mkdir -p "$lab/planning"
-git worktree add --detach "$lab/builder" HEAD
+if [ ! -e "$lab/builder" ]; then git worktree add --detach "$lab/builder" HEAD; fi
 ```
 
 ## One root, two agents, one human intervention
@@ -29,7 +29,20 @@ Record an outcome for each step. `checks/memory.py` independently verifies the n
 
 Keep one private record per attempt. Include the Buzz root and handoff event IDs, agent identities, managed CLI versions, session and tool IDs, artifact path and SHA-256, memory receipt and revision, observed trace/span IDs, human intervention, and outcome. Record the runtime's reported usage only when available. Mark unavailable read payloads, unresumable sessions and missing trace links explicitly.
 
-The Hermes trial opens after the local pair completes this sequence. Its evidence must include its own official login, separate Buzz identity and GBrain grant, a returned artifact, and independent start/stop. Evaluate OpenClaw only for a distinct capability. The macOS VM remains a separate optional track.
+Copy this table for each real Buzz root and attempt number. Only mark a row verified after capturing its signed event ID, artifact or transcript hash, or native memory receipt. Cross-check the content attached to that identifier. Use a Jaeger link only when the trace matches the native session or request.
+
+| Step | Status | Evidence to capture | Trace |
+| --- | --- | --- | --- |
+| Coordinator assignment | Pending | Signed event and receiving session prompt | unlinked |
+| Builder draft | Pending | Reply event and draft SHA-256 | unlinked |
+| Human intervention | Pending | Owner's signed instruction in the same thread | unlinked |
+| Builder revision | Pending | Revised artifact SHA-256 and reply event | unlinked |
+| Review | Pending | Verifier output matching the returned hash and review event | unlinked |
+| Model-issued memory promotion | Pending | Proposal event, shared source, slug, receipt and revision | unlinked |
+| Interrupted turn and recovery | Pending | Native session, last tool record hash and terminal state | unlinked |
+| Operator memory exercise | Pending in the live service | Operator's own run ID and receipt on this deployment | unlinked |
+
+The standalone grant check proves what the server enforces for each bearer. The local agents can read all four bearer files under the same macOS login if their unrestricted shell tools choose to. These runs can demonstrate cooperative credential use. OS-level isolation is necessary to enforce separation against a hostile local peer.
 
 ## Evidence from the setup Mac
 
@@ -37,11 +50,12 @@ These checks used synthetic fixtures on November 25–26, 2026. The first Buzz t
 
 | Check | Observed result |
 | --- | --- |
-| Native CLI subscriptions | Codex returned the expected answer using ChatGPT sign-in. Claude reported a first-party Pro login, but its noninteractive turn returned “Not logged in.” |
+| Native CLI subscriptions | Codex returned the expected answer using ChatGPT sign-in. Claude reported a first-party subscription login, but its noninteractive turn failed authentication. Neither Buzz-managed executable was present during these checks. |
 | GBrain authorization and receipts | The pinned Express MCP handler processed real bearer credentials against PGLite using an in-process request transport. Each agent could read its own write and received an explicit denial for the peer's private page. GBrain denied the builder's shared write and private cross-source search. Both agents read the curator’s revised shared fact and its evidence. |
 | GBrain recovery | A new process reopened the database and passed the same read-only smoke run. The curator recovered its original receipt. The builder could not retrieve that receipt, and a stale curator update returned `revision_conflict` with the committed page intact. A full GBrain archive restored into a fresh destination contained the revised shared fact and both private fixtures. |
 | Native memory evidence | Smoke run `bd778a777c2742fba5fdfd150ce92241`, final shared receipt `c0534df7-be88-47ea-af21-f9abd191c7b6`, revision `3a025a30-7ab6-477e-a4fb-7346bf909250`. These IDs belong to the disposable test brain. |
 | Apple Container and relay | The owner's launcher initialized the private bucket and matching Buzz identity. The relay passed TLS readiness from the Mac and a Linux client. A second Mac request verified the exported CA and received HTTP 200. |
+| Native desktop discovery | Before macOS trusted the relay certificate, the staged Buzz 1.0.6 app reported “Could not reach the relay.” Discovery after trust and a live WSS message are pending. |
 | GBrain image | The BuildKit VM started after the owner disabled Rosetta. Its first ARM64 build reached the CLI smoke check and failed because the image lacked `src/cli.ts`. The corrected build context contains the pinned entry point, and the extracted source passed the same command on macOS. |
 | Tracing | The native Jaeger binary validated its configuration and reopened its Badger files. |
 

@@ -1,0 +1,14 @@
+#!/bin/bash
+# Send one native tools/call with the caller's assigned grant. Read arguments from stdin.
+set -euo pipefail
+[[ $# == 1 && -n "$1" ]] || { echo "Usage: $0 TOOL < arguments.json" >&2; exit 2; }
+: "${ROLE_TOKEN_FILE:?set ROLE_TOKEN_FILE to the calling agent’s assigned bearer file}"
+[[ -s "$ROLE_TOKEN_FILE" && -r "$ROLE_TOKEN_FILE" ]] || { echo 'Cannot read the assigned bearer file.' >&2; exit 1; }
+rpc=$(jq -cse --arg tool "$1" --arg id "$(uuidgen)" '
+    if length == 1 and (.[0] | type) == "object" then
+        {jsonrpc: "2.0", id: $id, method: "tools/call", params: {name: $tool, arguments: .[0]}}
+    else error("expected one JSON object on stdin") end')
+printf '%s' "$rpc" | curl --disable --noproxy '*' --silent --show-error --fail-with-body --max-time 35 \
+    --variable "role@$ROLE_TOKEN_FILE" --expand-header 'Authorization: Bearer {{role:trim}}' \
+    -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' \
+    --data-binary @- http://127.0.0.1:3131/mcp

@@ -11,6 +11,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import uuid
+from output import report
 
 URL = "http://127.0.0.1:3131/mcp"
 class LocalEndpoint(HTTPRedirectHandler):
@@ -118,7 +119,7 @@ def main():
             write(tokens, role, source, slug, marker)
         read(tokens, role, source, slug, marker)
         expect_denial(tokens, peer, "get_page", source_id=source, slug=slug, include_content=True)
-        print(f"{peer} denied access to {source}")
+        report("pass", "memory", f"{peer} denied access to {source}")
     # This synthetic public fact carries no private evidence or link to a private page.
     shared = f"Hiveyard shared smoke {run_id}"
     evidence = f"Evidence: accepted synthetic team fixture {run_id}."
@@ -139,11 +140,13 @@ def main():
     if not any(row.get("source_id") == "shared-core" and row.get("slug") == slug for row in results):
         raise RuntimeError("Keyword search did not return the shared fixture")
     expect_denial(tokens, "builder", "search", query=run_id, source_ids=["agent-coordinator"])
-    print(f"Verified agent grants and shared promotion for {run_id}")
+    report("pass", "memory", "Verified agent grants and shared promotion")
+    print(f"Keep this memory run ID for the restart check: {run_id}")
 
 
 if __name__ == "__main__":
     try:
         main()
     except (OSError, HTTPError, URLError, ValueError, KeyError, IndexError, StopIteration, RuntimeError) as exc:
-        sys.exit(f"Memory check failed: {exc}")
+        report("fail", "memory", str(exc))
+        sys.exit(1)

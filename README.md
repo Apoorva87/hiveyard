@@ -1,31 +1,60 @@
 # Hiveyard
 
-A Mac workspace where a Claude coordinator and a Codex builder collaborate in a private Buzz thread and use GBrain for scoped memory. Buzz owns the two local runtimes. Apple Container hosts the relay, memory service and trace store.
+Hiveyard configures a Mac to host a Claude coordinator and a Codex builder in a private Buzz room, with scoped project memory in GBrain.
 
-**First milestone is open.** The private relay passed TLS readiness from the Mac and a Linux client. The pinned GBrain server enforced private memory grants, committed a shared promotion, and recovered the evidence after a cold restart and a full archive restoration in an isolated test. Codex completed a ChatGPT-backed CLI task. Claude reports a Pro login, but its noninteractive task returned “Not logged in.” The live two-agent Buzz handoff is still pending. [Acceptance record and remaining live checks](docs/acceptance.md#evidence-from-the-setup-mac)
+## Milestone status
 
-## Bring up the team
+| Check | State |
+| --- | --- |
+| Buzz relay TLS from macOS and a Linux client | Passed |
+| GBrain private grants, shared promotion, cold restart and full restore | Passed in an isolated test of the production handler |
+| Codex subscription turn | Passed with the official PATH CLI |
+| Claude subscription turn | Blocked in this session. The PATH CLI reported a first-party subscription login, then returned “Not logged in” during the turn. |
+| Live GBrain reachability and Jaeger span retention | Pending |
+| Buzz-managed handoff and human intervention | Pending |
 
-Use an Apple Silicon Mac with Apple Container 1.3.1, the official Claude and Codex CLIs, Git, jq and Python 3. Keep the Mac awake and Buzz running during the exercise. Use synthetic team data. The local harnesses can read files accessible to their macOS user. If that login can access sensitive personal memory or its credentials, use a separate team login or an isolated worker for the exercise.
+The acceptance record identifies which program ran each check and where its evidence lives. [Acceptance record](docs/acceptance.md#evidence-from-the-setup-mac)
 
-From the checkout, run `./start.command` at a ready Terminal prompt. You can also double-click **start.command** in Finder. If Oh My Zsh asks about an update while Terminal is opening, answer that question first. If Finder's command lost its leading slash and Terminal exited, open a new tab, wait for the shell prompt, and run `/bin/bash "$HOME/experiments/hiveyard/start.command"` for this checkout.
+## Deployment
 
-At the Hiveyard owner prompt, type `NEW` and press Return for a fresh installation. The launcher generates the key pair, gives the relay the public key and keeps the private key file for Buzz's import step. To reuse an existing Buzz identity, enter its 64-character lowercase hex public key instead. The launcher starts the relay, GBrain and Jaeger, checks reachability and opens Buzz after hostname-specific certificate trust. Run the memory and agent acceptance checks below after setup.
+```mermaid
+flowchart LR
+    subgraph mac["Mac host"]
+        owner["Owner"] --> buzz["Buzz desktop"]
+        buzz --> claude["Coordinator · Claude Code"]
+        buzz --> codex["Builder · Codex"]
+    end
+    subgraph relaynet["hiveyard-buzz network"]
+        caddy["Caddy · 8443"] --> relay["Buzz relay · 3000"]
+        relay --> pg[(PostgreSQL)]
+        relay --> redis[(Redis)]
+        relay --> silo[(Silo object storage)]
+    end
+    subgraph defaultnet["default network"]
+        brain["GBrain · 3131"] --> db[(PGLite volume)]
+    end
+    subgraph tracenet["hiveyard-traces network"]
+        jaeger["Jaeger"] --> badger[(Badger · 7 days)]
+    end
+    buzz <-->|HTTPS and WSS| caddy
+    claude -->|MCP · coordinator grant| brain
+    codex -->|MCP · builder grant| brain
+    claude -.->|OTLP HTTP · 4318| jaeger
+    codex -.->|OTLP HTTP · 4318| jaeger
+    owner -->|Trace UI · 16686| jaeger
+```
 
-1. Confirm `container ls --all` succeeds. Prepare the owner's identity and initialize the relay. An existing owner supplies their 64-character hex **public** key. For a fresh self-hosted installation, `infra/apple-container/relay/relay.sh init-new` creates the key for the later Buzz import. [Relay commands, dependencies and trust](infra/apple-container/relay/README.md)
-2. Start the relay and trust its certificate for its hostname. Stage Buzz with `config/buzz/fetch-desktop.sh` on a fresh checkout. Open `.local/Buzz.app`, choose **Other options**, enter **https://localhost:8443**, then import the matching owner key when prompted. [Native setup](config/buzz/README.md)
-3. Build the locked GBrain source, provision the synthetic team grants and start the service. Run the host and Linux reachability check, then the authenticated memory smoke. Preserve the printed run ID and committed receipts for the recovery exercise. [Memory and backup runbook](docs/memory.md)
+Each agent writes its own `agent-*` source. Both can read `shared-core` and `project-smoke`. The owner assigns a curator credential for a promotion. GBrain enforces the grant presented with each request. On a shared macOS login, either unrestricted runtime can read the other token files. Keep sensitive personal memory and its credentials outside that login.
 
-   ```sh
-   infra/apple-container/memory/service build
-   infra/apple-container/memory/service provision
-   infra/apple-container/memory/service start
-   checks/worker-reachability.sh
-   checks/memory.py
-   ```
+## Quick start
 
-4. Start Jaeger with `observability/jaeger.sh start`. Configure native OTLP export in the team login and relaunch Buzz with the appropriate environment. Validate storage with the synthetic span before looking for spans from an actual agent turn. [Tracing and restart check](observability/README.md)
-5. Sign in to each official runtime. Run `checks/host.sh` and the individual subscription checks. Create the two agents using the role files, then run the handoff, human intervention, review and memory promotion. [Buzz configuration](config/buzz/README.md) · [Live acceptance procedure](docs/acceptance.md)
+Use an Apple Silicon Mac with Apple Container 1.3.1, the official Claude and Codex CLIs, Git, jq and Python 3. Use synthetic team data for the trial. Keep the Mac awake and Buzz running.
+
+1. In a Terminal already at the checkout, wait for the normal shell prompt and run `./start.command --core`. Answer any Oh My Zsh update prompt before entering commands. Type `NEW` for a fresh Buzz owner, or supply your existing owner's 64-character lowercase hex public key. Review the displayed fingerprint when the launcher asks for certificate trust. [Relay setup](infra/apple-container/relay/README.md)
+2. In Buzz, choose **Other options**, enter **https://localhost:8443**, and confirm the private community is found. Import the matching owner key, install the two managed harnesses, and give each agent a small task. Follow the handoff through the human's revision request and the reviewed artifact. [Native setup](config/buzz/README.md) · [Thread acceptance](docs/acceptance.md)
+3. Run `./start.command --full` to add GBrain and Jaeger. Double-clicking **start.command** also selects full startup. Run `checks/memory.py` for the grant and receipt exercise, then follow the recovery drills. [Memory and backup](docs/memory.md) · [Native tracing](observability/README.md)
+
+Use `checks/status.sh` to inspect the seven services and the managed runtimes. Run `./stop.command` for ordinary shutdown. Named volumes and owner credentials persist. The staged desktop app can share the current login’s personal Buzz profile. A dedicated macOS login gives the team a separate profile.
 
 ## Endpoints
 
