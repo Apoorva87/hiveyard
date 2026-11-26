@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Hiveyard</title>
+<meta name="description" content="Commands, endpoints, state locations, repository map and pins.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2.5 27.7 9.25v13.5L16 29.5 4.3 22.75V9.25z' fill='none' stroke='%2317231f' stroke-width='2.4' stroke-linejoin='round'/%3E%3Ccircle cx='12' cy='16' r='2.6' fill='%2317231f'/%3E%3Ccircle cx='20' cy='16' r='2.6' fill='%2317231f'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<div class="shell">
+<header class="rail">
+<a class="mark" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2.5 27.7 9.25v13.5L16 29.5 4.3 22.75V9.25z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><circle cx="12" cy="16" r="2.6" fill="currentColor"/><circle cx="20" cy="16" r="2.6" fill="currentColor"/></svg><span>Hiveyard</span></a>
+<nav class="nav" aria-label="Pages"><a href="index.html">Overview</a><a href="setup.html">Set up</a><a href="concepts.html">Context and memory</a><a href="scenarios.html">Scenarios</a><a href="reference.html" aria-current="page">Reference</a></nav>
+<div class="state-wrap"><p class="state-title">Milestone, November 26 2026</p><ul class="state"><li><span>Relay TLS</span><span class="st st-pass">pass</span></li><li><span>Codex turn</span><span class="st st-pass">pass</span></li><li><span>GBrain grants and restore</span><span class="st st-pass">pass</span></li><li><span>Claude turn</span><span class="st st-blocked">blocked</span></li><li><span>Live handoff</span><span class="st st-pending">pending</span></li></ul></div>
+<p class="rail-foot"><a href="https://github.com/Apoorva87/hiveyard">Source on GitHub</a></p>
+</header>
+<main id="content">
+
+<div class="wide">
+<h1>Reference</h1>
+<p class="lede">Commands, endpoints, where state lives and what is pinned.</p>
+
+<h2>Commands</h2>
+<h3>The front door</h3>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Command</th><th scope="col">What it does</th></tr></thead><tbody><tr><td><code>./hiveyard doctor</code></td><td>Read-only check of this Mac against <code>versions.lock</code>.</td></tr><tr><td><code>./hiveyard up [--core|--full]</code></td><td><code>--core</code> starts the relay and Buzz. <code>--full</code> adds GBrain and Jaeger. With no flag it starts the core.</td></tr><tr><td><code>./hiveyard status</code></td><td>Runs <a href="https://github.com/Apoorva87/hiveyard/blob/main/checks/status.sh">checks/status.sh</a>: containers, Buzz, managed runtimes, endpoints.</td></tr><tr><td><code>./hiveyard down</code></td><td>Stops the Linux services. Volumes and keys stay.</td></tr><tr><td><code>./hiveyard demo handoff</code></td><td>Offline rehearsal of the handoff check.</td></tr><tr><td><code>./hiveyard demo memory [--smoke]</code></td><td>Checks each role's token against a running GBrain. <code>--smoke</code> runs the full exercise.</td></tr></tbody></table></div>
+<h3>The scripts underneath</h3>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Script</th><th scope="col">Use</th></tr></thead><tbody><tr><td><a href="https://github.com/Apoorva87/hiveyard/blob/main/checks/host.sh">checks/host.sh</a></td><td>Checks the host tools and the Buzz install.</td></tr><tr><td><a href="https://github.com/Apoorva87/hiveyard/blob/main/checks/subscription.sh">checks/subscription.sh</a></td><td><code>[--managed] claude|codex</code>. One small turn on the selected subscription. Run each separately.</td></tr><tr><td><a href="https://github.com/Apoorva87/hiveyard/blob/main/checks/memory.py">checks/memory.py</a></td><td>Grant, denial and promotion exercise. <code>--verify RUN_ID</code> rereads the fixtures after a restart.</td></tr><tr><td><a href="https://github.com/Apoorva87/hiveyard/blob/main/checks/trace-smoke.py">checks/trace-smoke.py</a></td><td>Writes a synthetic span and looks it up. Pass its trace ID after a restart to check retention.</td></tr><tr><td><a href="https://github.com/Apoorva87/hiveyard/blob/main/checks/worker-reachability.sh">checks/worker-reachability.sh</a></td><td>Checks GBrain from the Mac and from a Linux client.</td></tr><tr><td><a href="https://github.com/Apoorva87/hiveyard/blob/main/checks/handoff/verify.py">checks/handoff/verify.py</a></td><td>Checks a returned <code>summary.tsv</code> against the fixed fixture.</td></tr><tr><td><a href="https://github.com/Apoorva87/hiveyard/blob/main/infra/apple-container/relay/relay.sh">infra/apple-container/relay/relay.sh</a></td><td><code>init-new | init KEY | up | down | check | status | logs</code>.</td></tr><tr><td><a href="https://github.com/Apoorva87/hiveyard/blob/main/infra/apple-container/memory/service">infra/apple-container/memory/service</a></td><td><code>build | provision | start | stop | status | logs | backup | restore-check ARCHIVE RUN_ID</code>.</td></tr><tr><td><a href="https://github.com/Apoorva87/hiveyard/blob/main/observability/jaeger.sh">observability/jaeger.sh</a></td><td><code>start | stop | logs | inspect</code>.</td></tr><tr><td><a href="https://github.com/Apoorva87/hiveyard/blob/main/config/gbrain/call">config/gbrain/call</a></td><td><code>TOOL</code> with JSON arguments on stdin and <code>ROLE_TOKEN_FILE</code> set. One native call, raw response.</td></tr></tbody></table></div>
+
+<h2>Endpoints</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><caption>Published ports bind to loopback only.</caption><thead><tr><th scope="col">Service</th><th scope="col">On the Mac</th><th scope="col">From a Linux container</th></tr></thead><tbody><tr><td>Buzz</td><td><code>https://localhost:8443</code> and <code>wss://localhost:8443</code></td><td>Use Caddy's inspected IP with the configured TLS hostname and CA. The relay check shows how.</td></tr><tr><td>GBrain</td><td><code>http://127.0.0.1:3131/mcp</code></td><td>The inspected <code>hiveyard-gbrain</code> IP, port 3131, with the calling agent's grant.</td></tr><tr><td>Jaeger</td><td>UI <code>http://127.0.0.1:16686</code>, OTLP on 4317 and 4318</td><td>Separate network. Native Mac agents use loopback.</td></tr></tbody></table></div>
+
+<h2>Where state lives</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">What</th><th scope="col">Where</th><th scope="col">Notes</th></tr></thead><tbody><tr><td>Relay secrets and owner key</td><td><code>~/.local/state/hiveyard/relay</code></td><td>Outside the checkout on purpose. Override with <code>HIVEYARD_RELAY_STATE</code>.</td></tr><tr><td>Memory grants and backups</td><td><code>~/.hiveyard</code></td><td>Tokens under <code>gbrain/</code>. Override with <code>HIVEYARD_PRIVATE_DIR</code>.</td></tr><tr><td>Memory database</td><td>Volume <code>hiveyard-gbrain</code></td><td>One PGLite volume with one HTTP owner.</td></tr><tr><td>Trace store</td><td>Volume <code>hiveyard-jaeger-badger</code></td><td>Seven days of spans.</td></tr><tr><td>Buzz app</td><td><code>.local/Buzz.app</code> in the checkout</td><td>Staged by the launcher. Set <code>BUZZ_APP</code> to use another copy. It may share your Buzz profile.</td></tr><tr><td>Buzz profile and runtimes</td><td><code>~/Library/Application Support/Buzz</code></td><td>Managed Claude and Codex copies and Codex transcripts.</td></tr><tr><td>Handoff lab</td><td><code>.local/handoff</code></td><td>Builder worktree and coordinator planning folder.</td></tr></tbody></table></div>
+
+<h2>What is in the repository</h2>
+<dl class="rows"><div><dt><a href="https://github.com/Apoorva87/hiveyard/blob/main/README.md">README.md</a></dt><dd>Milestone status, deployment diagram and the technical setup.</dd></div><div><dt><a href="https://github.com/Apoorva87/hiveyard/blob/main/docs/">docs/</a></dt><dd>The acceptance procedure and the memory runbook, with backup and restore.</dd></div><div><dt><a href="https://github.com/Apoorva87/hiveyard/blob/main/roles/">roles/</a></dt><dd>Instructions for the coordinator, builder, curator and reviewer.</dd></div><div><dt><a href="https://github.com/Apoorva87/hiveyard/blob/main/checks/">checks/</a></dt><dd>Host, subscription, memory, trace and handoff checks.</dd></div><div><dt><a href="https://github.com/Apoorva87/hiveyard/blob/main/config/">config/</a></dt><dd>Buzz setup, relay trust and GBrain provisioning and the call helper.</dd></div><div><dt><a href="https://github.com/Apoorva87/hiveyard/blob/main/infra/apple-container/">infra/</a></dt><dd>The relay stack and the memory service on Apple Container.</dd></div><div><dt><a href="https://github.com/Apoorva87/hiveyard/blob/main/observability/">observability/</a></dt><dd>Jaeger configuration, trace export settings and the transcript reference tool.</dd></div><div><dt><a href="https://github.com/Apoorva87/hiveyard/blob/main/examples/">examples/</a></dt><dd>The two scenarios and their scripts.</dd></div><div><dt><a href="https://github.com/Apoorva87/hiveyard/blob/main/versions.lock">versions.lock</a></dt><dd>The pins described below.</dd></div></dl>
+
+<h2>Pins</h2>
+<p><a href="https://github.com/Apoorva87/hiveyard/blob/main/versions.lock">versions.lock</a> records the Buzz release and archive hash, the Apple Container version, the host CLI versions, the resolved GBrain commit and the ARM64 base-image digests. The relay's own image lock is at <a href="https://github.com/Apoorva87/hiveyard/blob/main/infra/apple-container/relay/images.lock">infra/apple-container/relay/images.lock</a>. A rebuild of a pinned source can still change an image manifest if the upstream recipe installs operating-system packages, so the build records the resulting digest and later steps check against it.</p>
+</div>
+
+<nav class="next" aria-label="Next page"><a href="scenarios.html">Back: Scenarios</a><span></span></nav>
+<footer>Hiveyard is a setup, not a product. It composes <a href="https://github.com/block/buzz-app">Buzz</a>, <a href="https://github.com/garrytan/gbrain">GBrain</a>, <a href="https://www.jaegertracing.io/">Jaeger</a> and Apple Container. Use synthetic data.</footer>
+</main>
+</div>
+</body>
+</html>

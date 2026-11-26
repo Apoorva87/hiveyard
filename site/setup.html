@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up · Hiveyard</title>
+<meta name="description" content="Install and start Hiveyard on an Apple Silicon Mac: preflight, relay, Buzz, agents, memory and tracing.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2.5 27.7 9.25v13.5L16 29.5 4.3 22.75V9.25z' fill='none' stroke='%2317231f' stroke-width='2.4' stroke-linejoin='round'/%3E%3Ccircle cx='12' cy='16' r='2.6' fill='%2317231f'/%3E%3Ccircle cx='20' cy='16' r='2.6' fill='%2317231f'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<div class="shell">
+<header class="rail">
+<a class="mark" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2.5 27.7 9.25v13.5L16 29.5 4.3 22.75V9.25z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><circle cx="12" cy="16" r="2.6" fill="currentColor"/><circle cx="20" cy="16" r="2.6" fill="currentColor"/></svg><span>Hiveyard</span></a>
+<nav class="nav" aria-label="Pages"><a href="index.html">Overview</a><a href="setup.html" aria-current="page">Set up</a><a href="concepts.html">Context and memory</a><a href="scenarios.html">Scenarios</a><a href="reference.html">Reference</a></nav>
+<div class="state-wrap"><p class="state-title">Milestone, November 26 2026</p><ul class="state"><li><span>Relay TLS</span><span class="st st-pass">pass</span></li><li><span>Codex turn</span><span class="st st-pass">pass</span></li><li><span>GBrain grants and restore</span><span class="st st-pass">pass</span></li><li><span>Claude turn</span><span class="st st-blocked">blocked</span></li><li><span>Live handoff</span><span class="st st-pending">pending</span></li></ul></div>
+<p class="rail-foot"><a href="https://github.com/Apoorva87/hiveyard">Source on GitHub</a></p>
+</header>
+<main id="content">
+
+<div class="col">
+<h1>Set up Hiveyard</h1>
+<p class="lede">On an Apple Silicon Mac, a first run is a handful of commands and one pass through Buzz's setup screens. Start with the core, prove one handoff, then add memory and tracing.</p>
+
+<h2>What you need</h2>
+<ul>
+<li>An Apple Silicon Mac with <a href="https://github.com/apple/container">Apple Container</a> 1.3.1 installed.</li>
+<li>The official Claude Code and Codex command-line tools, signed in. For Claude, <code>claude auth login --claudeai</code>. For Codex, sign in with ChatGPT.</li>
+<li>Git, jq and Python 3.</li>
+<li>A Mac you can keep awake, and synthetic data only.</li>
+</ul>
+<div class="note warn"><p><strong>Use a separate macOS login if you can.</strong> The agents run with broad local permissions and can read files in the account they run as, including the memory tokens. If that account can reach sensitive personal data or credentials, use a dedicated team login for the exercise.</p></div>
+
+<h2>Install and start</h2>
+<ol class="steps">
+<li><div><strong>Clone the repository.</strong></div>
+<pre><code>git clone https://github.com/Apoorva87/hiveyard.git
+cd hiveyard</code></pre></li>
+<li><div><strong>Check the Mac.</strong> This only reads. It compares your tools with the versions Hiveyard is pinned to.</div>
+<pre><code>./hiveyard doctor</code></pre>
+<pre data-out><code>step  doctor    Checking this Mac against versions.lock
+pass  system    macOS on Apple Silicon (arm64)
+pass  container Apple Container 1.3.1 is installed
+pass  container Apple Container system is running (run: container system start)
+pass  tools     git is on PATH
+pass  tools     jq is on PATH
+pass  tools     python3 is on PATH
+pass  tools     openssl is on PATH
+pass  tools     curl is on PATH
+pass  tools     uuidgen is on PATH
+pass  agents    Claude Code CLI is on PATH (sign in with: claude auth login --claudeai)
+pass  agents    Codex CLI is on PATH (sign in with: codex login)
+warn  buzz      Buzz desktop is staged (./hiveyard up stages it)
+pass  doctor    Ready. Next: ./hiveyard up --core</code></pre>
+<p class="muted">A <code>warn</code> is optional or fixed by a later step. A <code>fail</code> must be fixed first, and the message says how.</p></li>
+<li><div><strong>Start the core.</strong> This brings up the relay and gets Buzz open. It does not need GBrain or Jaeger yet.</div>
+<pre><code>./hiveyard up --core</code></pre>
+<p>The launcher asks two things. At the owner prompt, type <code>NEW</code> for a fresh installation, or paste an existing owner's 64-character lowercase hex <strong>public</strong> key. Then it shows a certificate fingerprint and asks whether to trust the relay's certificate for its hostname in your login keychain. Check the fingerprint, then answer <code>y</code>.</p>
+<p class="muted">If Terminal asks about an Oh My Zsh update as it opens, answer that before running anything.</p></li>
+<li><div><strong>Join the room in Buzz.</strong> Buzz opens at the end of the previous step.</div>
+<ul>
+<li>Choose <strong>Other options</strong>, enter <code>https://localhost:8443</code>, then pick <strong>Use an existing key</strong> and select the owner key file the launcher named.</li>
+<li>Create a private room called <strong>project-smoke</strong>.</li>
+<li>In <strong>Settings → Agent setup → Harness defaults</strong>, install the Claude and Codex integrations and sign in with each one's official flow.</li>
+<li>Under <strong>Agents → New agent</strong>, create <strong>coordinator</strong> (Claude) and <strong>builder</strong> (Codex) under the same owner. Paste in <a href="https://github.com/Apoorva87/hiveyard/blob/main/roles/coordinator.md">roles/coordinator.md</a> and <a href="https://github.com/Apoorva87/hiveyard/blob/main/roles/builder.md">roles/builder.md</a>, give each its own workspace, use thread-scoped sessions, and add both to the room.</li>
+</ul>
+<p>The details, and what a failed step looks like, are in <a href="https://github.com/Apoorva87/hiveyard/blob/main/config/buzz/README.md">config/buzz/README.md</a>.</p></li>
+<li><div><strong>Check that each agent can run a turn.</strong> Run these in Terminal.app, in the same macOS account as Buzz. Each spends one small model turn.</div>
+<pre><code>checks/host.sh
+checks/subscription.sh --managed claude
+checks/subscription.sh --managed codex</code></pre>
+<p>The <code>--managed</code> flag tests the copies Buzz actually runs, not the ones on your PATH.</p></li>
+<li><div><strong>Add memory and tracing.</strong></div>
+<pre><code>./hiveyard up --full
+./hiveyard demo memory --smoke</code></pre>
+<p>The first command builds GBrain from its pinned source, provisions the four scoped credentials and starts Jaeger. The second exercises the grants, the denials and a promotion. The build can take a while the first time.</p></li>
+<li><div><strong>Run a scenario.</strong> The <a href="scenarios.html">scenarios page</a> walks through the handoff and the memory promotion.</div></li>
+</ol>
+
+<h2>Day to day</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Command</th><th scope="col">What it does</th></tr></thead><tbody><tr><td><code>./hiveyard status</code></td><td>Lists the seven containers with state, network and ports, then Buzz, the managed Claude and Codex versions, and the three endpoints. Read only.</td></tr><tr><td><code>./hiveyard up [--core|--full]</code></td><td>Starts what is not already running.</td></tr><tr><td><code>./hiveyard down</code></td><td>Stops the Linux services. Volumes and owner keys stay, so memory and the relay's history survive.</td></tr><tr><td><code>./hiveyard doctor</code></td><td>The preflight check from step 2.</td></tr></tbody></table></div>
+
+<h2>When something goes wrong</h2>
+<dl class="rows"><div><dt>Double-clicking <code>start.command</code> closes the window</dt><dd>Open Terminal, change into the checkout and run <code>./hiveyard up --core</code>.</dd></div><div><dt>The GBrain build stops with “Rosetta is not installed”</dt><dd>Apple Container's build VM asks for Rosetta by default. The build offers to write a per-user setting with <code>rosetta = false</code>, refreshes the container system and retries once. The relay and its volumes are not touched.</dd></div><div><dt>Buzz says “Couldn't find community”</dt><dd>The relay could not be reached or its certificate is not trusted by the app. Test the trust the way the launcher does: <code>( . config/buzz/relay-trust.sh &amp;&amp; relay_trust_probe https://localhost:8443 )</code>, then select Retry in Buzz.</dd></div><div><dt>Claude says “Not logged in” although status shows a login</dt><dd>Run <code>checks/subscription.sh --managed claude</code> from Terminal.app in the account Buzz runs as. A mismatch in keychain context between Terminal and Buzz is one possible cause. The check prints which credential-related environment variable names are set, never their values.</dd></div><div><dt>A mention never reaches the builder</dt><dd>Check that both agents are members of the room, were created under the same owner and use thread-scoped sessions. If you relay the assignment by hand, record it as a human intervention.</dd></div></dl>
+</div>
+
+<nav class="next" aria-label="Next page"><a href="index.html">Back: Overview</a><a href="concepts.html">Next: Context and memory</a></nav>
+<footer>Hiveyard is a setup, not a product. It composes <a href="https://github.com/block/buzz-app">Buzz</a>, <a href="https://github.com/garrytan/gbrain">GBrain</a>, <a href="https://www.jaegertracing.io/">Jaeger</a> and Apple Container. Use synthetic data.</footer>
+</main>
+</div>
+</body>
+</html>

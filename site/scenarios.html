@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scenarios · Hiveyard</title>
+<meta name="description" content="Two scripted scenarios: a coordinator-to-builder handoff and a scoped memory promotion, each with an offline rehearsal.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2.5 27.7 9.25v13.5L16 29.5 4.3 22.75V9.25z' fill='none' stroke='%2317231f' stroke-width='2.4' stroke-linejoin='round'/%3E%3Ccircle cx='12' cy='16' r='2.6' fill='%2317231f'/%3E%3Ccircle cx='20' cy='16' r='2.6' fill='%2317231f'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<div class="shell">
+<header class="rail">
+<a class="mark" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2.5 27.7 9.25v13.5L16 29.5 4.3 22.75V9.25z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><circle cx="12" cy="16" r="2.6" fill="currentColor"/><circle cx="20" cy="16" r="2.6" fill="currentColor"/></svg><span>Hiveyard</span></a>
+<nav class="nav" aria-label="Pages"><a href="index.html">Overview</a><a href="setup.html">Set up</a><a href="concepts.html">Context and memory</a><a href="scenarios.html" aria-current="page">Scenarios</a><a href="reference.html">Reference</a></nav>
+<div class="state-wrap"><p class="state-title">Milestone, November 26 2026</p><ul class="state"><li><span>Relay TLS</span><span class="st st-pass">pass</span></li><li><span>Codex turn</span><span class="st st-pass">pass</span></li><li><span>GBrain grants and restore</span><span class="st st-pass">pass</span></li><li><span>Claude turn</span><span class="st st-blocked">blocked</span></li><li><span>Live handoff</span><span class="st st-pending">pending</span></li></ul></div>
+<p class="rail-foot"><a href="https://github.com/Apoorva87/hiveyard">Source on GitHub</a></p>
+</header>
+<main id="content">
+
+<div class="col">
+<h1>Two scenarios to run</h1>
+<p class="lede">Each scenario has a script you can run before any agent is involved, so you know the checking half works. Then you run the real thing in Buzz. Do the handoff first. The memory scenario reuses its room and agents.</p>
+
+<h2>Scenario 1: count the events, revise, verify</h2>
+<p>You ask the coordinator for a small piece of work. It hands the work to the builder. You interrupt to change the requirement. A reviewer checks the final file against a fixed answer. The task is deliberately dull: count the lines in a fixture and write a sorted <code>event&lt;TAB&gt;count</code> table. What matters is the path the work takes, and that the answer can be checked byte for byte.</p>
+
+<h3>Rehearse without agents</h3>
+<pre><code>./hiveyard demo handoff</code></pre>
+<p>It plays the builder's two replies. The verifier rejects a draft with no header, then accepts the revision.</p>
+<pre data-out><code>step  handoff   Fixture: 6 events, 3 distinct names
+pass  handoff   Draft rejected as expected: expected a TSV header and sorted counts for the entire fixture, ending with LF
+pass  handoff   Revision accepted
+PASS  3cce67bca038bbd5b9b41013bf84233b480b4017391c87ee8c73cb44f12e6fa8  revised.tsv
+step  handoff   In a real run, compare that SHA-256 with the digest the builder posted in the thread.</code></pre>
+
+<h3>Run it with agents</h3>
+<p>You need <code>./hiveyard up --core</code> finished, Buzz open on <strong>project-smoke</strong> and the two agents created.</p>
+<ol class="steps">
+<li><div>Prepare the agents' folders. Select the planning folder for the coordinator and the builder worktree for the builder.</div>
+<pre><code>examples/handoff/lab.sh</code></pre></li>
+<li><div>Post the three messages from <a href="https://github.com/Apoorva87/hiveyard/blob/main/examples/handoff/prompts.md">examples/handoff/prompts.md</a> in one thread. The first asks the coordinator to hand the builder the job and to <em>not</em> write a header yet. The second, after the first draft, asks the builder for the exact header. The third makes the coordinator the reviewer.</div></li>
+<li><div>Verify the revision yourself from the trusted checkout, and compare the digest with the one the builder posted.</div>
+<pre><code>python3 checks/handoff/verify.py .local/handoff/builder/summary.tsv</code></pre></li>
+</ol>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><caption>If you have to relay the assignment by hand because a mention did not work, record that as a human intervention. The handoff did not happen on its own.</caption><thead><tr><th scope="col">Step</th><th scope="col">You see in the thread</th><th scope="col">You record</th></tr></thead><tbody><tr><td>Assignment</td><td>The coordinator states its acceptance check, then mentions the builder.</td><td>Root event ID and assignment event ID.</td></tr><tr><td>First draft</td><td><code>summary.tsv</code> without a header, with its path and SHA-256.</td><td>Reply event ID and digest.</td></tr><tr><td>Your intervention</td><td>Your request for the exact header.</td><td>Your event ID.</td></tr><tr><td>Revision</td><td>A new file and digest, a mention of the coordinator, then silence.</td><td>Reply event ID and the new digest.</td></tr><tr><td>Review</td><td>The reviewer posts the verifier's verdict and compares digests.</td><td>Verdict event ID.</td></tr></tbody></table></div>
+
+<h2>Scenario 2: promote one fact through scoped memory</h2>
+<p>Each agent has private memory, and the team has a shared memory that agents can read but not write. A fact reaches shared memory only when a curator reviews it and writes it, and the write returns a receipt you can cite.</p>
+
+<h3>Check the scripts without GBrain</h3>
+<pre><code>examples/memory/selftest.sh</code></pre>
+<p>This runs the scripts against a small stand-in service. It tests the plumbing: decoding both response formats, resolving a slow write by its request ID, refusing a stale revision. It says nothing about GBrain itself.</p>
+<pre data-out><code>pass  selftest  preflight reaches the service and every role answers
+pass  selftest  promote creates a page and returns a receipt (slow write resolved by request ID)
+pass  selftest  promote prints the lines to post in the thread
+pass  selftest  a stale expected revision is refused, not overwritten
+pass  selftest  a correct expected revision updates the page
+pass  selftest  a bad slug is rejected before any call
+pass  selftest  the call helper refuses a non-loopback URL
+pass  selftest  preflight reports a missing token
+pass  selftest  All memory example checks passed against the stand-in service.</code></pre>
+
+<h3>Run it against live GBrain</h3>
+<ol class="steps">
+<li><div>Start memory and check each credential answers.</div>
+<pre><code>./hiveyard up --full
+./hiveyard demo memory
+./hiveyard demo memory --smoke</code></pre>
+<p>The <code>--smoke</code> run is <a href="https://github.com/Apoorva87/hiveyard/blob/main/checks/memory.py">checks/memory.py</a>. It writes to both private sources, requires the denials, promotes a synthetic shared fact and reads it back with both agents. That is operator-run evidence. Keep it separate from anything an agent does itself.</p></li>
+<li><div>In the handoff thread, post the messages from <a href="https://github.com/Apoorva87/hiveyard/blob/main/examples/memory/prompts.md">examples/memory/prompts.md</a>. The builder checks its own grant, writes a private note, tries a forbidden write to <code>shared-core</code> and proposes a fact with public evidence.</div></li>
+<li><div>Act as the curator. Run the promotion yourself so the curator token never reaches an agent's shell.</div>
+<pre><code>examples/memory/promote.sh  \
+  --slug notes/events-fixture  \
+  --fact &#x27;The handoff fixture has 6 events and 3 distinct names.&#x27;  \
+  --evidence &#x27;checks/handoff/events.txt in the project worktree&#x27;</code></pre>
+<p>It writes with a fresh request ID, waits for the committed receipt, reads the page back using the builder's own grant and prints the lines to post in the thread. To change an existing page, pass <code>--expected-revision</code> with the revision from a fresh read.</p></li>
+<li><div>Ask the coordinator to read the shared page, then try to read the builder's private note.</div></li>
+</ol>
+<p>What good looks like:</p>
+<ul>
+<li>The builder's write to <code>shared-core</code> is refused with <code>permission_denied</code>.</li>
+<li>The coordinator cannot read <code>agent-builder</code>, and the builder cannot read <code>agent-coordinator</code>.</li>
+<li>Both agents can read the promoted fact, and its receipt names a source, slug, revision and request ID.</li>
+</ul>
+<div class="note warn"><p>The memory scenario's live run has not been performed yet. Its scripts have been checked against a stand-in service and the underlying exercise (<code>checks/memory.py</code>) passed in an isolated test, but treat your first live run as the real test.</p></div>
+</div>
+
+<nav class="next" aria-label="Next page"><a href="concepts.html">Back: Context and memory</a><a href="reference.html">Next: Reference</a></nav>
+<footer>Hiveyard is a setup, not a product. It composes <a href="https://github.com/block/buzz-app">Buzz</a>, <a href="https://github.com/garrytan/gbrain">GBrain</a>, <a href="https://www.jaegertracing.io/">Jaeger</a> and Apple Container. Use synthetic data.</footer>
+</main>
+</div>
+</body>
+</html>

@@ -1,0 +1,74 @@
+#!/bin/bash
+# One front door for the Hiveyard scripts. It adds no new behavior of its own
+# beyond `doctor`, a read-only preflight; everything else forwards to the
+# script that already does the work.
+set -euo pipefail
+cd "$(dirname "$0")"
+root=$PWD
+. ./versions.lock
+. checks/output.sh
+export PATH="$PATH:/opt/homebrew/bin"
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: ./hiveyard COMMAND
+
+  doctor              Check this Mac for everything Hiveyard needs. Changes nothing.
+  up [--core|--full]  Start Hiveyard. --core is the relay and Buzz (default for a
+                      first run). --full adds GBrain memory and Jaeger tracing.
+  status              Show containers, Buzz, the managed agents and the endpoints.
+  down                Stop the Linux services. Volumes and owner keys are kept.
+  demo handoff        Rehearse the two-agent handoff check without any agents.
+  demo memory [--smoke]
+                      Check each agent's memory grant against a running GBrain.
+                      --smoke also runs the full grant and promotion exercise.
+  help                Show this text.
+EOF
+}
+
+# Print "pass|fail|warn AREA message"; remember required failures.
+required_failed=0
+need() { # need AREA MESSAGE COMMAND...
+    local area=$1 message=$2; shift 2
+    if "$@" >/dev/null 2>&1; then report pass "$area" "$message"; else report fail "$area" "$message"; required_failed=1; fi
+}
+want() { # want AREA MESSAGE COMMAND...  (a missing optional tool is a warning)
+    local area=$1 message=$2; shift 2
+    if "$@" >/dev/null 2>&1; then report pass "$area" "$message"; else report warn "$area" "$message"; fi
+}
+
+container_version_matches() {
+    [[ $(container --version 2>/dev/null) == *"$APPLE_CONTAINER_VERSION"* ]]
+}
+has() { command -v "$1" >/dev/null 2>&1; }
+
+doctor() {
+    report step doctor "Checking this Mac against versions.lock"
+    need system 'macOS on Apple Silicon (arm64)' test "$(uname -s)-$(uname -m)" = Darwin-arm64
+    need container "Apple Container $APPLE_CONTAINER_VERSION is installed" container_version_matches
+    need container 'Apple Container system is running (run: container system start)' container system status
+    for tool in git jq python3 openssl curl uuidgen; do need tools "$tool is on PATH" has "$tool"; done
+    want agents 'Claude Code CLI is on PATH (sign in with: claude auth login --claudeai)' has claude
+    want agents 'Codex CLI is on PATH (sign in with: codex login)' has codex
+    want buzz   'Buzz desktop is staged (./hiveyard up stages it)' test -d "${BUZZ_APP:-$root/.local/Buzz.app}"
+    if (( required_failed )); then
+        report fail doctor 'Fix the failed checks above, then run ./hiveyard doctor again.'
+        return 1
+    fi
+    report pass doctor 'Ready. Next: ./hiveyard up --core'
+}
+
+case "${1:-help}" in
+    doctor) [[ $# == 1 ]] || { usage; exit 2; }; doctor ;;
+    up)     shift; exec ./start.command "${@:---core}" ;;
+    status) [[ $# == 1 ]] || { usage; exit 2; }; exec checks/status.sh ;;
+    down)   [[ $# == 1 ]] || { usage; exit 2; }; exec ./stop.command ;;
+    demo)
+        case "${2:-}" in
+            handoff) [[ $# == 2 ]] || { usage; exit 2; }; exec examples/handoff/rehearse.sh ;;
+            memory)  shift 2; exec examples/memory/preflight.sh "$@" ;;
+            *) usage; exit 2 ;;
+        esac ;;
+    help|-h|--help) usage ;;
+    *) usage; exit 2 ;;
+esac

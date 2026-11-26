@@ -1,0 +1,24 @@
+name: Examples
+
+# Runs only the parts of Hiveyard that need no Mac, containers or agents:
+# the handoff rehearsal and the memory scripts against a stand-in service.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Shell syntax
+        run: |
+          for f in hiveyard examples/*/*.sh config/gbrain/call checks/*.sh; do bash -n "$f"; done
+      - name: Handoff rehearsal
+        run: examples/handoff/rehearse.sh
+      - name: Memory scripts against a stand-in service
+        run: examples/memory/selftest.sh

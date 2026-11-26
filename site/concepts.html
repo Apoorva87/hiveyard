@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Context and memory · Hiveyard</title>
+<meta name="description" content="How conversation, role, working files and durable memory fit together, how grants work and how a fact is promoted.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2.5 27.7 9.25v13.5L16 29.5 4.3 22.75V9.25z' fill='none' stroke='%2317231f' stroke-width='2.4' stroke-linejoin='round'/%3E%3Ccircle cx='12' cy='16' r='2.6' fill='%2317231f'/%3E%3Ccircle cx='20' cy='16' r='2.6' fill='%2317231f'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<div class="shell">
+<header class="rail">
+<a class="mark" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2.5 27.7 9.25v13.5L16 29.5 4.3 22.75V9.25z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><circle cx="12" cy="16" r="2.6" fill="currentColor"/><circle cx="20" cy="16" r="2.6" fill="currentColor"/></svg><span>Hiveyard</span></a>
+<nav class="nav" aria-label="Pages"><a href="index.html">Overview</a><a href="setup.html">Set up</a><a href="concepts.html" aria-current="page">Context and memory</a><a href="scenarios.html">Scenarios</a><a href="reference.html">Reference</a></nav>
+<div class="state-wrap"><p class="state-title">Milestone, November 26 2026</p><ul class="state"><li><span>Relay TLS</span><span class="st st-pass">pass</span></li><li><span>Codex turn</span><span class="st st-pass">pass</span></li><li><span>GBrain grants and restore</span><span class="st st-pass">pass</span></li><li><span>Claude turn</span><span class="st st-blocked">blocked</span></li><li><span>Live handoff</span><span class="st st-pending">pending</span></li></ul></div>
+<p class="rail-foot"><a href="https://github.com/Apoorva87/hiveyard">Source on GitHub</a></p>
+</header>
+<main id="content">
+
+<div class="col">
+<h1>How context and memory work</h1>
+<p class="lede">Hiveyard does not add a context engine. It composes four things that already exist and keeps their boundaries explicit, so you can say what each agent knew, where it learned it and how it was allowed to remember it.</p>
+
+<h2>Where everything runs</h2>
+</div>
+<div class="wide">
+<div class="diagram" role="region" tabindex="0" aria-label="Architecture diagram, scrollable on small screens" style="overflow-x:auto">
+<svg viewBox="0 0 880 420" role="img" aria-labelledby="arch-t arch-d">
+<title id="arch-t">Where Hiveyard's pieces run</title>
+<desc id="arch-d">On the Mac, the owner uses the Buzz desktop app, which hosts the Claude coordinator and the Codex builder. Buzz talks to a relay stack in Apple Container over HTTPS and WebSocket on port 8443. Each agent calls GBrain on port 3131 with its own token. Agents send OTLP traces to Jaeger.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head" d="M0 0 10 5 0 10z"/></marker></defs>
+<rect class="zone" x="15" y="15" width="340" height="385" rx="6"/>
+<text x="30" y="38" font-weight="600">Your Mac</text>
+<rect class="zone" x="520" y="15" width="345" height="385" rx="6"/>
+<text x="535" y="38" font-weight="600">Apple Container</text>
+
+<rect class="box" x="35" y="55" width="180" height="46" rx="3"/><text x="50" y="83">You, the owner</text>
+<rect class="box" x="35" y="125" width="300" height="62" rx="3"/><text x="50" y="151">Buzz desktop</text><text class="sub" x="50" y="170">private room: project-smoke</text>
+<rect class="box" x="35" y="235" width="300" height="62" rx="3"/><text x="50" y="261">Coordinator</text><text class="sub" x="50" y="280">Claude Code · planning folder</text>
+<rect class="box" x="35" y="315" width="300" height="62" rx="3"/><text x="50" y="341">Builder</text><text class="sub" x="50" y="360">Codex · git worktree</text>
+<path class="line" d="M125 101V125" marker-end="url(#ah)"/>
+<path class="line" d="M207 187V235" marker-end="url(#ah)"/>
+<text class="sub" x="217" y="215">starts and supervises</text>
+
+<rect class="box" x="540" y="55" width="305" height="84" rx="3"/><text x="555" y="81">Buzz relay stack</text>
+<text class="sub" x="555" y="100">Caddy :8443 · relay · PostgreSQL · Redis · Silo</text><text class="sub" x="555" y="119">network hiveyard-buzz</text>
+<rect class="box" x="540" y="170" width="305" height="84" rx="3"/><text x="555" y="196">GBrain :3131</text>
+<text class="sub" x="555" y="215">PGLite volume · keyword search</text><text class="sub" x="555" y="234">network default</text>
+<rect class="box" x="540" y="285" width="305" height="92" rx="3"/><text x="555" y="311">Jaeger</text>
+<text class="sub" x="555" y="330">UI :16686 · OTLP :4317, :4318 · 7 days</text><text class="sub" x="555" y="349">network hiveyard-traces · no login</text>
+
+<path class="line" d="M335 156H380V97H540" marker-end="url(#ah)"/><text class="sub" x="392" y="90">HTTPS · WSS :8443</text>
+<path class="line" d="M335 262H400V205H540" marker-end="url(#ah)"/><text class="sub" x="410" y="198">coordinator token</text>
+<path class="line" d="M335 346H470V228H540" marker-end="url(#ah)"/><text class="sub" x="345" y="338">builder token</text>
+<path class="dash" d="M335 366H505V350H540" marker-end="url(#ah)"/><text class="sub" x="365" y="385">OTLP traces</text>
+</svg>
+</div>
+<p class="muted">Every published port is bound to loopback. Both agents export traces. One arrow is drawn for each kind of connection to keep the picture readable.</p>
+</div>
+<div class="col">
+
+<h2>Four layers of context</h2>
+<p>An agent's context comes from four places. Only the last one lasts beyond a thread.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Layer</th><th scope="col">Where it lives</th><th scope="col">What it holds</th><th scope="col">Who controls it</th></tr></thead><tbody><tr><td>Conversation</td><td>A Buzz thread. Each agent runs a thread-scoped native session.</td><td>The back-and-forth for one piece of work. A new thread starts a new session.</td><td>Buzz owns the runtimes and the saved transcripts.</td></tr><tr><td>Role</td><td><a href="https://github.com/Apoorva87/hiveyard/blob/main/roles/">roles/*.md</a>, pasted into each agent&#39;s instructions.</td><td>What the agent may read and write, when it stops, when it asks the human.</td><td>You, when you create the agent.</td></tr><tr><td>Working files</td><td>A git worktree for the builder, a planning folder for the coordinator.</td><td>Artifacts. The builder returns a relative path and a SHA-256.</td><td>The assignment.</td></tr><tr><td>Durable memory</td><td>GBrain, on one PGLite volume, over authenticated HTTP.</td><td>Notes that outlive the thread, split into sources with their own grants.</td><td>The grant on each bearer token.</td></tr></tbody></table></div>
+<p>Nothing enters durable memory by itself. There are no embeddings and no automatic capture. Search is keyword search, and every write is an explicit <code>put_page</code> call. If a fact matters beyond this thread, someone has to promote it.</p>
+
+<h3>The thread is the key</h3>
+<p>Each Buzz message is a signed event, and every reply in a thread points at the thread's root event. That root ID is the one value that joins the Buzz history, each agent's native transcript, memory receipts and traces. Timestamps alone cannot establish the join, so the record keeps the root ID.</p>
+
+<h2>Memory: sources and grants</h2>
+<p>GBrain holds pages in <em>sources</em>. A bearer token carries a grant: which sources it may read and which it may write. GBrain checks the grant on every request.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Credential</th><th scope="col">Reads</th><th scope="col">Writes</th></tr></thead><tbody><tr><td><code>coordinator.token</code></td><td><code>agent-coordinator</code>, <code>shared-core</code>, <code>project-smoke</code></td><td><code>agent-coordinator</code></td></tr><tr><td><code>builder.token</code></td><td><code>agent-builder</code>, <code>shared-core</code>, <code>project-smoke</code></td><td><code>agent-builder</code></td></tr><tr><td><code>shared-curator.token</code></td><td><code>shared-core</code></td><td><code>shared-core</code></td></tr><tr><td><code>project-curator.token</code></td><td><code>project-smoke</code></td><td><code>project-smoke</code></td></tr></tbody></table></div>
+<p>Each agent can therefore keep private notes, read what the team has agreed, and not write to the agreed pool. The two curator credentials exist so that writing to a shared source is a deliberate act by someone you chose, for one named proposal.</p>
+
+<h3>How agents reach memory</h3>
+<p>Buzz v1.0.6 turns off inherited MCP servers in Codex threads, so an agent cannot rely on a registered memory tool. Instead each agent calls GBrain's HTTP endpoint from its own shell, using its own token file, through <a href="https://github.com/Apoorva87/hiveyard/blob/main/config/gbrain/call">config/gbrain/call</a>. The helper sends one request and prints the raw response. The transcript of that shell call is the evidence that a model made the call, not an operator script.</p>
+
+<h2>Promotion: how a fact becomes shared</h2>
+</div>
+<div class="wide">
+<div class="diagram" role="region" tabindex="0" aria-label="Promotion sequence, scrollable on small screens" style="overflow-x:auto">
+<svg viewBox="0 0 880 440" role="img" aria-labelledby="pr-t pr-d">
+<title id="pr-t">How a fact becomes shared memory</title>
+<desc id="pr-d">The builder proposes a fact in the thread. The curator writes it to GBrain with a request ID and gets a committed receipt. The curator posts the receipt in the thread. The builder reads the fact with its own grant, and its attempt to write to shared memory is denied.</desc>
+<defs><marker id="pa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head" d="M0 0 10 5 0 10z"/></marker></defs>
+<g>
+<rect class="box" x="40" y="15" width="140" height="40" rx="3"/><text x="110" y="40" text-anchor="middle">Builder</text>
+<rect class="box" x="260" y="15" width="140" height="40" rx="3"/><text x="330" y="40" text-anchor="middle">Buzz thread</text>
+<rect class="box" x="480" y="15" width="140" height="40" rx="3"/><text x="550" y="40" text-anchor="middle">Curator (you)</text>
+<rect class="box" x="700" y="15" width="140" height="40" rx="3"/><text x="770" y="40" text-anchor="middle">GBrain</text>
+</g>
+<path class="dash" d="M110 55V425M330 55V425M550 55V425M770 55V425"/>
+<path class="line" d="M110 100H330" marker-end="url(#pa)"/><text x="120" y="92">1  Propose fact and public evidence</text>
+<path class="line" d="M550 160H770" marker-end="url(#pa)"/><text x="560" y="152">2  put_page with a fresh request ID</text>
+<path class="line" d="M770 215H550" marker-end="url(#pa)"/><text x="560" y="207">3  Receipt: committed, revision</text>
+<path class="line" d="M550 270H330" marker-end="url(#pa)"/><text x="340" y="262">4  Post source, slug, revision, request ID</text>
+<path class="line" d="M110 325H770" marker-end="url(#pa)"/><text x="120" y="317">5  Read the fact with the builder's own token</text>
+<path class="line deny" d="M110 385H770" marker-end="url(#pa)"/><text class="deny-text" x="120" y="377">6  Try to write shared-core: permission_denied</text>
+</svg>
+</div>
+</div>
+<div class="col">
+<ol>
+<li><strong>Propose.</strong> The agent posts the fact and evidence that everyone in the room may see. It does not link private pages.</li>
+<li><strong>Review.</strong> The curator checks the fact against its evidence and against the audience of the destination.</li>
+<li><strong>Write.</strong> The curator writes with a fresh request UUID. An update also sends the <code>expected_revision</code> from a fresh read. If someone else changed the page, GBrain answers <code>revision_conflict</code> and leaves the committed page intact. Review again before retrying.</li>
+<li><strong>Receipt.</strong> A write answers <code>queued</code>, <code>running</code>, <code>recovering</code> or <code>committed</code>. After a timeout, look up the original request ID. Do not retry blindly, because an uncertain write may already have landed.</li>
+<li><strong>Announce.</strong> Post the source, slug, revision and request ID in the thread.</li>
+</ol>
+
+<h2>Evidence</h2>
+<p>Every claim in the acceptance record points at something you can check.</p>
+<dl class="rows"><div><dt>A Buzz event</dt><dd>The signed message that started, handed off or interrupted the work.</dd></div><div><dt>An artifact hash</dt><dd>The SHA-256 of the returned file, compared with what the reviewer computed.</dd></div><div><dt>A memory receipt</dt><dd>Source, slug, revision and request ID for each write.</dd></div><div><dt>A transcript line</dt><dd><a href="https://github.com/Apoorva87/hiveyard/blob/main/observability/transcript-ref.py">observability/transcript-ref.py</a> records the native session, line number and SHA-256 of the original bytes.</dd></div><div><dt>A trace</dt><dd>A Jaeger trace for the turn, linked to the session when the IDs match.</dd></div></dl>
+<p>When a link cannot be made, the record says so with <code>unverified</code> or <code>unlinked</code>. An operator-run script and a model-issued call are different evidence and go on separate lines.</p>
+
+<h2>What this does not protect</h2>
+<div class="note warn"><p>GBrain enforces the grant of the token it is shown. It cannot stop an agent from <em>showing the wrong token</em>. Two unrestricted agents on one macOS login can read each other's token files, so the boundary depends on each agent following its role. That is enough to test the idea. It is not a hard security boundary.</p><p>Use a dedicated team login, synthetic data, and keep any sensitive personal memory on a different brain. The Jaeger interface and receivers have no login, and they listen on loopback only.</p></div>
+</div>
+
+<nav class="next" aria-label="Next page"><a href="setup.html">Back: Set up</a><a href="scenarios.html">Next: Scenarios</a></nav>
+<footer>Hiveyard is a setup, not a product. It composes <a href="https://github.com/block/buzz-app">Buzz</a>, <a href="https://github.com/garrytan/gbrain">GBrain</a>, <a href="https://www.jaegertracing.io/">Jaeger</a> and Apple Container. Use synthetic data.</footer>
+</main>
+</div>
+</body>
+</html>

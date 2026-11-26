@@ -2,6 +2,8 @@
 
 Hiveyard configures a Mac to host a Claude coordinator and a Codex builder in a private Buzz room, with scoped project memory in GBrain.
 
+Docs, setup guide and walk-throughs: **https://apoorva87.github.io/hiveyard/**
+
 ## Milestone status
 
 | Check | State |
@@ -47,7 +49,64 @@ flowchart LR
 
 Each agent writes its own `agent-*` source. Both can read `shared-core` and `project-smoke`. The owner assigns a curator credential for a promotion. GBrain enforces the grant presented with each request. On a shared macOS login, either unrestricted runtime can read the other token files. Keep sensitive personal memory and its credentials outside that login.
 
+## How context and memory work
+
+Hiveyard does not add a context engine. It composes four things that already exist and keeps their boundaries explicit.
+
+| Layer | Where it lives | What it holds | Who controls it |
+| --- | --- | --- | --- |
+| Conversation | Buzz thread. Each agent runs a thread-scoped native session. | The back-and-forth for one piece of work. A new thread starts a new session. | Buzz owns the runtimes and the saved transcripts. |
+| Role | `roles/*.md`, pasted into each agent's instructions. | What the agent may read and write, when it stops, when it asks the human. | You, when you create the agent. |
+| Working files | A git worktree for the builder and a planning folder for the coordinator. | Artifacts. The builder returns a relative path and a SHA-256. | The assignment. |
+| Durable memory | GBrain on one PGLite volume, reached over authenticated HTTP. | Notes that outlive the thread, split into sources with their own grants. | The grant on each bearer token. |
+
+Only the last layer persists across threads, and nothing enters it by itself. There are no embeddings and no automatic capture. Search is keyword search, and every write is an explicit `put_page` call.
+
+**Sources and grants.** Each agent writes its own `agent-*` source and reads `shared-core` and `project-smoke`. Curator credentials write one shared source each and are handed to an agent only for a named promotion.
+
+| Credential | Reads | Writes |
+| --- | --- | --- |
+| `coordinator.token` | `agent-coordinator`, `shared-core`, `project-smoke` | `agent-coordinator` |
+| `builder.token` | `agent-builder`, `shared-core`, `project-smoke` | `agent-builder` |
+| `shared-curator.token` | `shared-core` | `shared-core` |
+| `project-curator.token` | `project-smoke` | `project-smoke` |
+
+**Promotion.** A fact reaches shared memory in four steps:
+
+1. An agent proposes the fact in the thread, with evidence the whole room may see.
+2. The assigned curator checks the fact against the evidence and the audience of the destination.
+3. The curator writes with a fresh request UUID. An update also carries the `expected_revision` from a fresh read, so a stale write fails with `revision_conflict` and the committed page stays intact.
+4. The write returns a receipt (`queued`, `running`, `recovering` or `committed`). A timeout is resolved by looking up that request ID, never by retrying. The source, slug, revision and request ID go back into the thread.
+
+**How agents reach memory.** Buzz v1.0.6 disables inherited MCP servers in Codex threads, so agents call GBrain's HTTP endpoint from their native shell through [`config/gbrain/call`](config/gbrain/call), using their own token file. The transcript of that call is the evidence that a model, not a script, made it.
+
+**Evidence.** Every claim in the acceptance record points at something checkable: a signed Buzz event ID, an artifact hash, a GBrain receipt, a native transcript line (`observability/transcript-ref.py` records its SHA-256), or a Jaeger trace. A missing link is recorded as `unverified` or `unlinked`, never filled in.
+
+**What this does not protect.** Grants are enforced by GBrain for the token presented. Two unrestricted agents on one macOS login can read each other's token files, so the boundary depends on each agent following its role. Use a dedicated team login for the exercise, keep sensitive personal memory on a separate brain, and use synthetic data.
+
+## Technical setup
+
+| Piece | Runs as | Port | Network | Persistent state |
+| --- | --- | --- | --- | --- |
+| Buzz relay stack | Five containers: Caddy (TLS), relay, PostgreSQL, Redis, Silo | 8443 on the Mac | `hiveyard-buzz` | Named volumes. Owner and relay secrets under `~/.local/state/hiveyard/relay`, outside the checkout. |
+| GBrain | `hiveyard-gbrain` container built from the pinned commit | 3131 on loopback | default | Volume `hiveyard-gbrain`. Grants and backups under `~/.hiveyard`. |
+| Jaeger | `hiveyard-jaeger` container | 16686 (UI), 4317 and 4318 (OTLP) on loopback | `hiveyard-traces` | Volume `hiveyard-jaeger-badger`, seven days of spans. |
+| Buzz desktop and agents | Native Mac processes | none | host | Buzz's profile, managed runtimes and Codex transcripts under `~/Library/Application Support/Buzz`. Claude's session files stay in Claude Code's own project folders. |
+
+All published ports bind to loopback. [`versions.lock`](versions.lock) pins the Buzz release and archive hash, the GBrain commit, the base images and the host CLI versions, so a rebuild gets the same software. The agents run on your Claude and ChatGPT subscriptions through their official CLIs. No API keys are involved.
+
 ## Quick start
+
+Fastest path on a ready Mac:
+
+```sh
+git clone https://github.com/Apoorva87/hiveyard.git && cd hiveyard
+./hiveyard doctor        # read-only check of everything Hiveyard needs
+./hiveyard up --core     # relay, certificate trust and Buzz
+./hiveyard demo handoff  # rehearse the handoff check, no agents needed
+```
+
+`./hiveyard help` lists the rest (`up --full`, `status`, `down`, `demo memory`). The steps below explain each stage.
 
 Use an Apple Silicon Mac with Apple Container 1.3.1, the official Claude and Codex CLIs, Git, jq and Python 3. Use synthetic team data for the trial. Keep the Mac awake and Buzz running.
 
@@ -56,6 +115,13 @@ Use an Apple Silicon Mac with Apple Container 1.3.1, the official Claude and Cod
 3. Run `./start.command --full` to add GBrain and Jaeger. Double-clicking **start.command** also selects full startup. Run `checks/memory.py` for the grant and receipt exercise, then follow the recovery drills. [Memory and backup](docs/memory.md) · [Native tracing](observability/README.md)
 
 Use `checks/status.sh` to inspect the seven services and the managed runtimes. Run `./stop.command` for ordinary shutdown. Named volumes and owner credentials persist. The staged desktop app can share the current login’s personal Buzz profile. A dedicated macOS login gives the team a separate profile.
+
+## Examples
+
+Two runnable scenarios with scripts live in [`examples/`](examples/README.md). Each can be rehearsed before any agent is involved.
+
+- **[Handoff](examples/handoff/README.md).** The coordinator assigns, the builder delivers, you interrupt, a reviewer checks the file against a fixed answer. Rehearse with `./hiveyard demo handoff`.
+- **[Memory promotion](examples/memory/README.md).** Private writes, refused cross-grant reads and a curated shared fact with a receipt. Check the scripts with `examples/memory/selftest.sh`, then run them against live GBrain with `./hiveyard demo memory`.
 
 ## Endpoints
 
