@@ -21,7 +21,7 @@ Record an outcome for each step. `checks/memory.py` independently verifies the n
 ## Interruption and recovery
 
 - In the same thread, give a harmless follow-up and use Buzz's **Interrupt** action during the turn. Record the signed trigger, native session/turn ID, last tool output if any, and terminal or interrupted state. Inspect the native transcript while it is available. Cross-check the root ID and tool-call ID before recording an association. [Transcript and trace procedure](../observability/README.md)
-- Record an existing relay event, memory smoke run ID and stored trace ID before stopping services. Start them again, open the same signed event, run `checks/memory.py --verify RUN_ID`, then look up the same trace with `checks/trace-smoke.py TRACE_ID`. A new test write cannot establish that the original survived.
+- Record an existing signed relay event, a memory smoke run ID and the synthetic Jaeger storage trace ID before stopping services. Confirm each stop and start succeeds. Reopen that relay event, run `checks/memory.py --verify RUN_ID` and look up the original synthetic trace with `checks/trace-smoke.py TRACE_ID`. Check any actual model trace separately in Jaeger using its own trace ID.
 - Reopen the Buzz thread. Record whether each native session resumed, and the new session ID if the harness created one. Before replaying a command with effects, check its receipt, the returned artifact, and the external destination. The owner decides about any still-ambiguous effect. A new attempt gets its own number.
 - Exercise the memory archive against an empty restore destination using the memory runbook. Keep the recovery record with the private backup. The published repo should contain only scripts, configuration and synthetic fixtures.
 
@@ -30,3 +30,17 @@ Record an outcome for each step. `checks/memory.py` independently verifies the n
 Keep one private record per attempt. Include the Buzz root and handoff event IDs, agent identities, managed CLI versions, session and tool IDs, artifact path and SHA-256, memory receipt and revision, observed trace/span IDs, human intervention, and outcome. Record the runtime's reported usage only when available. Mark unavailable read payloads, unresumable sessions and missing trace links explicitly.
 
 The Hermes trial opens after the local pair completes this sequence. Its evidence must include its own official login, separate Buzz identity and GBrain grant, a returned artifact, and independent start/stop. Evaluate OpenClaw only for a distinct capability. The macOS VM remains a separate optional track.
+
+## Evidence from the setup Mac
+
+The following checks used synthetic fixtures on November 25, 2026. They cover specific acceptance steps. The first Buzz thread is still outstanding.
+
+| Check | Observed result |
+| --- | --- |
+| Native CLI subscriptions | Codex returned the expected answer using ChatGPT sign-in. Claude reported a first-party Pro login, but its noninteractive turn returned “Not logged in.” |
+| GBrain authorization and receipts | The pinned Express MCP handler processed real bearer credentials against PGLite using an in-process request transport. Each agent could read its own write and received an explicit denial for the peer's private page. GBrain denied the builder's shared write and private cross-source search. Both agents read the curator’s revised shared fact and its evidence. |
+| GBrain recovery | A new process reopened the database and passed the same read-only smoke run. The curator recovered its original receipt. The builder could not retrieve that receipt, and a stale curator update returned `revision_conflict` with the committed page intact. A full GBrain archive restored into a fresh destination contained the revised shared fact and both private fixtures. |
+| Native memory evidence | Smoke run `bd778a777c2742fba5fdfd150ce92241`, final shared receipt `c0534df7-be88-47ea-af21-f9abd191c7b6`, revision `3a025a30-7ab6-477e-a4fb-7346bf909250`. These IDs belong to the disposable test brain. |
+| Host, Buzz and tracing | Apple Container reported running. This session could not list or launch containers. Buzz opened the private community address flow and reported the relay unreachable. The native Jaeger binary validated its configuration and reopened its Badger files. |
+
+The live Mac-to-container and Linux-to-container checks, relay event survival, OTLP span retention, and the two Buzz-managed agents' handoff, intervention, interruption and trace correlation need a deployment run.

@@ -4,7 +4,7 @@ Hiveyard builds GBrain's checked-in Bun image recipe from the commit in `version
 
 ## First run
 
-The build command records the resulting Linux/arm64 manifest digest at `${HIVEYARD_PRIVATE_DIR:-$HOME/.hiveyard}/gbrain-COMMIT.arm64.digest`. Keep it with the run record. Rebuilding a source pin can change the manifest when the upstream recipe installs OS packages.
+The build command records the resulting Linux/arm64 manifest digest at `${HIVEYARD_PRIVATE_DIR:-$HOME/.hiveyard}/gbrain-COMMIT.arm64.digest`. Provisioning, startup, backup and restoration check the local image against that record before they use the database. Keep it with the run record. Rebuilding a source pin can change the manifest when the upstream recipe installs OS packages.
 
 Start Apple Container, then run from the repository root in an owner's terminal.
 

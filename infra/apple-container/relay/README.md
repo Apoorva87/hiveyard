@@ -24,7 +24,7 @@ security add-trusted-cert -r trustRoot -p ssl -s localhost \
   -k "$HOME/Library/Keychains/login.keychain-db" "$relay_state/root.crt"
 ```
 
-On first launch of Buzz, enter the relay's HTTPS origin in **Community URL**, select **Continue**, then **I already have a key** if prompted. On **Enter your private key**, choose **Browse** and select the private `owner-key.txt`. Use **⌘⇧G** in the picker to navigate to the private operator directory. Confirm the identity preview and complete the community join. Preserve the owner's key in a protected backup. [Buzz first-run identity flow](https://github.com/block/buzz-app/blob/v1.0.6/docs/identity.md)
+On first launch of Buzz, choose **Other options**, enter the relay's HTTPS origin, select **Continue**, then **Use an existing key** if prompted. On **Enter your private key**, choose **Browse** and select the private `owner-key.txt`. Use **⌘⇧G** in the picker to navigate to the private operator directory. Confirm the public identity preview and complete the community join. Preserve the owner's key in a protected backup. [Buzz first-run choice](https://github.com/block/buzz-app/blob/v1.0.6/src/features/identity/ConnectChoice.tsx) · [Key import](https://github.com/block/buzz-app/blob/v1.0.6/src/features/identity/KeyImport.tsx)
 
 The default community is **https://localhost:8443**. The launcher enables relay membership checks and authenticated requests. The human and each Buzz-managed agent keep their own identities. Use Buzz's native membership and agent setup to admit them. The desktop Join field accepts secure origins. [Desktop origin parser](https://github.com/block/buzz-app/blob/v1.0.6/src/features/communities/destination.ts)
 
