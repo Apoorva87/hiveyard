@@ -1,0 +1,9 @@
+{
+    auto_https disable_redirects
+    skip_install_trust
+}
+
+https://{$HIVEYARD_RELAY_HOST}:8443 {
+    tls internal
+    reverse_proxy {$BUZZ_UPSTREAM}:3000
+}

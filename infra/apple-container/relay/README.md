@@ -1,0 +1,60 @@
+# Local Buzz relay
+
+Use Apple Container 1.3.1 on an Apple Silicon Mac, Bash, jq, OpenSSL, and curl. Hiveyard follows the production bundle from the Buzz repository. The relay uses PostgreSQL 17, Redis 7 with an append-only file, Silo (S3-compatible object storage), and its own git directory. The launcher runs the upstream bucket setup client and enables embedded migrations on startup. [Upstream bundle](https://github.com/block/buzz/tree/630922a9e1f891380a61f5b7d726d05ca948cc64/deploy/compose)
+
+## First launch
+
+1. Start the Apple Container system. In native Buzz, open **Buzz → Identity** and copy the human owner's 64-character hexadecimal **public** key. The relay grants that identity owner membership at startup.
+2. From this directory, run the commands below. Replace the quoted placeholder. The first command creates the private operator file exactly once. Preserve it across restarts. `HIVEYARD_RELAY_STATE` selects an alternative private directory outside the checkout. The default is `${XDG_STATE_HOME:-$HOME/.local/state}/hiveyard/relay`.
+3. Trust the public certificate for the relay hostname on the Mac and open the HTTPS community address in Buzz. Approve these actions in the owner's session. The launcher checks TLS with an explicit CA file before trust installation.
+
+```sh
+container system start
+./relay.sh init 'replace-with-64-hex-public-key'
+./relay.sh up
+
+relay_state=${HIVEYARD_RELAY_STATE:-${XDG_STATE_HOME:-"$HOME/.local/state"}/hiveyard/relay}
+openssl x509 -in "$relay_state/root.crt" -noout -fingerprint -sha256
+security add-trusted-cert -r trustRoot -p ssl -s localhost \
+  -k "$HOME/Library/Keychains/login.keychain-db" "$relay_state/root.crt"
+```
+
+The default community is **https://localhost:8443**. The launcher enables relay membership checks and authenticated requests. The human and each Buzz-managed agent keep their own identities. Use Buzz's native membership and agent setup to admit them. The desktop Join field accepts secure origins. [Desktop origin parser](https://github.com/block/buzz-app/blob/v1.0.6/src/features/communities/destination.ts)
+
+## Endpoints and operations
+
+| Client | Endpoint |
+| --- | --- |
+| Mac | `https://localhost:8443` or `wss://localhost:8443`, published on IPv4 loopback |
+| Container probe | Caddy's current IP on port 8443 with the same TLS hostname and CA |
+| Relay → PostgreSQL, Redis, Silo | Current inspected container IPv4 addresses on ports 5432, 6379, and 9000 |
+| Caddy → relay | Relay container IP on port 3000 |
+| Relay's own readiness | `http://127.0.0.1:8080/_readiness` inside the relay |
+
+```sh
+./relay.sh status
+./relay.sh check
+./relay.sh logs relay
+./relay.sh down
+./relay.sh up
+```
+
+`check` requests TLS readiness both from the Mac and from a disposable unprivileged Linux client on the host-only `hiveyard-buzz` network. The client mounts only the exported public CA certificate. It supplies curl's hostname mapping explicitly because a worker's own loopback belongs to the worker. For a long-lived worker, choose a shared DNS hostname with `HIVEYARD_RELAY_HOST` **at init**, configure host and worker DNS for that name, trust it in both runtimes, and use that name in the macOS trust command. For host-only trials, `localhost` works without DNS changes. [Apple Container networking](https://github.com/apple/container/blob/1.3.1/docs/networking.md)
+
+`down` stops only the five Hiveyard relay containers. It retains six named volumes (Postgres, Redis, object storage, git, Caddy data, Caddy config), including the TLS authority. On the next `up`, the launcher recreates stopped container definitions, re-reads peer addresses, and reuses the volumes. Capture any needed service logs before the next `up`. If an individual dependency restarts with a new address, run `down` and then `up` to refresh the dependent containers. To check persistence, record a signed message event ID in the private community, cycle the stack, then open the same event in Buzz and compare its contents.
+
+The private `relay.env` contains stable relay signing and git-hook keys, database/Redis passwords, and S3 credentials. Keep its backup with the protected data. A recoverable relay backup covers the Postgres database, Redis persistence, the full Silo bucket, git data, Caddy volumes and private operator configuration together. Container inspection and logs may contain credentials or private data. Keep raw output in the operator's private storage. [Upstream backup checklist](https://github.com/block/buzz/blob/630922a9e1f891380a61f5b7d726d05ca948cc64/deploy/compose/run.sh)
+
+## Why this image matches the desktop source
+
+Desktop v1.0.6 builds its bundled CLI from commit `630922a9e1f891380a61f5b7d726d05ca948cc64`. The registry returned `MANIFEST_UNKNOWN` for that commit's image tag. Its direct parent `8f3f4e266a25d8112d687cfbc1d41feeeebcaf59` has a published ARM64 relay image whose OCI revision label matches the full parent hash. The intervening commit changed the CLI, test configuration, and documentation. Relay implementation, dependency lock, image recipe, and deployment files are identical. `images.lock` records the immutable ARM64 manifests for that image and its dependencies. The live Buzz handoff is the remaining compatibility test. [Desktop CLI build](https://github.com/block/buzz-app/blob/v1.0.6/scripts/build-buzz-cli.mjs) · [Upstream diff](https://github.com/block/buzz/commit/630922a9e1f891380a61f5b7d726d05ca948cc64)
+
+To reproduce a source build at the bundled CLI revision, run the following commands in a fresh source checkout. The normal launcher uses the locked published image.
+
+```sh
+git clone https://github.com/block/buzz.git buzz-source
+git -C buzz-source checkout --detach 630922a9e1f891380a61f5b7d726d05ca948cc64
+container build --platform linux/arm64 --target runtime \
+  --build-arg BUZZ_SOURCE_SHA=630922a9e1f891380a61f5b7d726d05ca948cc64 \
+  -t hiveyard-buzz:630922a9 buzz-source
+```
