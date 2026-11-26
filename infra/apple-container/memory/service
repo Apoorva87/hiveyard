@@ -48,13 +48,26 @@ build)
     git -C "$source_dir" fetch -q --depth 1 https://github.com/garrytan/gbrain.git "$GBRAIN_COMMIT"
     git -C "$source_dir" checkout -q --detach FETCH_HEAD
     [[ $(git -C "$source_dir" rev-parse HEAD) == "$GBRAIN_COMMIT" ]]
+    context="$work/context"
+    mkdir "$context"
+    cp "$source_dir"/{package.json,bun.lock,bunfig.toml} "$context/"
+    cp -R "$source_dir/patches" "$context/"
+    git -C "$source_dir" archive --format=tar.gz --output="$context/gbrain-source.tar.gz" "$GBRAIN_COMMIT"
+    # Explicit inputs keep the pinned CLI tree in Apple Container's build context.
+    awk '
+        $0 == "COPY . ." { print "ADD gbrain-source.tar.gz /app/"; replaced++; next }
+        { print }
+        END { if (replaced != 1) exit 1 }
+    ' "$source_dir/tests/docker/Dockerfile" > "$context/Dockerfile"
     build_image() (
-        cd "$source_dir"
-        container build --platform linux/arm64 --build-arg "BUN_IMAGE=$BUN_IMAGE" \
-            -f tests/docker/Dockerfile -t "$image" .
+        cd "$context"
+        container build --platform linux/arm64 --progress plain --build-arg "BUN_IMAGE=$BUN_IMAGE" \
+            -f Dockerfile -t "$image" .
     )
-    if ! build_image 2>&1 | tee "$work/build.log"; then
-        grep -Fq 'Rosetta is not installed' "$work/build.log" || exit 1
+    build_log=$(mktemp "$private/gbrain-build.XXXXXX")
+    printf 'GBrain build log: %s\n' "$build_log"
+    if ! build_image 2>&1 | tee "$build_log"; then
+        grep -Fq 'Rosetta is not installed' "$build_log" || exit 1
         config="${XDG_CONFIG_HOME:-$HOME/.config}/container/config.toml"
         if [[ ! -e "$config" && ! -L "$config" ]]; then
             printf 'Apple Container requested Rosetta. Disable Rosetta for this Mac login’s image builder in %s? [y/N] ' "$config"
@@ -69,7 +82,7 @@ build)
             printf 'Set rosetta = false under [build] in %s, then run container system start and retry.\n' "$config" >&2
             exit 1
         }
-        build_image
+        build_image 2>&1 | tee -a "$build_log"
     fi
     digest=$(manifest_digest)
     [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]

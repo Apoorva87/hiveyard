@@ -1,6 +1,6 @@
 # Team memory
 
-Hiveyard builds GBrain's checked-in Bun image recipe from the commit in `versions.lock`. The server owns the `hiveyard-gbrain` volume. Agent processes reach it over authenticated HTTP at `http://127.0.0.1:3131/mcp` on the Mac or port 3131 of its inspected guest IP on the Apple Container network. `GET /health?deep=1` reports the engine and software version. [Pinned image recipe](https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/tests/docker/Dockerfile)
+Hiveyard uses GBrain's Bun image recipe from the commit in `versions.lock`. Apple Container 1.3.1 omitted `src/cli.ts` from the upstream bulk copy on the setup Mac. The build passes a Git archive of that commit as an explicit input for the source layer. It retains the upstream dependency installation and CLI smoke check. The server owns the `hiveyard-gbrain` volume. Agents reach it over authenticated HTTP at `http://127.0.0.1:3131/mcp` on the Mac or port 3131 of its inspected guest IP. `GET /health?deep=1` reports the engine and software version. [Pinned image recipe](https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/tests/docker/Dockerfile)
 
 ## First run
 

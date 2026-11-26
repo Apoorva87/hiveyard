@@ -33,7 +33,7 @@ The Hermes trial opens after the local pair completes this sequence. Its evidenc
 
 ## Evidence from the setup Mac
 
-The following checks used synthetic fixtures on November 25, 2026. They cover specific acceptance steps. The first Buzz thread is still outstanding.
+These checks used synthetic fixtures on November 25–26, 2026. The first Buzz thread is still outstanding.
 
 | Check | Observed result |
 | --- | --- |
@@ -41,7 +41,8 @@ The following checks used synthetic fixtures on November 25, 2026. They cover sp
 | GBrain authorization and receipts | The pinned Express MCP handler processed real bearer credentials against PGLite using an in-process request transport. Each agent could read its own write and received an explicit denial for the peer's private page. GBrain denied the builder's shared write and private cross-source search. Both agents read the curator’s revised shared fact and its evidence. |
 | GBrain recovery | A new process reopened the database and passed the same read-only smoke run. The curator recovered its original receipt. The builder could not retrieve that receipt, and a stale curator update returned `revision_conflict` with the committed page intact. A full GBrain archive restored into a fresh destination contained the revised shared fact and both private fixtures. |
 | Native memory evidence | Smoke run `bd778a777c2742fba5fdfd150ce92241`, final shared receipt `c0534df7-be88-47ea-af21-f9abd191c7b6`, revision `3a025a30-7ab6-477e-a4fb-7346bf909250`. These IDs belong to the disposable test brain. |
-| Apple Container and relay | The owner's launcher initialized the private bucket and matching Buzz identity. The relay passed TLS readiness from the Mac and a Linux client. A second Mac request verified the exported CA and received HTTP 200. The subsequent GBrain image build stopped when the default BuildKit VM requested Rosetta. |
+| Apple Container and relay | The owner's launcher initialized the private bucket and matching Buzz identity. The relay passed TLS readiness from the Mac and a Linux client. A second Mac request verified the exported CA and received HTTP 200. |
+| GBrain image | The BuildKit VM started after the owner disabled Rosetta. Its first ARM64 build reached the CLI smoke check and failed because the image lacked `src/cli.ts`. The corrected build context contains the pinned entry point, and the extracted source passed the same command on macOS. |
 | Tracing | The native Jaeger binary validated its configuration and reopened its Badger files. |
 
 Live GBrain reachability, relay event survival, OTLP span retention, and the two Buzz-managed agents' handoff, intervention, interruption and trace correlation need a deployment run.
