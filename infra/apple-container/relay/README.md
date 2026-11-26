@@ -52,6 +52,45 @@ The default community is **https://localhost:8443**. The launcher enables relay 
 
 The private `relay.env` contains stable relay signing and git-hook keys, database/Redis passwords, and S3 credentials. Keep its backup with the protected data. A recoverable relay backup covers the Postgres database, Redis persistence, the full Silo bucket, git data, Caddy volumes and private operator configuration together. Container inspection and logs may contain credentials or private data. Keep raw output in the operator's private storage. [Upstream backup checklist](https://github.com/block/buzz/blob/630922a9e1f891380a61f5b7d726d05ca948cc64/deploy/compose/run.sh)
 
+## Stop the team or retire the installation
+
+Finish or interrupt active work in Buzz first. From the repository root, run `./stop.command` to stop the seven Hiveyard Linux services. Use `checks/status.sh` to see their state, networks, published ports and the managed harness versions. A normal stop retains the named volumes, networks, login-keychain certificate trust, owner key and grants. Buzz owns its native agents. Quit Buzz from its app menu if desired.
+
+**Permanent teardown.** Use these steps only to retire this team after verifying the backups and owner-key recovery. Deleting a volume permanently removes its database, object store, trace history or private CA. If other projects use an object or certificate, retain it. Run the status check and identify the team’s stopped containers; execute only the commands for resources that exist and belong to this installation.
+
+1. Stop the services with `./stop.command`. Remove the stopped definitions before removing their storage.
+
+   ```sh
+   container delete hiveyard-buzz-tls hiveyard-buzz-relay hiveyard-buzz-silo hiveyard-buzz-redis hiveyard-buzz-pg
+   container delete hiveyard-gbrain
+   container delete hiveyard-jaeger
+   ```
+
+2. Delete the named volumes and isolated networks that you verified for retirement.
+
+   ```sh
+   container volume delete hiveyard-buzz-pg hiveyard-buzz-redis hiveyard-buzz-silo hiveyard-buzz-git hiveyard-buzz-tls-data hiveyard-buzz-tls-config
+   container volume delete hiveyard-gbrain
+   container volume delete hiveyard-jaeger-badger
+   container network delete hiveyard-buzz
+   container network delete hiveyard-traces
+   ```
+
+3. Remove this relay's trust and certificate from the owner’s login keychain. Compare the SHA-256 fingerprint displayed by Keychain Access with the saved public CA before executing the removal.
+
+   ```sh
+   relay_state=${HIVEYARD_RELAY_STATE:-${XDG_STATE_HOME:-"$HOME/.local/state"}/hiveyard/relay}
+   openssl x509 -in "$relay_state/root.crt" -noout -fingerprint -sha256
+   ```
+
+   After confirming the fingerprint, substitute its 64 hex digits (without colons) below.
+
+   ```sh
+   security delete-certificate -t -Z YOUR_VERIFIED_SHA256 "$HOME/Library/Keychains/login.keychain-db"
+   ```
+
+4. The private operator directory contains `relay.env`, `root.crt` and, for a generated owner, `owner-key.txt`. Review their backups before choosing which files to delete. Keep the owner key if any other community uses that identity. Review GBrain grants and backups in `${HIVEYARD_PRIVATE_DIR:-$HOME/.hiveyard}` separately. Buzz's app profile, runtime sign-in state and shared OCI image cache each have their own lifecycle.
+
 ## Why this image matches the desktop source
 
 Desktop v1.0.6 builds its bundled CLI from commit `630922a9e1f891380a61f5b7d726d05ca948cc64`. The registry returned `MANIFEST_UNKNOWN` for that commit's image tag. Its direct parent `8f3f4e266a25d8112d687cfbc1d41feeeebcaf59` has a published ARM64 relay image whose OCI revision label matches the full parent hash. The intervening commit changed the CLI, test configuration, and documentation. Relay implementation, dependency lock, image recipe, and deployment files are identical. `images.lock` records the immutable ARM64 manifests for that image and its dependencies. The live Buzz handoff is the remaining compatibility test. [Desktop CLI build](https://github.com/block/buzz-app/blob/v1.0.6/scripts/build-buzz-cli.mjs) · [Upstream diff](https://github.com/block/buzz/commit/630922a9e1f891380a61f5b7d726d05ca948cc64)

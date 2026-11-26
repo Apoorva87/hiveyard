@@ -22,14 +22,17 @@ prepare_init() {
     [[ ! -e "$state/relay.env" ]] || die "Existing relay.env retained."
 }
 
-init() {
+init() (
     [[ $1 =~ ^[0-9a-f]{64}$ && ! $1 =~ ^0+$ ]] || die "Supply the Buzz owner's lowercase hex public key."
     local host=${HIVEYARD_RELAY_HOST:-localhost}
     [[ $host =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "Use a lowercase DNS hostname."
     prepare_init
-    local draft
+    # The subshell owns this variable through EXIT, including an explicit die.
     draft=$(mktemp "$state/.relay.env.XXXXXX")
-    trap 'rm -f "$draft"' RETURN
+    trap 'rm -f -- "$draft"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     {
         echo "HIVEYARD_RELAY_HOST=$host"
         echo "RELAY_OWNER_PUBKEY=$1"
@@ -40,11 +43,11 @@ init() {
     } > "$draft"
     ln "$draft" "$state/relay.env" || die "Could not install relay.env. Existing credentials were retained."
     echo "Saved private operator configuration in $state/relay.env"
-}
+)
 
 init_new() (
     prepare_init
-    local key="$state/owner-key.txt" scratch nak digest owner
+    local key="$state/owner-key.txt" nak digest owner
     scratch=$(mktemp -d "$state/.owner.XXXXXX")
     trap 'rm -rf "$scratch"' EXIT
     if [[ -n ${HIVEYARD_NAK:-} ]]; then
