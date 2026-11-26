@@ -10,6 +10,7 @@ GBRAIN_COMMIT=d12c584e087952cf48a170ce36011e0370ab9e27
 # Bun 1.4.4 and Jaeger 2.23.0, Linux/arm64 manifests.
 BUN_IMAGE=docker.io/oven/bun@sha256:f2b798e7ce1c056cd2149a6be7f014b3fde68a0c7165a3011ce3896e8404a6cd
 JAEGER_IMAGE=docker.io/jaegertracing/jaeger@sha256:c8c9a90a7cd02710a9ba7406ebab7126017da76a7b77724b2725184eab418455
-# PATH versions on this Mac. Buzz manages additional copies and checks them for updates.
+# PATH versions on this Mac. Buzz also installed these exact releases for the native pair on 2026-11-26.
+# Buzz manages its own copies and checks them for updates.
 HOST_CLAUDE_VERSION=2.1.332
 HOST_CODEX_VERSION=0.172.0

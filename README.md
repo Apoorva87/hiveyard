@@ -7,9 +7,10 @@ Hiveyard configures a Mac to host a Claude coordinator and a Codex builder in a 
 | Check | State |
 | --- | --- |
 | Buzz relay TLS from macOS and a Linux client | Passed |
+| Buzz desktop and private room | Owner joined localhost. The private `project-smoke` room lists the Claude coordinator and Codex builder as members. |
 | GBrain private grants, shared promotion, cold restart and full restore | Passed in an isolated test of the production handler |
 | Codex subscription turn | Passed with the official PATH CLI |
-| Claude subscription turn | Blocked in this session. The PATH CLI reported a first-party subscription login, then returned “Not logged in” during the turn. |
+| Claude subscription turn | Pending in Buzz. The PATH CLI reported a first-party login, then returned “Not logged in” during its test turn. |
 | Live GBrain reachability and Jaeger span retention | Pending |
 | Buzz-managed handoff and human intervention | Pending |
 
