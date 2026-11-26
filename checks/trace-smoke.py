@@ -14,10 +14,16 @@ NAME = "hiveyard-storage-check"
 def wait_for_query():
     for _ in range(30):
         try:
-            with urlopen("http://127.0.0.1:16686/api/services", timeout=1):
-                return
-        except URLError:
-            time.sleep(0.5)
+            with urlopen("http://127.0.0.1:16686/api/v3/services", timeout=1) as response:
+                services = json.load(response)
+                # Jaeger's protobuf JSON can omit the empty services list.
+                if isinstance(services, dict) and (
+                    not services or isinstance(services.get("services"), list)
+                ):
+                    return
+        except (URLError, ValueError, TimeoutError):
+            pass
+        time.sleep(0.5)
     raise SystemExit("Local Jaeger query service is unavailable.")
 
 

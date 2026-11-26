@@ -7,14 +7,17 @@ Use a dedicated team macOS login for this milestone. Local model processes, tran
 From the repository root, run the following on the Mac.
 
 ```sh
-observability/jaeger.sh start
-trace_id=$(checks/trace-smoke.py)
-observability/jaeger.sh stop
-observability/jaeger.sh start
-checks/trace-smoke.py "$trace_id"
+(
+  set -e
+  observability/jaeger.sh start
+  trace_id=$(checks/trace-smoke.py)
+  observability/jaeger.sh stop
+  observability/jaeger.sh start
+  checks/trace-smoke.py "$trace_id"
+)
 ```
 
-The first check writes one synthetic span and queries it. After restart the second check looks up that same span without sending another. Wait for Jaeger startup if the connection is refused. Use `observability/jaeger.sh logs` for diagnostics. A successful lookup proves storage and transport. Record a separate trace ID from a real runtime turn to demonstrate model tracing.
+The first check writes one synthetic span and queries it. After restart the second check looks up that same span without sending another. Wait for Jaeger startup if the connection is refused. Use `observability/jaeger.sh logs` for diagnostics. The lookup checks for the synthetic storage span carrying the original trace ID. The first lookup exercises ingest and query. The second lookup tests retention when the stop and start both succeed. For a real runtime turn, use Jaeger's UI to open its trace and record the native session or request ID that links the trace to the transcript.
 
 Jaeger runs on its own Apple Container network, `hiveyard-traces`. The Mac reaches OTLP/gRPC on `127.0.0.1:4317`, OTLP/HTTP on `127.0.0.1:4318` and the UI on `http://127.0.0.1:16686`. Treat the guest address as reachable from the Mac and every container attached to that network. Keep general workers off it. The UI and receivers have no login. Badger retains spans for seven days on the named volume `hiveyard-jaeger-badger`. Stopping Jaeger keeps the volume. Keep its configuration directory in place for restart. [Jaeger Badger](https://www.jaegertracing.io/docs/2.23/storage/badger/) · [Apple Container networks](https://github.com/apple/container/blob/1.3.1/docs/networking.md#creating-and-using-a-separate-isolated-network)
 
