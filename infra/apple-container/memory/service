@@ -1,0 +1,85 @@
+#!/bin/bash
+# Service and one-shot maintenance commands for the team's single PGLite volume.
+set -euo pipefail
+umask 077
+root=$(cd "$(dirname "$0")/../../.." && pwd -P)
+usage() { echo "usage: $0 {build|provision|start|stop|status|logs|backup|restore-check ARCHIVE RUN_ID}" >&2; exit 2; }
+case ${1:-} in build|provision|start|stop|status|logs|backup) [[ $# == 1 ]] || usage ;;
+    restore-check) [[ $# == 3 ]] || usage ;; *) usage ;; esac
+
+. "$root/versions.lock"
+name=hiveyard-gbrain
+image="$name:$GBRAIN_COMMIT"
+private=${HIVEYARD_PRIVATE_DIR:-"$HOME/.hiveyard"}
+case $private in /*) ;; *) echo 'HIVEYARD_PRIVATE_DIR must be absolute.' >&2; exit 2 ;; esac
+mkdir -p "$private"
+private=$(cd "$private" && pwd -P)
+case "$private/" in "$root/"*) echo 'Choose a private directory outside the repository.' >&2; exit 2 ;; esac
+creds="$private/gbrain"
+backup_dir="$private/backups/gbrain"
+container system status >/dev/null
+base=(--platform linux/arm64 -e GBRAIN_SELF_UPGRADE_MODE=off)
+state=(-e GBRAIN_HOME=/data -v "$name:/data")
+gb=(bun run /app/src/cli.ts)
+running() { container ls --quiet | grep -Fxq "$name"; }
+stopped() {
+    if running; then echo "Run $0 stop first to quiesce the team database." >&2; exit 1; fi
+}
+case $1 in
+build)
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    git -C "$work" init -q
+    git -C "$work" fetch -q --depth 1 https://github.com/garrytan/gbrain.git "$GBRAIN_COMMIT"
+    git -C "$work" checkout -q --detach FETCH_HEAD
+    [[ $(git -C "$work" rev-parse HEAD) == "$GBRAIN_COMMIT" ]]
+    (cd "$work" && container build --platform linux/arm64 --build-arg "BUN_IMAGE=$BUN_IMAGE" \
+        -f tests/docker/Dockerfile -t "$image" .)
+    container image inspect "$image" > "$private/gbrain-image-inspect.json"
+    ;;
+provision)
+    stopped
+    if ! container volume inspect "$name" >/dev/null 2>&1; then container volume create "$name"; fi
+    mkdir -p "$creds"
+    chmod 700 "$creds"
+    container run --rm "${base[@]}" "${state[@]}" -v "$creds:/credentials" \
+        -v "$root/config/gbrain:/bootstrap:ro" "$image" sh /bootstrap/provision.sh /credentials
+    ;;
+start)
+    if running; then exit 0; fi
+    if container inspect "$name" >/dev/null 2>&1; then exec container start "$name"; fi
+    container volume inspect "$name" >/dev/null
+    container run -d --name "$name" "${base[@]}" "${state[@]}" -p 127.0.0.1:3131:3131 \
+        "$image" sh -ec 'test -f /data/.hiveyard-setup/ready || { echo "Run memory/service provision first" >&2; exit 1; }; exec bun run /app/src/cli.ts serve --http --bind 0.0.0.0 --port 3131 --surface full'
+    ;;
+stop) if running; then container stop "$name"; fi ;;
+status) exec container inspect "$name" ;;
+logs) exec container logs "$name" ;;
+backup)
+    stopped
+    container volume inspect "$name" >/dev/null
+    mkdir -p "$backup_dir"
+    file="hiveyard-$(date -u +%Y%m%dT%H%M%SZ)-$(uuidgen).gbrain-backup"
+    container run --rm "${base[@]}" "${state[@]}" -v "$backup_dir:/backup" "$image" "${gb[@]}" \
+        backup create --output "/backup/$file" --json
+    echo "$backup_dir/$file"
+    ;;
+restore-check)
+    archive=$2
+    run_id=$3
+    [[ -f "$archive" && $run_id =~ ^[0-9a-f]{32}$ ]] || usage
+    # Only the selected archive is visible to this throwaway container. Its writable layer is the restore destination.
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    ln "$archive" "$work/input.gbrain-backup" 2>/dev/null || cp "$archive" "$work/input.gbrain-backup"
+    container run --rm "${base[@]}" -v "$work:/backup:ro" "$image" sh -ec '
+        bun run /app/src/cli.ts backup restore /backup/input.gbrain-backup --into /tmp/restored --json
+        export GBRAIN_HOME=/tmp/restored
+        bun run /app/src/cli.ts get "notes/hiveyard-smoke-$1" --source-id shared-core > /tmp/shared.txt
+        grep -Fq "Hiveyard shared smoke $1" /tmp/shared.txt
+        bun run /app/src/cli.ts get "notes/hiveyard-smoke-$1" --source-id agent-builder > /tmp/builder.txt
+        grep -Fq "Hiveyard builder smoke $1" /tmp/builder.txt
+        echo "Restored shared and builder fixtures for $1"
+    ' sh "$run_id"
+    ;;
+esac
