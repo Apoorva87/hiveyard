@@ -10,6 +10,10 @@ case ${1:-} in build|provision|start|stop|status|logs|backup) [[ $# == 1 ]] || u
 . "$root/versions.lock"
 name=hiveyard-gbrain
 image="$name:$GBRAIN_COMMIT"
+volume=$name
+. "$root/infra/apple-container/service-state.sh"
+serve_command='test -f /data/.hiveyard-setup/ready || { echo "Run memory/service provision first" >&2; exit 1; }; exec bun run /app/src/cli.ts serve --http --bind 0.0.0.0 --port 3131 --surface full'
+legacy_image='(^|/)hiveyard-gbrain:[0-9a-f]{40}$'
 private=${HIVEYARD_PRIVATE_DIR:-"$HOME/.hiveyard"}
 case $private in /*) ;; *) echo 'HIVEYARD_PRIVATE_DIR must be absolute.' >&2; exit 2 ;; esac
 container ls --all >/dev/null
@@ -20,14 +24,15 @@ creds="$private/gbrain"
 backup_dir="$private/backups/gbrain"
 build_record="$private/gbrain-$GBRAIN_COMMIT.arm64.digest"
 manifest_digest() {
-    container image inspect "$image" | jq -er \
+    jq -er \
         '.[0].variants | map(select(.platform.os == "linux" and .platform.architecture == "arm64")) | if length == 1 then .[0].digest else empty end'
 }
 case $1 in
 provision|start|backup|restore-check)
     [[ -f "$build_record" ]] || { echo "Missing image digest. Run $0 build first." >&2; exit 1; }
     expected=$(cat "$build_record")
-    [[ $expected =~ ^sha256:[a-f0-9]{64}$ && $(manifest_digest) == "$expected" ]] || {
+    image_info=$(container image inspect "$image")
+    [[ $expected =~ ^sha256:[a-f0-9]{64}$ && $(manifest_digest <<< "$image_info") == "$expected" ]] || {
         echo 'The local ARM64 GBrain image differs from the recorded build. Inspect the image before starting or accessing the volume.' >&2
         exit 1
     } ;;
@@ -35,9 +40,11 @@ esac
 base=(--platform linux/arm64 -e GBRAIN_SELF_UPGRADE_MODE=off)
 state=(-e GBRAIN_HOME=/data -v "$name:/data")
 gb=(bun run /app/src/cli.ts)
-running() { container ls --quiet | grep -Fxq "$name"; }
+case $1 in
+provision|start|stop|backup) read_service "$legacy_image" "$serve_command" /data ;;
+esac
 stopped() {
-    if running; then echo "Run $0 stop first to quiesce the team database." >&2; exit 1; fi
+    if [[ $service_state == running ]]; then echo "Run $0 stop first to quiesce the team database." >&2; exit 1; fi
 }
 case $1 in
 build)
@@ -65,8 +72,20 @@ build)
             -f Dockerfile -t "$image" .
     )
     build_log=$(mktemp "$private/gbrain-build.XXXXXX")
-    printf 'GBrain build log: %s\n' "$build_log"
-    if ! build_image 2>&1 | tee "$build_log"; then
+    printf 'Building the GBrain ARM64 image. Follow its progress with tail -f "%s".\n' "$build_log" >&2
+    logged_build() {
+        local progress result=0
+        (while sleep 30 </dev/null >/dev/null 2>&1 && kill -0 "$$" 2>/dev/null; do
+            printf 'Building GBrain. Log: %s\n' "$build_log" >&2
+        done) &
+        progress=$!
+        build_image >> "$build_log" 2>&1 || result=$?
+        kill "$progress" 2>/dev/null || true
+        wait "$progress" 2>/dev/null || true
+        return "$result"
+    }
+    if ! logged_build; then
+        tail -n 25 "$build_log" >&2
         grep -Fq 'Rosetta is not installed' "$build_log" || exit 1
         config="${XDG_CONFIG_HOME:-$HOME/.config}/container/config.toml"
         if [[ ! -e "$config" && ! -L "$config" ]]; then
@@ -82,9 +101,10 @@ build)
             printf 'Set rosetta = false under [build] in %s, then run container system start and retry.\n' "$config" >&2
             exit 1
         }
-        build_image 2>&1 | tee -a "$build_log"
+        printf 'Retrying the GBrain image build. Appending to %s.\n' "$build_log" >&2
+        logged_build || { tail -n 25 "$build_log" >&2; exit 1; }
     fi
-    digest=$(manifest_digest)
+    digest=$(container image inspect "$image" | manifest_digest)
     [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
     digest_file=$(mktemp "$private/.gbrain-image.XXXXXX")
     printf '%s\n' "$digest" > "$digest_file"
@@ -93,20 +113,31 @@ build)
     ;;
 provision)
     stopped
-    if ! container volume inspect "$name" >/dev/null 2>&1; then container volume create "$name"; fi
+    volumes=$(container volume ls --quiet)
+    if ! grep -Fxq "$name" <<< "$volumes"; then container volume create "$name"; fi
     mkdir -p "$creds"
     chmod 700 "$creds"
     container run --rm "${base[@]}" "${state[@]}" -v "$creds:/credentials" \
         -v "$root/config/gbrain:/bootstrap:ro" "$image" sh /bootstrap/provision.sh /credentials
     ;;
 start)
-    if running; then exit 0; fi
-    if container inspect "$name" >/dev/null 2>&1; then exec container start "$name"; fi
     container volume inspect "$name" >/dev/null
-    container run -d --name "$name" "${base[@]}" "${state[@]}" -p 127.0.0.1:3131:3131 \
-        "$image" sh -ec 'test -f /data/.hiveyard-setup/ready || { echo "Run memory/service provision first" >&2; exit 1; }; exec bun run /app/src/cli.ts serve --http --bind 0.0.0.0 --port 3131 --surface full'
+    # Inspect stores the image index descriptor. The build lock above stores its ARM64 child.
+    descriptor=$(jq -er '.[0].configuration.descriptor.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<< "$image_info")
+    reference=$(jq -er '.[0].configuration.name | select(type == "string" and length > 0)' <<< "$image_info")
+    if [[ $service_state != absent ]]; then
+        if jq -e --arg digest "$descriptor" --arg ref "$reference" --arg cmd "$serve_command" '
+            .configuration as $c | $c.image.descriptor.digest == $digest and $c.image.reference == $ref
+            and any($c.initProcess.arguments[]?; . == $cmd)' <<< "$service" >/dev/null; then
+            if [[ $service_state == running ]]; then exit 0; fi
+            exec container start "$name"
+        fi
+        replace_service
+    fi
+    container run -d --name "$name" --label "io.hiveyard.service=$name" "${base[@]}" "${state[@]}" -p 127.0.0.1:3131:3131 \
+        "$image" sh -ec "$serve_command"
     ;;
-stop) if running; then container stop "$name"; fi ;;
+stop) if [[ $service_state == running ]]; then container stop "$name"; fi ;;
 status) exec container inspect "$name" ;;
 logs) exec container logs "$name" ;;
 backup)

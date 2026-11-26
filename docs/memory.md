@@ -2,6 +2,8 @@
 
 Hiveyard uses GBrain's Bun image recipe from the commit in `versions.lock`. Apple Container 1.3.1 omitted `src/cli.ts` from the upstream bulk copy on the setup Mac. The build passes a Git archive of that commit as an explicit input for the source layer. It retains the upstream dependency installation and CLI smoke check. The server owns the `hiveyard-gbrain` volume. Agents reach it over authenticated HTTP at `http://127.0.0.1:3131/mcp` on the Mac or port 3131 of its inspected guest IP. `GET /health?deep=1` reports the engine and software version. [Pinned image recipe](https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/tests/docker/Dockerfile)
 
+On startup, Hiveyard also compares the installed image descriptor and launch command with the existing GBrain container. A pin change or rebuild replaces that container and keeps the named volume. A current running instance stays up. Provisioning and backup stop if Apple Container cannot confirm exclusive access to the volume.
+
 ## First run
 
 The build command records the resulting Linux/arm64 manifest digest at `${HIVEYARD_PRIVATE_DIR:-$HOME/.hiveyard}/gbrain-COMMIT.arm64.digest`. Provisioning, startup, backup and restoration check the local image against that record before they use the database. Keep it with the run record. Rebuilding a source pin can change the manifest when the upstream recipe installs OS packages.

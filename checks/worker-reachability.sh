@@ -7,7 +7,7 @@ healthy() {
   jq -e --arg version "$GBRAIN_VERSION" \
     '.status == "ok" and .deep == true and .engine == "pglite" and .version == $version' >/dev/null
 }
-curl --noproxy '*' -fsS --max-time 10 --retry 12 --retry-delay 2 --retry-connrefused \
+curl --noproxy '*' -fsS --max-time 10 --retry 12 --retry-delay 2 --retry-all-errors \
   'http://127.0.0.1:3131/health?deep=1' | healthy
 address=$(container inspect hiveyard-gbrain | jq -er '.[0].status.networks[0].ipv4Address | split("/")[0]')
 container run --rm --platform linux/arm64 --network default --user 1000:1000 --entrypoint bun \

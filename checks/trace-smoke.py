@@ -21,7 +21,7 @@ def wait_for_query():
                     not services or isinstance(services.get("services"), list)
                 ):
                     return
-        except (URLError, ValueError, TimeoutError):
+        except (OSError, ValueError):
             pass
         time.sleep(0.5)
     raise SystemExit("Local Jaeger query service is unavailable.")
