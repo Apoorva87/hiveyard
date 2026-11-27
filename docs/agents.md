@@ -4,7 +4,7 @@ Reference for `./hiveyard agent`, which runs an OpenClaw agent in a hardened con
 
 **Read this first.** Stage 1, which is what exists today, is a hardened container. It is **not network-contained**. The agent can reach the internet, the relay stack's internal services, GBrain (when it runs), this Mac and your local network. What stage 1 does enforce is the container's own file system and privileges, and the check (`./hiveyard agent check openclaw`) lists every claim it enforces and every gap it does not. Do not describe this agent as isolated, sandboxed or safe against a hostile agent.
 
-Contents: [Stage plan](#stage-plan) · [Requirements](#requirements) · [Things that may surprise you](#things-that-may-surprise-you) · [Set up](#set-up) · [The setup is announced before it runs](#the-setup-is-announced-before-it-runs) · [Model access modes](#model-access-modes) · [Sign in](#sign-in) · [Commands](#commands) · [The containment check](#the-containment-check) · [State and privacy](#state-and-privacy) · [Owner key handling and its limits](#owner-key-handling-and-its-limits) · [Troubleshooting](#troubleshooting) · [Removal](#removal) · [Not proven yet](#not-proven-yet)
+Contents: [Stage plan](#stage-plan) · [Requirements](#requirements) · [Things that may surprise you](#things-that-may-surprise-you) · [Set up](#set-up) · [The setup is announced before it runs](#the-setup-is-announced-before-it-runs) · [Model access modes](#model-access-modes) · [Sign in](#sign-in) · [Commands](#commands) · [Watch and enter the agent](#watch-and-enter-the-agent) · [The containment check](#the-containment-check) · [State and privacy](#state-and-privacy) · [Owner key handling and its limits](#owner-key-handling-and-its-limits) · [Troubleshooting](#troubleshooting) · [Removal](#removal) · [Not proven yet](#not-proven-yet)
 
 ## Stage plan
 
@@ -211,8 +211,10 @@ Two surfaces show what is happening inside the agent's own Linux system.
 
 **A window.** `./hiveyard agent view openclaw` serves OpenClaw's own Control UI at `http://127.0.0.1:18789/` for as long as the command runs (Ctrl-C closes it; the agent keeps running). It copies the Gateway token to your clipboard (never to the terminal, a command line or `setup.log`), which you paste into **Gateway secret** once. In the UI:
 
-- **+ then Browser** shows the agent's own Chromium as a live screencast with tabs and an address bar, and forwards your clicks and typing. A crawl or a web search the agent runs appears there.
-- The **Terminal** panel is a second shell in the same container.
+- **+ then Browser** is documented by OpenClaw to show the agent's own Chromium as a live screencast with tabs and an address bar, and to forward your clicks and typing, so a crawl or a web search the agent runs should appear there.
+- The **Terminal** panel is documented as a second shell in the same container.
+
+Both panels are OpenClaw's, taken from its documentation shipped in the image. This repository has not yet exercised them in a real browser (see [Not proven yet](#not-proven-yet)).
 
 How it is reached matters for containment. The Gateway keeps its loopback-only bind inside the container and **no port is published**. The Mac side is a small forwarder we wrote (`agents/openclaw/viewer.py`) that listens on `127.0.0.1` only and, for each browser connection, runs one `container exec -i` into the agent that pipes the bytes to the Gateway. So the window adds no listener on any container network. The containment check still shows `ports: no published ports`.
 
@@ -221,7 +223,8 @@ What the window does not do for you:
 - It is not a view of a desktop. The official image has Chromium but not the VNC and desktop packages the Control UI's **Desktop** panel needs (`Xtigervnc`, `startxfce4`, `dbus-daemon` are absent), so you can watch the browser and the shell but not a full graphical desktop.
 - What you do in it acts inside the container with the agent's permissions: a site you sign in to in the Browser panel is signed in for the agent too.
 - The Browser panel and the Terminal panel are the Control UI's own. First-connection device pairing and these two panels were not exercised in a real browser by the author (see [Not proven yet](#not-proven-yet)).
-- Another process or user on this Mac can reach `127.0.0.1:18789` while the window is open. They still need the Gateway token. `--port N` picks another port.
+- While the window is open, any program, other user or web page on this Mac can open a connection to `127.0.0.1:18789`, and the Gateway sees every connection as a local client (it arrives from inside the container's own loopback), so any trust OpenClaw gives local clients applies to them and the Gateway token is the only gate. The forwarder limits the damage a token-less caller can do: it starts nothing until a client sends data, serves at most 32 connections, closes idle ones and stops every process it started when it exits. `--port N` picks another port.
+- The token is copied to your clipboard. Clipboard managers, and Universal Clipboard to your other Apple devices, may keep a copy: clear it when you are done.
 
 The agent's browser runs with these settings, from the generated configuration: `browser.enabled`, `headless`, `noSandbox` (Chromium's own sandbox is off because the container has no capabilities, so the VM is the boundary), and an explicit empty `ssrfPolicy`, which removes OpenClaw's default exception that lets the agent's browser open loopback ports. Verified live: the agent's browser tool refused `http://127.0.0.1:18789/`, `http://localhost:18789/`, the relay's address on `hiveyard-buzz` and the Mac's gateway address ("browser navigation blocked by policy"). That is a rule of the browser tool only: the agent's shell and `curl` are not bound by it, and stage 1 still has open egress.
 

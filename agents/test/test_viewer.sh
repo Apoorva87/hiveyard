@@ -120,6 +120,95 @@ assert got == b"abcde", got   # head -c 5 echoes five bytes, exits, and the stre
 EOF
 stop; [[ $stop_rc == 0 ]] || fail "interrupt after a short-lived command (status $stop_rc)"
 
+# --- limits: a silent connection costs no process; the cap holds -------------------------------
+spawns=$tmp/spawns
+port=$(free_port)
+start "$port" sh -c 'echo x >> "$1"; exec cat' _ "$spawns"
+python3 - "$port" 40 <<'EOF'
+import socket, sys, time
+port, n = int(sys.argv[1]), int(sys.argv[2])
+conns = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(n)]
+time.sleep(1.5)          # 40 silent connections for a moment: nothing may be started for them
+EOF
+[[ ! -s $spawns ]] || fail "silent connections started $(wc -l < "$spawns") commands, wanted 0"
+# 40 connections that each send a byte and hold: at most MAX_CONNECTIONS (32) are served
+python3 - "$port" 40 <<'EOF' || fail "the connection cap did not hold"
+import socket, sys, time
+port, n = int(sys.argv[1]), int(sys.argv[2])
+conns = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(n)]
+for c in conns:
+    c.sendall(b"x")
+time.sleep(2.5)
+closed = 0
+for c in conns:
+    c.settimeout(0.05)
+    try:
+        d = c.recv(10)
+        if d == b"":
+            closed += 1
+    except socket.timeout:
+        pass
+    except ConnectionError:
+        closed += 1
+assert 6 <= closed <= 8, "closed by the viewer: %d, wanted 8 (40 - 32)" % closed
+EOF
+n=$(wc -l < "$spawns" | tr -d ' ')
+[[ $n == 32 ]] || fail "$n commands were started for 40 connections, wanted exactly 32"
+stop; [[ $stop_rc == 0 ]] || fail "interrupt after the cap test (status $stop_rc)"
+
+# --- no command outlives the viewer, whichever signal ends it ---------------------------------
+# The command ignores stdin EOF (it sleeps), so only the viewer's own cleanup can end it.
+for sig in INT TERM HUP; do
+    port=$(free_port)
+    pidfile=$tmp/child.pid; rm -f "$pidfile"
+    start "$port" sh -c 'echo $$ > "$1"; exec sleep 1000' _ "$pidfile"
+    python3 - "$port" <<'EOF' &
+import socket, sys, time
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
+s.sendall(b"x")
+time.sleep(8)
+EOF
+    client=$!
+    for i in $(seq 1 50); do [[ -s $pidfile ]] && break; sleep 0.1; done
+    [[ -s $pidfile ]] || fail "SIG$sig: the command was not started"
+    child=$(cat "$pidfile")
+    kill -0 "$child" 2>/dev/null || fail "SIG$sig: the command is not running before the signal"
+    kill -"$sig" "$pid"
+    stop_rc=0; wait "$pid" || stop_rc=$?; pid=""
+    [[ $stop_rc == 0 ]] || fail "SIG$sig: the viewer exited with $stop_rc, wanted 0"
+    ! grep -q Traceback "$tmp/err" || { cat "$tmp/err" >&2; fail "SIG$sig: a traceback"; }
+    kill -0 "$child" 2>/dev/null && { kill "$child" 2>/dev/null; fail "SIG$sig: the command (pid $child) outlived the viewer"; }
+    kill "$client" 2>/dev/null || true; wait "$client" 2>/dev/null || true
+done
+
+# --- a signal right after "listening" is a clean stop, not a traceback -------------------------
+for i in 1 2 3 4 5; do
+    port=$(free_port)
+    start "$port" cat
+    kill -INT "$pid"
+    stop_rc=0; wait "$pid" || stop_rc=$?; pid=""
+    [[ $stop_rc == 0 ]] || { cat "$tmp/err" >&2; fail "an immediate SIGINT ended with status $stop_rc"; }
+    ! grep -q Traceback "$tmp/err" || { cat "$tmp/err" >&2; fail "an immediate SIGINT printed a traceback"; }
+done
+
+# --- a command that fails by itself is said once ---------------------------------------------
+port=$(free_port)
+start "$port" sh -c 'exit 3'
+for i in 1 2; do
+    python3 - "$port" <<'EOF'
+import socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
+s.sendall(b"x")
+try:
+    s.recv(10)
+except ConnectionError:
+    pass
+EOF
+done
+sleep 0.3
+[[ $(grep -c 'exited with status 3 before replying' "$tmp/err") == 1 ]] || { cat "$tmp/err" >&2; fail "the failing command was not reported exactly once"; }
+stop; [[ $stop_rc == 0 ]] || fail "interrupt after a failing command"
+
 # --- static: loopback only, no wildcard bind, standard library only ---------------------------
 grep -qE '^HOST = "127\.0\.0\.1"$' "$viewer" || fail "the viewer does not pin its host to 127.0.0.1"
 ! grep -qE '0\.0\.0\.0|"::"|"" *,' "$viewer" || fail "the viewer mentions a wildcard address"

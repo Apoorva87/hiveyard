@@ -153,8 +153,16 @@ logs)
     shift
     while [[ ${1-} == --follow || ${1-} == -n ]]; do [[ $1 == -n ]] && shift; shift; done
     [[ $# == 1 ]] || die "logs takes [--follow] [-n N] and one container id"
-    [[ -f $(cfile "$1") && $(cstate "$1") == running ]] || die "container $1 is not running"
+    [[ -f $(cfile "$1") ]] || die "container $1 does not exist"
+    # hostile output: CSI colour, an OSC 52 clipboard write, an OSC title (BEL- and ST-terminated),
+    # a charset switch, a terminal reset, a carriage return that would overwrite the line, a bell
     printf 'stub log line 1\n\033[31mstub red line\033[0m\n'
+    printf 'clip:\033]52;c;Zm9v\007after-osc52\n'
+    printf 'title:\033]0;pwned\033\\after-osc-st\n'
+    printf 'charset:\033(0after-charset\n'
+    printf 'reset:\033cafter-reset\n'
+    printf 'looks like ok\rFAILED-HIDDEN\n'
+    printf 'bell:\007after-bell\n'
     ;;
 ls)
     [[ $# == 4 && $2 == --all && $3 == --format && $4 == json ]] || die "ls takes exactly: --all --format json"

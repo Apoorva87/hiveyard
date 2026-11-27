@@ -62,9 +62,10 @@ Usage: ./hiveyard agent COMMAND
                         the root filesystem is read-only).
   logs NAME [-f] [-n N] Show the container's log (the Gateway's console); -f follows it.
   view NAME [--port N] [--no-copy]
-                        Open a local-only window onto the agent: OpenClaw's Control UI, with
-                        its live Browser panel and a Terminal panel, at http://127.0.0.1:PORT
-                        (default 18789) while this command runs. Nothing is published.
+                        Open a local-only window onto the agent: OpenClaw's Control UI at
+                        http://127.0.0.1:PORT (default 18789) while this command runs. It
+                        documents a Browser and a Terminal panel; this setup has not exercised
+                        them in a real browser. Nothing is published.
 
 Used by ./hiveyard up and down:
   start-desired         Start every agent recorded as running.
@@ -667,12 +668,24 @@ cmd_logs() {
     validate_name "$name"
     need_jq
     existing_dir "$name" >/dev/null
-    local cname
-    cname=$(running_container "$name")
-    # The log is the Gateway's own console. It is shown as it is; it is not a secret store, but it
-    # is the container's output, so a terminal escape in it is removed.
-    local esc=$'\033'
-    container logs ${follow[@]+"${follow[@]}"} ${lines[@]+"${lines[@]}"} "$cname" 2>&1 | LC_ALL=C sed -E "s/${esc}\[[0-?]*[ -/]*[@-~]//g"
+    local cname st
+    cname=$(conf_read "$name" container) || { report fail agent "agent.conf for '$name' has no container"; exit 1; }
+    st=$(container_state "$cname") || exit 1
+    # A stopped container's log is where a failure shows, so only a missing or foreign one is refused.
+    if [[ $st == absent || $st == foreign ]]; then
+        report fail agent "agent '$name' has no container ($st); start it first: ./hiveyard agent start $name"
+        exit 1
+    fi
+    # The log is the container's own output and the agent can write to it: every terminal escape
+    # (CSI, OSC such as a clipboard write or a title, charset and reset sequences) and every control
+    # character except newline and tab is removed before it reaches your terminal.
+    local esc=$'\033' bel=$'\007'
+    container logs ${follow[@]+"${follow[@]}"} ${lines[@]+"${lines[@]}"} "$cname" 2>&1 |
+        LC_ALL=C sed -l -E \
+            -e "s/${esc}\[[0-?]*[ -/]*[@-~]//g" \
+            -e "s/${esc}\][^${bel}${esc}]*(${bel}|${esc}\\\\)?//g" \
+            -e "s/${esc}[ -/]*[0-~]//g" |
+        LC_ALL=C tr -d '\000-\010\013-\037\177'
 }
 
 # The container side of `view`: connect to the Gateway on the container's loopback and pipe
@@ -684,7 +697,7 @@ cmd_view() {
     local name="" port=$VIEW_DEFAULT_PORT copy=1 dir cname token="" copied=0
     while [[ $# -gt 0 ]]; do
         case $1 in
-            --port) [[ $# -ge 2 && $2 =~ ^[0-9]{1,5}$ ]] && (( $2 >= 1024 && $2 <= 65535 )) || { report fail agent "--port needs a number from 1024 to 65535"; exit 2; }; port=$2; shift 2 ;;
+            --port) [[ $# -ge 2 && $2 =~ ^[1-9][0-9]{3,4}$ ]] && (( $2 >= 1024 && $2 <= 65535 )) || { report fail agent "--port needs a number from 1024 to 65535, without a leading zero"; exit 2; }; port=$2; shift 2 ;;
             --no-copy) copy=0; shift ;;
             -*) die_usage ;;
             *) [[ -z $name ]] || die_usage; name=$1; shift ;;
@@ -713,25 +726,35 @@ cmd_view() {
         fi
         token=""
         if (( copied )); then
-            narrate_result pass "the token is on your clipboard; paste it into 'Gateway secret' (clipboard managers may keep a copy: clear it when you are done)"
+            narrate_result pass "the token is on your clipboard; paste it into 'Gateway secret' (clipboard managers and Universal Clipboard to your other Apple devices may keep a copy: clear it when you are done)"
         else
-            narrate_result warn "the token could not be copied; get it with: ./hiveyard agent shell $name, then: openclaw gateway auth-token --show"
+            narrate_result warn "the token could not be copied (no clipboard tool, or no valid token in the configuration); it is in $dir/config/openclaw.json, an owner-only file, as gateway.auth.token"
         fi
     fi
 
     narrate_step "$steps" "Open a local-only window onto $cname at http://127.0.0.1:$port" \
         "the Control UI is OpenClaw's own web page for watching and steering the agent; the Gateway stays on the container's loopback, so this command carries each connection in with container exec instead of publishing a port" \
-        "grant: a listener on this Mac's loopback only (127.0.0.1:$port) for as long as this command runs; each connection runs one container exec into the agent, as user $OPENCLAW_RUN_USER; no port is published and no new network exposure is added"
-    narrate_result ask "open http://127.0.0.1:$port/ in your browser and paste the token; use + then Browser for the agent's live browser, or the Terminal panel for a shell"
+        "grant: a listener on this Mac's loopback only (127.0.0.1:$port) for as long as this command runs; each connection that sends data runs one container exec into the agent, as user $OPENCLAW_RUN_USER (at most 32 at once); no port is published and no container network gains a listener"
+    narrate_result ask "open http://127.0.0.1:$port/ in your browser and paste the token; the Control UI offers a Browser panel (the agent's live browser) and a Terminal panel under +, which this setup has not exercised in a real browser: tell us what you see"
     narrate_result warn "what you do in this window acts inside the container with the agent's permissions: a site you sign in to in the Browser panel is signed in for the agent too, and the Terminal panel is a shell as the agent's user"
-    narrate_result warn "other processes and users on this Mac can reach 127.0.0.1:$port while this runs; they still need the Gateway token"
+    narrate_result warn "any program, other user or web page on this Mac can open a connection to 127.0.0.1:$port while this runs, and the Gateway sees each one as a local client: the Gateway token is the only gate"
     narrate_result ask "press Ctrl-C to close the window; the agent keeps running"
+    # The viewer runs in the background so that SIGTERM and SIGHUP sent to this script reach it
+    # (a terminal's Ctrl-C reaches both): it then stops its exec processes before it exits.
+    local vpid rc=0
     python3 -I "$AGENT_HOME/openclaw/viewer.py" "$port" -- \
-        container exec --interactive --user "$OPENCLAW_RUN_USER" "$cname" node -e "$VIEW_RELAY_JS" "$OPENCLAW_GATEWAY_PORT" || {
-        local rc=$?
-        narrate_result fail "the window could not be opened (status $rc); is port $port already in use? try --port N"
+        container exec --interactive --user "$OPENCLAW_RUN_USER" "$cname" node -e "$VIEW_RELAY_JS" "$OPENCLAW_GATEWAY_PORT" &
+    vpid=$!
+    trap 'kill -TERM "$vpid" 2>/dev/null || true' TERM HUP INT
+    while :; do
+        wait "$vpid" && rc=0 || rc=$?
+        kill -0 "$vpid" 2>/dev/null || break
+    done
+    trap - TERM HUP INT
+    if (( rc != 0 )); then
+        narrate_result fail "the window could not be opened or ended abnormally (status $rc); is port $port already in use? try --port N"
         exit 1
-    }
+    fi
     narrate_result pass "window closed; the agent is still running"
 }
 

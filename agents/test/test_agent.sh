@@ -1056,7 +1056,12 @@ t_logs() {
     expect_eq "$(calls | tail -n 1)" "container logs $CNAME" "logs call"
     expect_in "stub log line 1" "$C/out"
     expect_in "stub red line" "$C/out"
-    ! grep -q "$(printf '\033')" "$C/out" || fail "a terminal escape reached the output"
+    # no control character other than newline and tab may reach the terminal: not an ESC, a BEL
+    # or a carriage return, so no clipboard write, title, charset switch, reset or overwrite
+    ! LC_ALL=C grep -q "[$(printf '\001-\010\013-\037\177')]" "$C/out" || { od -c "$C/out" | head -20 >&2; fail "a control character reached the output"; }
+    expect_in "after-osc52" "$C/out"; expect_in "after-osc-st" "$C/out"; expect_in "after-charset" "$C/out"
+    expect_in "after-reset" "$C/out"; expect_in "after-bell" "$C/out"
+    expect_not_in "Zm9v" "$C/out"; expect_not_in "pwned" "$C/out"
     fresh_log
     ag logs openclaw -f -n 5
     expect_eq "$rc" 0 "logs -f -n"
@@ -1067,7 +1072,10 @@ t_logs() {
     ag logs; expect_eq "$rc" 2 "no name"
     ag logs a b; expect_eq "$rc" 2 "two names"
     ag stop openclaw; expect_eq "$rc" 0 "stop"
-    ag logs openclaw; expect_eq "$rc" 1 "logs on a stopped agent"
+    ag logs openclaw; expect_eq "$rc" 0 "logs on a stopped agent (that is when they are wanted)"
+    expect_in "stub log line 1" "$C/out"
+    ag remove openclaw; expect_eq "$rc" 0 "remove"
+    ag logs openclaw; expect_eq "$rc" 1 "logs for an agent that does not exist"
 }
 
 # view_start PORT [FLAG...]: run `view` in the background; wait until it is listening.
@@ -1096,6 +1104,14 @@ view_stop() {
     VIEW_PID=""
 }
 free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+# viewer_gone PORT: no viewer process for PORT remains and nothing listens on it.
+viewer_gone() {
+    local w
+    for w in $(seq 1 50); do pgrep -f "openclaw/viewer.py $1 --" >/dev/null || break; sleep 0.1; done
+    ! pgrep -f "openclaw/viewer.py $1 --" >/dev/null || fail "a viewer for port $1 is still running"
+    ! python3 -c 'import socket,sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=1)' "$1" 2>/dev/null ||
+        fail "port $1 still accepts connections"
+}
 
 t_view() {
     newcase
@@ -1150,6 +1166,19 @@ EOF
     [[ ! -e $C/state/clipboard ]] || fail "--no-copy still wrote the clipboard"
     expect_not_in "uses: secret" "$C/err"
     no_secrets
+    viewer_gone "$port"
+    # SIGTERM and SIGHUP sent to the dispatcher alone (not the whole process group) must stop the
+    # viewer too, and the dispatcher must say so and exit 0
+    local sig
+    for sig in TERM HUP; do
+        port=$(free_port)
+        view_start "$port"
+        kill -"$sig" "$VIEW_PID"
+        rc=0; wait "$VIEW_PID" || rc=$?; VIEW_PID=""
+        expect_eq "$rc" 0 "view after SIG$sig to the dispatcher"
+        expect_in "window closed" "$C/err"
+        viewer_gone "$port"
+    done
 }
 
 t_view_refusals() {
@@ -1160,15 +1189,20 @@ t_view_refusals() {
     ag view openclaw --port abc; expect_eq "$rc" 2 "--port not a number"
     ag view openclaw --port 80; expect_eq "$rc" 2 "--port below 1024"
     ag view openclaw --port 70000; expect_eq "$rc" 2 "--port above 65535"
+    ag view openclaw --port 02000; expect_eq "$rc" 2 "--port with a leading zero (bash would read it as octal)"
+    ag view openclaw --port 08080; expect_eq "$rc" 2 "--port 08080"
+    expect_not_in "value too great" "$C/err"
     ag view openclaw --bogus; expect_eq "$rc" 2 "unknown flag"
     ag view 'bad name'; expect_eq "$rc" 2 "bad name"
     # a port that is already taken: status 1 and a hint
     local port
     port=$(free_port)
-    python3 -c 'import socket,sys,time; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(1); time.sleep(30)' "$port" &
+    python3 -c 'import socket,sys,time; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(1); open(sys.argv[2], "w").close(); time.sleep(30)' "$port" "$C/holder.bound" &
     local holder=$!
     disown "$holder"
-    sleep 0.5
+    local w
+    for w in $(seq 1 100); do [[ -e $C/holder.bound ]] && break; sleep 0.1; done
+    [[ -e $C/holder.bound ]] || fail "the port holder did not bind"
     ag view openclaw --port "$port"
     kill "$holder" 2>/dev/null || true
     expect_eq "$rc" 1 "a busy port"

@@ -131,7 +131,7 @@ Two runnable scenarios with scripts live in [`examples/`](examples/README.md). E
 ./hiveyard agent add openclaw    # 13 narrated steps: container, bot key, relay membership, room, start
 ./hiveyard agent login openclaw  # one-time ChatGPT device-code sign-in
 ./hiveyard agent check openclaw  # reports every claim as pass, fail or gap
-./hiveyard agent view openclaw   # a local-only window: its live browser and a terminal (no port published)
+./hiveyard agent view openclaw   # a local-only window onto its Control UI (no port published)
 ./hiveyard agent shell openclaw  # a shell inside the container; `agent logs openclaw -f` follows its log
 ```
 
