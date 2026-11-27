@@ -1,7 +1,9 @@
 #!/bin/bash
 # One front door for the Hiveyard scripts. It adds no new behavior of its own
-# beyond `doctor`, a read-only preflight; everything else forwards to the
-# script that already does the work.
+# beyond `doctor`, a read-only preflight, and the agents in hardened containers
+# (agents/agent; stage 1 is NOT network-contained): `up` also restarts the
+# agents recorded as running, `status` appends an agents section, and `down`
+# also stops them. Everything else forwards to the script that already does the work.
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$PWD
@@ -16,8 +18,15 @@ Usage: ./hiveyard COMMAND
   doctor              Check this Mac for everything Hiveyard needs. Changes nothing.
   up [--core|--full]  Start Hiveyard. --core is the relay and Buzz (default for a
                       first run). --full adds GBrain memory and Jaeger tracing.
-  status              Show containers, Buzz, the managed agents and the endpoints.
-  down                Stop the Linux services. Volumes and owner keys are kept.
+                      Then restarts the container agents recorded as running.
+  status              Show containers, Buzz, the managed agents, the endpoints and
+                      the container agents.
+  down                Stop the Linux services, then the container agents (even if
+                      the services did not all stop). Volumes and owner keys are kept.
+  agent COMMAND       Set up and manage agents in hardened containers (stage 1:
+                      OpenClaw, NOT network-contained: open egress, and the relay
+                      stack and this Mac's network are reachable).
+                      ./hiveyard agent help lists the commands.
   demo handoff        Rehearse the two-agent handoff check without any agents.
   demo memory [--smoke]
                       Check each agent's memory grant against a running GBrain.
@@ -58,11 +67,33 @@ doctor() {
     report pass doctor 'Ready. Next: ./hiveyard up --core'
 }
 
+# The agents run after the services they need and stop after them.
+up() {
+    ./start.command "${@:---core}" || return $?
+    agents/agent start-desired
+}
+status() { # checks/status.sh's exit status, unless the agents section itself fails
+    local rc=0 agents=0
+    checks/status.sh || rc=$?
+    printf '\nAgent containers (stage 1: NOT network-contained)\n'
+    agents/agent status || agents=$?
+    if (( rc != 0 )); then return "$rc"; fi
+    return "$agents"
+}
+down() { # agents are stopped even when stop.command fails; either failing fails down
+    local rc=0 agents=0
+    ./stop.command || rc=$?
+    agents/agent stop-all || agents=$?
+    if (( rc != 0 )); then return "$rc"; fi
+    return "$agents"
+}
+
 case "${1:-help}" in
     doctor) [[ $# == 1 ]] || { usage; exit 2; }; doctor ;;
-    up)     shift; exec ./start.command "${@:---core}" ;;
-    status) [[ $# == 1 ]] || { usage; exit 2; }; exec checks/status.sh ;;
-    down)   [[ $# == 1 ]] || { usage; exit 2; }; exec ./stop.command ;;
+    up)     shift; up "$@" ;;
+    status) [[ $# == 1 ]] || { usage; exit 2; }; status ;;
+    down)   [[ $# == 1 ]] || { usage; exit 2; }; down ;;
+    agent)  shift; exec agents/agent "$@" ;;
     demo)
         case "${2:-}" in
             handoff) [[ $# == 2 ]] || { usage; exit 2; }; exec examples/handoff/rehearse.sh ;;

@@ -1,0 +1,12 @@
+[
+  {
+    "hostname": "hiveyard-buzz-tls",
+    "ipv4Address": "192.168.128.8/24",
+    "ipv4Gateway": "192.168.128.1",
+    "ipv6Address": "fd00:0:0:2::8/64",
+    "macAddress": "fa:df:d0:93:61:db",
+    "mtu": 1280,
+    "network": "hiveyard-buzz",
+    "variant": "reserved"
+  }
+]

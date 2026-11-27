@@ -1,0 +1,173 @@
+{
+  "configuration": {
+    "capAdd": [],
+    "capDrop": [
+      "ALL"
+    ],
+    "creationDate": "2026-11-26T23:05:07Z",
+    "dns": {
+      "nameservers": [],
+      "options": [],
+      "searchDomains": []
+    },
+    "id": "hiveyard-spike-oc",
+    "image": {
+      "descriptor": {
+        "digest": "sha256:230afbdd8344310cac1e2d8e5dfad67315e82f3757692014310e77653639acb0",
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "size": 1611
+      },
+      "reference": "ghcr.io/openclaw/openclaw@sha256:230afbdd8344310cac1e2d8e5dfad67315e82f3757692014310e77653639acb0"
+    },
+    "initProcess": {
+      "arguments": [
+        "/config/spike-supervisor.mjs"
+      ],
+      "environment": [
+        "YARN_VERSION=1.22.22",
+        "OPENCLAW_CONFIG_READONLY=1",
+        "PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright",
+        "NODE_ENV=production",
+        "COREPACK_HOME=/usr/local/share/corepack",
+        "OPENCLAW_WORKSPACE_DIR=/workspace",
+        "PATH=/home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME=/state",
+        "XDG_CACHE_HOME=/state/.cache",
+        "CADDY_IP=192.168.128.8",
+        "NODE_EXTRA_CA_CERTS=/ca/root.crt",
+        "OPENCLAW_STATE_DIR=/state",
+        "NODE_VERSION=24.22.1",
+        "OPENCLAW_CONFIG_PATH=/config/openclaw.json",
+        "MALLOC_ARENA_MAX=2"
+      ],
+      "executable": "node",
+      "rlimits": [],
+      "supplementalGroups": [],
+      "terminal": false,
+      "user": {
+        "raw": {
+          "userString": "1000:1000"
+        }
+      },
+      "workingDirectory": "/app"
+    },
+    "labels": {},
+    "mounts": [
+      {
+        "destination": "/tmp",
+        "options": [],
+        "source": "tmpfs",
+        "type": {
+          "tmpfs": {}
+        }
+      },
+      {
+        "destination": "/state",
+        "options": [],
+        "source": "/Users/example/Library/Application Support/com.apple.container/volumes/hiveyard-spike-state/volume.img",
+        "type": {
+          "volume": {
+            "cache": {
+              "on": {}
+            },
+            "format": "ext4",
+            "name": "hiveyard-spike-state",
+            "sync": {
+              "fsync": {}
+            }
+          }
+        }
+      },
+      {
+        "destination": "/workspace",
+        "options": [],
+        "source": "/ABS/agents/openclaw/workspace",
+        "type": {
+          "virtiofs": {}
+        }
+      },
+      {
+        "destination": "/config",
+        "options": [
+          "ro"
+        ],
+        "source": "/ABS/agents/openclaw/config",
+        "type": {
+          "virtiofs": {}
+        }
+      },
+      {
+        "destination": "/ca",
+        "options": [
+          "ro"
+        ],
+        "source": "/ABS/agents/openclaw/ca",
+        "type": {
+          "virtiofs": {}
+        }
+      }
+    ],
+    "networks": [
+      {
+        "network": "default",
+        "options": {
+          "hostname": "hiveyard-spike-oc",
+          "mtu": 1280
+        }
+      },
+      {
+        "network": "hiveyard-buzz",
+        "options": {
+          "hostname": "hiveyard-spike-oc",
+          "mtu": 1280
+        }
+      }
+    ],
+    "platform": {
+      "architecture": "arm64",
+      "os": "linux",
+      "variant": "v8"
+    },
+    "publishedPorts": [],
+    "publishedSockets": [],
+    "readOnly": true,
+    "resources": {
+      "cpuOverhead": 1,
+      "cpus": 2,
+      "memoryInBytes": 3221225472
+    },
+    "rosetta": false,
+    "runtimeHandler": "container-runtime-linux",
+    "ssh": false,
+    "sysctls": {},
+    "useInit": true,
+    "virtualization": false
+  },
+  "id": "hiveyard-spike-oc",
+  "status": {
+    "networks": [
+      {
+        "hostname": "hiveyard-spike-oc",
+        "ipv4Address": "192.168.64.18/24",
+        "ipv4Gateway": "192.168.64.1",
+        "ipv6Address": "fd00:0:0:1::2/64",
+        "macAddress": "f6:5b:53:b2:ca:96",
+        "mtu": 1280,
+        "network": "default",
+        "variant": "reserved"
+      },
+      {
+        "hostname": "hiveyard-spike-oc",
+        "ipv4Address": "192.168.128.18/24",
+        "ipv4Gateway": "192.168.128.1",
+        "ipv6Address": "fd00:0:0:2::9/64",
+        "macAddress": "fa:65:f4:4b:93:b2",
+        "mtu": 1280,
+        "network": "hiveyard-buzz",
+        "variant": "reserved"
+      }
+    ],
+    "startedDate": "2026-11-26T23:05:08Z",
+    "state": "running"
+  }
+}

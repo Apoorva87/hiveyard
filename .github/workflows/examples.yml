@@ -15,9 +15,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      # The agents scripts get a syntax check only: their tests are macOS-only (they rely on
+      # BSD tools such as `stat -f` and `nc -G` and on Bash 3.2) and are not run here.
       - name: Shell syntax
         run: |
-          for f in hiveyard examples/*/*.sh config/gbrain/call checks/*.sh; do bash -n "$f"; done
+          for f in hiveyard examples/*/*.sh config/gbrain/call checks/*.sh \
+            agents/agent agents/*.sh agents/lib/*.sh agents/openclaw/*.sh agents/auth/*.sh \
+            agents/test/*.sh agents/test/stubs/*; do
+            bash -n "$f"
+          done
       - name: Handoff rehearsal
         run: examples/handoff/rehearse.sh
       - name: Memory scripts against a stand-in service

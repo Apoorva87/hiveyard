@@ -1,0 +1,302 @@
+#!/bin/bash
+# Test stub for the Apple `container` CLI (1.3.1). Accepts ONLY the subcommands and
+# flags the agent setup uses, each of which is in the real `container ... --help`:
+#   exec hiveyard-buzz-relay buzz-admin list-members
+#   exec hiveyard-buzz-relay buzz-admin add-member --pubkey HEX
+#   exec [--user U] NAME openclaw models auth login --provider openai --device-code   (no -i/-t)
+#   exec --user 1000:1000 NAME node /config/probe.mjs [NAME=IPV4:PORT]...   (agents/check.sh)
+#   image pull --platform linux/arm64 --progress plain REF      image inspect REF
+#   volume create NAME      volume rm NAME      volume ls --quiet
+#   run (--rm | --detach) [--name V] [--label K=V]... [--platform V] [--read-only]
+#       [--cap-drop V] [--user V] [--memory V] [--cpus V] [--tmpfs V] [--init]
+#       [--network V]... [-v VOL:/state] [--mount V]... [-e K=V]... [--entrypoint V] IMAGE [ARGS...]
+#   stop NAME      rm NAME      ls --all --format json      inspect NAME
+# Anything else (other subcommands, -p, --publish, --ssh, --cap-add, --env-file, a bare
+# -e NAME, ...) is refused. Answers come from agents/test/fixtures/
+# (buzz-admin-list-members.txt, container-inspect-hardened.json,
+# container-inspect-tls-networks.json) and from files under STUB_STATE.
+#
+# Needs STUB_LOG (NUL-separated argv, then "| key=set|unset"; no env value is logged)
+# and STUB_STATE. Files there that drive the answers:
+#   relay_members   one listed pubkey per line (buzz-admin)
+#   expect_key, mode, leak_value   buzz-admin only: mode "leak-container" makes every
+#                   buzz-admin call fail printing the owner key from expect_key (or
+#                   leak_value); "junk-byte" ends every answer with an invalid UTF-8
+#                   byte; "leak-ok" succeeds and then prints leak_value
+#   images          pulled image references, one per line
+#   volumes         volume names, one per line
+#   containers/NAME.json   one container (made from container-inspect-hardened.json)
+#   chowned/VOL     the one-shot chown has run on VOL
+#   botkeys/VOL     the bot private key "inside" VOL, written once by the key one-shot
+#   bot_priv, bot_pub   the fake key pair the key one-shot uses (defaults below)
+#   keygen_count    how many keys the key one-shot has created
+#   genkey_output   printed by the key one-shot instead of bot_pub, with the word
+#                   PRIVATE replaced by the private key (a misbehaving tool)
+#   tls_ip          Caddy's address on hiveyard-buzz (default: the fixture's); tls_absent
+#   fail_pull, fail_chown, fail_genkey, fail_run, fail_stop, fail_rm, fail_ls,
+#   fail_volume_create   that call fails
+#   login_output    what the device-code login prints; login_status its exit status (default 0)
+#   probe_output    what the containment probe prints (required for that exec); fail_probe
+#   supervisor_env  appended (names only) whenever a SUPERVISOR_* variable is in this
+#                   process's environment
+#   read_stdin      every call first reads all of its stdin (as a CLI that reads input
+#                   would), so a call inside a `while read` loop that inherits the loop's
+#                   input swallows the rest of it
+# A volume is attached to at most one running container, as on the real system.
+set -euo pipefail
+fixtures=$(cd "$(dirname "$0")/../fixtures" && pwd)
+: "${STUB_LOG:?STUB_LOG is required}"
+: "${STUB_STATE:?STUB_STATE is required}"
+state=$STUB_STATE
+keyflag=unset; [[ -z ${BUZZ_PRIVATE_KEY:-} ]] || keyflag=set
+{ printf '%s\0' container "$@"; printf '| key=%s\n' "$keyflag"; } >> "$STUB_LOG"
+if [[ -f $state/read_stdin ]]; then cat > /dev/null; fi
+die() { echo "container stub: $*" >&2; exit "${2:-1}"; }
+sup=$(env | LC_ALL=C sed -n 's/^\(SUPERVISOR_[A-Za-z0-9_]*\)=.*/\1/p')
+[[ -z $sup ]] || printf '%s\n' "$sup" >> "$state/supervisor_env"
+failing() { [[ -f $state/fail_$1 ]]; }
+
+# --- buzz-admin inside the relay container (used by agents/admit.sh) ----------------
+if [[ ${1-} == exec && ${2-} == hiveyard-buzz-relay ]]; then
+    if [[ -f $state/mode && $(cat "$state/mode") == leak-container ]]; then
+        leak=$(cat "$state/expect_key"); [[ ! -f $state/leak_value ]] || leak=$(cat "$state/leak_value")
+        printf 'buzz-admin: error: relay refused request signed with %s\n' "$leak" >&2
+        exit 4
+    fi
+    if [[ -f $state/mode && $(cat "$state/mode") == junk-byte ]]; then trap 'printf "\377"' EXIT; fi
+    if [[ -f $state/mode && $(cat "$state/mode") == leak-ok ]]; then trap 'printf "\n{\"debug\":\"%s\"}\n" "$(cat "$state/leak_value")"' EXIT; fi
+    [[ ${3-} == buzz-admin ]] || die "only: exec hiveyard-buzz-relay buzz-admin ..."
+    touch "$state/relay_members"
+    case ${4-} in
+    list-members)
+        [[ $# == 4 ]] || die "list-members takes no arguments"
+        head -n 3 "$fixtures/buzz-admin-list-members.txt"
+        while IFS= read -r pk; do
+            [[ -n $pk ]] || continue
+            sed -n 4p "$fixtures/buzz-admin-list-members.txt" | sed "s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/$pk/"
+        done < "$state/relay_members"
+        ;;
+    add-member)
+        [[ $# == 6 && ${5-} == --pubkey && ${6-} =~ ^[0-9a-f]{64}$ ]] || die "add-member needs exactly: --pubkey HEX"
+        grep -qxF "$6" "$state/relay_members" || printf '%s\n' "$6" >> "$state/relay_members"
+        echo "added $6 as member"
+        ;;
+    *) die "unknown buzz-admin subcommand '${4-}' (only: list-members add-member)" ;;
+    esac
+    exit 0
+fi
+
+# --- container inventory kept under STUB_STATE ----------------------------------------
+mkdir -p "$state/containers" "$state/chowned" "$state/botkeys"
+touch "$state/images" "$state/volumes"
+BOT_PRIV=$(cat "$state/bot_priv" 2>/dev/null || echo 5e1f0c2d9b8a7e6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7)
+BOT_PUB=$(cat "$state/bot_pub" 2>/dev/null || echo 7b0d1e2f3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5)
+listed() { grep -qxF -- "$2" "$state/$1"; }
+cfile() { printf '%s/containers/%s.json' "$state" "$1"; }
+cstate() { jq -r '.status.state' "$(cfile "$1")"; }
+vol_in_use() { # VOL: attached to a running container
+    local f
+    for f in "$state"/containers/*.json; do
+        [[ -f $f ]] || continue
+        if jq -e --arg v "$1" '.status.state == "running" and any(.configuration.mounts[]; .type.volume.name == $v)' "$f" >/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+name_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]] || die "bad name '$1'"; }
+
+case ${1-} in
+image)
+    case ${2-} in
+    pull)
+        [[ $# == 7 && $3 == --platform && $4 == linux/arm64 && $5 == --progress && $6 == plain ]] ||
+            die "image pull takes exactly: --platform linux/arm64 --progress plain REF"
+        failing pull && die "pull failed: registry unreachable"
+        listed images "$7" || printf '%s\n' "$7" >> "$state/images"
+        echo "Fetching image $7 ... done"
+        ;;
+    inspect)
+        [[ $# == 3 ]] || die "image inspect takes one reference"
+        listed images "$3" || die "image $3 not found"
+        jq -n --arg r "$3" '[{name: $r}]'
+        ;;
+    *) die "unknown image subcommand '${2-}' (only: pull inspect)" ;;
+    esac
+    ;;
+volume)
+    case ${2-} in
+    create)
+        [[ $# == 3 ]] || die "volume create takes one name"; name_ok "$3"
+        failing volume_create && die "volume create failed"
+        listed volumes "$3" && die "volume $3 already exists"
+        printf '%s\n' "$3" >> "$state/volumes"
+        echo "$3"
+        ;;
+    rm)
+        [[ $# == 3 ]] || die "volume rm takes one name"
+        listed volumes "$3" || die "volume $3 not found"
+        vol_in_use "$3" && die "volume $3 is in use by a running container"
+        grep -vxF -- "$3" "$state/volumes" > "$state/volumes.tmp" || true
+        mv "$state/volumes.tmp" "$state/volumes"
+        rm -f "$state/chowned/$3" "$state/botkeys/$3"
+        echo "$3"
+        ;;
+    ls)
+        [[ $# == 3 && $3 == --quiet ]] || die "volume ls takes exactly: --quiet"
+        cat "$state/volumes"
+        ;;
+    *) die "unknown volume subcommand '${2-}' (only: create rm ls)" ;;
+    esac
+    ;;
+ls)
+    [[ $# == 4 && $2 == --all && $3 == --format && $4 == json ]] || die "ls takes exactly: --all --format json"
+    failing ls && die "cannot reach the container service"
+    files=()
+    for f in "$state"/containers/*.json; do [[ -f $f ]] && files+=("$f"); done
+    if [[ ${#files[@]} -gt 0 ]]; then jq -s '.' "${files[@]}"; else echo '[]'; fi
+    ;;
+inspect)
+    [[ $# == 2 ]] || die "inspect takes one container id here"
+    if [[ $2 == hiveyard-buzz-tls ]]; then
+        [[ ! -f $state/tls_absent ]] || die "container hiveyard-buzz-tls not found"
+        ip=$(cat "$state/tls_ip" 2>/dev/null || echo 192.168.128.8)
+        jq --arg ip "$ip" '[{id: "hiveyard-buzz-tls",
+            configuration: {id: "hiveyard-buzz-tls", labels: {"org.hiveyard.service": "tls"}},
+            status: {state: "running", networks: map(.ipv4Address = ($ip + "/24"))}}]' \
+            "$fixtures/container-inspect-tls-networks.json"
+    else
+        [[ -f $(cfile "$2") ]] || die "container $2 not found"
+        jq -s '.' "$(cfile "$2")"
+    fi
+    ;;
+stop)
+    [[ $# == 2 ]] || die "stop takes one container id here"
+    [[ -f $(cfile "$2") ]] || die "container $2 not found"
+    failing stop && die "stop failed"
+    jq '.status.state = "stopped"' "$(cfile "$2")" > "$(cfile "$2").tmp"
+    mv "$(cfile "$2").tmp" "$(cfile "$2")"
+    echo "$2"
+    ;;
+rm)
+    [[ $# == 2 ]] || die "rm takes one container id here"
+    [[ -f $(cfile "$2") ]] || die "container $2 not found"
+    failing rm && die "rm failed"
+    [[ $(cstate "$2") != running ]] || die "container $2 is running (stop it or use --force)"
+    rm -f "$(cfile "$2")"
+    echo "$2"
+    ;;
+exec)
+    shift
+    # the containment probe: exec --user 1000:1000 NAME node /config/probe.mjs [NAME=IPV4:PORT]...
+    if [[ ${1-} == --user && ${4-} == node && ${5-} == /config/probe.mjs ]]; then
+        [[ $2 == 1000:1000 ]] || die "exec: the probe must run as the agent's user 1000:1000"
+        target=$3; shift 5
+        for a in "$@"; do [[ $a =~ ^[a-z][a-z0-9_]*=[0-9.]+:[0-9]+$ ]] || die "exec: bad probe target '$a'"; done
+        [[ -f $(cfile "$target") && $(cstate "$target") == running ]] || die "container $target is not running"
+        jq -e --arg id "$target" '.configuration.labels["org.hiveyard.service"] == $id' "$(cfile "$target")" >/dev/null ||
+            die "exec: $target is not an agent container of this setup"
+        failing probe && die "exec failed: node: /config/probe.mjs: not found" 126
+        [[ -f $state/probe_output ]] || die "no probe_output in STUB_STATE"
+        cat "$state/probe_output"
+        exit 0
+    fi
+    # the device-code login: exec [--user U] NAME openclaw models auth login ... It needs no
+    # terminal (Task 9, live), so -i, -t and their long forms are refused.
+    if [[ ${1-} == --user ]]; then [[ $# -ge 2 ]] || die "--user needs a value"; shift 2; fi
+    case ${1-} in
+        -*) die "exec: flag '${1-}' is refused: only the login form (exec [--user U] NAME openclaw ...) is accepted, with no terminal" ;;
+    esac
+    target=${1-}; shift || true
+    [[ "$*" == "openclaw models auth login --provider openai --device-code" ]] ||
+        die "exec: only 'openclaw models auth login --provider openai --device-code' is accepted"
+    [[ -f $(cfile "$target") && $(cstate "$target") == running ]] || die "container $target is not running"
+    if [[ -f $state/login_output ]]; then cat "$state/login_output"; else
+        printf 'Open https://auth.openai.com/codex/device and enter the code STUB-0000\n'
+    fi
+    exit "$(cat "$state/login_status" 2>/dev/null || echo 0)"
+    ;;
+run)
+    shift
+    rmflag=0 detach=0 readonly=0 init=0 name="" platform="" capdrop="" user="" memory="" cpus="" tmpfs="" entry="" vol=""
+    labels=() nets=() mounts=() envs=()
+    while (( $# )); do
+        case $1 in
+            --rm) rmflag=1; shift ;;
+            --detach) detach=1; shift ;;
+            --read-only) readonly=1; shift ;;
+            --init) init=1; shift ;;
+            --name|--label|--platform|--cap-drop|--user|--memory|--cpus|--tmpfs|--network|-v|--mount|-e|--entrypoint)
+                [[ $# -ge 2 ]] || die "flag $1 needs a value"
+                case $1 in
+                    --name) name=$2 ;; --label) labels+=("$2") ;; --platform) platform=$2 ;;
+                    --cap-drop) capdrop=$2 ;; --user) user=$2 ;; --memory) memory=$2 ;; --cpus) cpus=$2 ;;
+                    --tmpfs) tmpfs=$2 ;; --network) nets+=("$2") ;; --mount) mounts+=("$2") ;;
+                    --entrypoint) entry=$2 ;;
+                    -v) [[ -z $vol ]] || die "only one -v is accepted"
+                        [[ $2 == *:/state ]] || die "-v must be VOLUME:/state"; vol=${2%:/state} ;;
+                    -e) [[ $2 == [A-Za-z_]*=* ]] || die "-e needs an explicit KEY=VALUE (no host inheritance)"
+                        envs+=("$2") ;;
+                esac
+                shift 2 ;;
+            -*) die "run flag '$1' is not accepted" ;;
+            *) break ;;
+        esac
+    done
+    [[ $# -ge 1 ]] || die "run needs an image"
+    image=$1; shift
+    [[ $platform == linux/arm64 ]] || die "run needs --platform linux/arm64"
+    [[ $((rmflag + detach)) == 1 ]] || die "run needs exactly one of --rm and --detach"
+    listed images "$image" || die "image $image is not pulled"
+    if [[ -n $vol ]]; then
+        listed volumes "$vol" || die "volume $vol not found"
+        vol_in_use "$vol" && die "VZErrorDomain Code=2: volume $vol is attached to another running container"
+    fi
+    for m in ${mounts[@]+"${mounts[@]}"}; do
+        src=${m#type=bind,source=}; src=${src%%,*}
+        [[ $m == type=bind,source=/*,target=/* && -d $src ]] || die "bad bind mount '$m'"
+    done
+    if [[ $rmflag == 1 && $entry == chown ]]; then
+        [[ $user == 0:0 && -n $vol && "$*" == "1000:1000 /state" && ${#mounts[@]} == 0 ]] || die "unexpected chown one-shot"
+        failing chown && die "chown: changing ownership of '/state': Operation not permitted"
+        touch "$state/chowned/$vol"
+    elif [[ $rmflag == 1 && $entry == node && "$*" == "/config/genkey.mjs /state" ]]; then
+        [[ $readonly == 1 && $capdrop == ALL && $user == 1000:1000 && $tmpfs == /tmp && -n $vol && ${#mounts[@]} == 1 ]] ||
+            die "unexpected key one-shot flags"
+        m=${mounts[0]}; src=${m#type=bind,source=}; src=${src%%,*}
+        [[ $m == "type=bind,source=$src,target=/config,readonly" && -f $src/genkey.mjs ]] || die "genkey.mjs is not in the /config mount"
+        [[ -f $state/chowned/$vol ]] || die "genkey: cannot prepare /state/secrets/buzz.key: EACCES"
+        failing genkey && die "genkey: cannot prepare /state/secrets/buzz.key: EIO"
+        if [[ ! -f $state/botkeys/$vol ]]; then
+            printf '%s\n' "$BOT_PRIV" > "$state/botkeys/$vol"
+            echo $(( $(cat "$state/keygen_count" 2>/dev/null || echo 0) + 1 )) > "$state/keygen_count"
+        fi
+        if [[ -f $state/genkey_output ]]; then
+            sed "s/PRIVATE/$(cat "$state/botkeys/$vol")/" "$state/genkey_output"
+        else
+            printf '%s\n' "$BOT_PUB"
+        fi
+    elif [[ $detach == 1 ]]; then
+        name_ok "$name"
+        [[ ! -f $(cfile "$name") ]] || die "container $name already exists"
+        failing run && die "run failed"
+        labels_json=$(jq -n '$ARGS.positional | map(capture("^(?<k>[^=]+)=(?<v>.*)$") | {(.k): .v}) | add // {}' --args ${labels[@]+"${labels[@]}"})
+        nets_json=$(jq -n '$ARGS.positional' --args ${nets[@]+"${nets[@]}"})
+        jq --arg id "$name" --arg image "$image" --arg vol "$vol" --arg user "$user" \
+            --argjson labels "$labels_json" --argjson nets "$nets_json" '
+            .id = $id | .configuration.id = $id
+            | .configuration.labels = $labels
+            | .configuration.image.reference = $image
+            | .configuration.image.descriptor.digest = ($image | split("@")[1])
+            | .configuration.initProcess.user.raw.userString = $user
+            | .configuration.mounts |= map(if .type.volume then .type.volume.name = $vol else . end)
+            | .configuration.networks = ($nets | map({network: ., options: {hostname: $id, mtu: 1280}}))
+            | .status.networks |= map(select(.network as $n | any($nets[]; . == $n)))
+            | .status.state = "running"' "$fixtures/container-inspect-hardened.json" > "$(cfile "$name")"
+        echo "$name"
+    else
+        die "unexpected run: entrypoint '$entry' with arguments '$*'"
+    fi
+    ;;
+*) die "unknown or unsupported command '${1-}'" ;;
+esac

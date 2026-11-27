@@ -1,0 +1,17 @@
+21 1 254:0 / / ro,relatime - ext4 /dev/vda ro
+22 21 0:4 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw
+23 21 0:20 / /sys rw,nosuid,nodev,noexec,relatime - sysfs sysfs rw
+24 21 0:5 / /dev rw,nosuid,relatime - devtmpfs devtmpfs rw,size=1525212k,nr_inodes=381303,mode=755
+25 24 0:21 / /dev/pts rw,nosuid,noexec,relatime - devpts devpts rw,gid=5,mode=620,ptmxmode=666
+26 24 0:22 / /dev/shm rw,nosuid,nodev,noexec,relatime - tmpfs shm rw,size=65536k
+27 23 0:23 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup2 rw
+28 21 0:24 / /tmp rw,relatime - tmpfs tmpfs rw
+29 21 254:16 / /state rw,relatime - ext4 /dev/vdb rw
+30 21 0:25 / /workspace rw,relatime - virtiofs 6f3a1c0e rw
+31 21 0:26 / /config ro,relatime - virtiofs 9b2d4e71 rw
+32 21 0:27 / /ca ro,relatime - virtiofs c48a0b2f rw
+33 21 0:28 / /run rw,nosuid,nodev - tmpfs tmpfs rw,mode=755
+34 21 254:0 /etc/hostname /etc/hostname ro,relatime - ext4 /dev/vda ro
+35 31 0:29 / /config rw,relatime - virtiofs 9b2d4e71 rw
+36 21 0:30 / /mnt/host\040share rw,relatime - virtiofs 1d2e3f40 rw
+37 21 254:32 / /data rw,relatime - ext4 /dev/vdc rw

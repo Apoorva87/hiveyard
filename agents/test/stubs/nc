@@ -1,0 +1,13 @@
+#!/bin/bash
+# Test stub for macOS /usr/bin/nc. Accepts ONLY the one call agents/check.sh makes to test
+# this Mac's own reach of the example internet host (flags from the real `nc -h`):
+#   nc -z -n -G 3 -w 3 IPV4 PORT
+# Exit 0 (connected) unless STUB_STATE/fail_nc exists. Logs argv NUL-separated to STUB_LOG.
+set -euo pipefail
+: "${STUB_LOG:?STUB_LOG is required}"
+: "${STUB_STATE:?STUB_STATE is required}"
+{ printf '%s\0' nc "$@"; printf '| key=unset\n'; } >> "$STUB_LOG"
+[[ $# == 8 && $1 == -z && $2 == -n && $3 == -G && $4 == 3 && $5 == -w && $6 == 3 && $7 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ && $8 =~ ^[0-9]+$ ]] ||
+    { echo "nc stub: only 'nc -z -n -G 3 -w 3 IPV4 PORT' is accepted" >&2; exit 64; }
+[[ ! -f $STUB_STATE/fail_nc ]] || exit 1
+exit 0

@@ -1,0 +1,113 @@
+#!/bin/bash
+# Test stub for the Buzz CLI. Accepts ONLY the subcommands and flags the setup
+# uses (taken from the real `buzz channels --help`, Task 0) and answers from the
+# recorded fixtures. Needs STUB_LOG (argv is appended NUL-separated, one record
+# per call, followed by "| key=set|unset url=VALUE"; the key value is never
+# logged) and STUB_STATE (a directory; files drive the answers):
+#   expect_key      the owner key the caller must present (else exit 3)
+#   room_uuid       a room exists with this UUID (name in room_name)
+#   room_name       its name; room_archived (any content) marks it archived
+#   extra_archived  a second, archived room of the same name, with this UUID
+#   bot_pubkey      this key is listed in the room (role from bot_role, default bot)
+#   mode            "leak-buzz": every call fails with the key inside the error message
+#                   (or the content of leak_value, when that file exists, to test other
+#                   renderings of the key); "junk-byte": every answer ends with an
+#                   invalid UTF-8 byte; "leak-ok": calls succeed but print leak_value after the answer
+set -euo pipefail
+fixtures=$(cd "$(dirname "$0")/../fixtures" && pwd)
+: "${STUB_LOG:?STUB_LOG is required}"
+: "${STUB_STATE:?STUB_STATE is required}"
+state=$STUB_STATE
+keyflag=unset; [[ -z ${BUZZ_PRIVATE_KEY:-} ]] || keyflag=set
+{ printf '%s\0' buzz "$@"; printf '| key=%s url=%s\n' "$keyflag" "${BUZZ_RELAY_URL-unset}"; } >> "$STUB_LOG"
+die() { echo "buzz stub: $*" >&2; exit "${2:-1}"; }
+
+[[ -n ${BUZZ_RELAY_URL:-} ]] || die "BUZZ_RELAY_URL is not set (the real CLI would fall back to a paired desktop or localhost:3000)" 2
+[[ -n ${BUZZ_PRIVATE_KEY:-} ]] || die "BUZZ_PRIVATE_KEY is not set" 3
+if [[ -f $state/mode && $(cat "$state/mode") == leak-buzz ]]; then
+    leak=$BUZZ_PRIVATE_KEY; [[ ! -f $state/leak_value ]] || leak=$(cat "$state/leak_value")
+    printf '{"error":"auth failed for key %s \033[31mdenied\033[0m"}\n' "$leak" >&2
+    exit 3
+fi
+if [[ -f $state/mode && $(cat "$state/mode") == junk-byte ]]; then trap 'printf "\377"' EXIT; fi
+# leak-ok: the call succeeds, but a debug line after the normal answer carries leak_value
+if [[ -f $state/mode && $(cat "$state/mode") == leak-ok ]]; then trap 'printf "\n{\"debug\":\"%s\"}\n" "$(cat "$state/leak_value")"' EXIT; fi
+if [[ -f $state/expect_key && $(cat "$state/expect_key") != "$BUZZ_PRIVATE_KEY" ]]; then
+    die '{"error":"auth: key rejected"}' 3
+fi
+
+[[ ${1-} == channels ]] || die "unknown command '${1-}' (only: channels)"
+sub=${2-}
+[[ -n $sub ]] || die "missing channels subcommand"
+shift 2
+
+flagvar() { local n=${1#--}; printf "%s" "${n//-/_}"; }
+declare_flags() { # parse "--flag value" pairs per $allowed (values) and $bools (switches)
+    while (( $# )); do
+        case " $allowed " in *" $1 "*)
+            [[ $# -ge 2 ]] || die "flag $1 needs a value"
+            eval "flag_$(flagvar "$1")=\$2"; shift 2; continue ;;
+        esac
+        case " $bools " in *" $1 "*) eval "flag_$(flagvar "$1")=1"; shift; continue ;; esac
+        die "unknown flag '$1' for channels $sub"
+    done
+}
+need() { local f; for f in "$@"; do eval "[[ -n \${flag_$f:-} ]]" || die "missing --$f for channels $sub"; done; }
+uuid_ok() { [[ $1 =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "bad channel id"; }
+pk_ok() { [[ $1 =~ ^[0-9a-f]{64}$ ]] || die "bad pubkey"; }
+
+case $sub in
+create)
+    allowed="--name --type --visibility --ttl"; bools=""; declare_flags "$@"
+    need name type visibility
+    [[ $flag_type == stream ]] || die "unsupported --type '$flag_type'"
+    [[ $flag_visibility == private ]] || die "unsupported --visibility '$flag_visibility'"
+    if [[ -f $state/room_uuid && $(cat "$state/room_name") == "$flag_name" && ! -f $state/room_archived ]]; then
+        die '{"error":"a channel with that name already exists"}' 5
+    fi
+    printf '%s' 00000000-0000-4000-8000-000000000001 > "$state/room_uuid"
+    printf '%s' "$flag_name" > "$state/room_name"
+    cat "$fixtures/buzz-channels-create.json"
+    ;;
+search)
+    allowed="--query"; bools="--exact --include-archived"; declare_flags "$@"
+    need query
+    out='[]'
+    if [[ -f $state/room_uuid && $(cat "$state/room_name") == "$flag_query" ]]; then
+        archived=false; [[ ! -f $state/room_archived ]] || archived=true
+        if [[ $archived == false || -n ${flag_include_archived:-} ]]; then
+            out=$(sed -e "s/00000000-0000-4000-8000-000000000001/$(cat "$state/room_uuid")/" \
+                -e "s/containment-lab/$flag_query/" \
+                -e "s/\"archived\":false/\"archived\":$archived/" "$fixtures/buzz-channels-search.json")
+        fi
+    fi
+    # a second, archived room of the same name (state file extra_archived holds its UUID)
+    if [[ -f $state/extra_archived && -n ${flag_include_archived:-} && $flag_query == containment-lab ]]; then
+        extra=$(sed -e 's/^\[//' -e 's/\]$//' -e "s/00000000-0000-4000-8000-000000000001/$(cat "$state/extra_archived")/" \
+            -e 's/"archived":false/"archived":true/' "$fixtures/buzz-channels-search.json")
+        if [[ $out == '[]' ]]; then out="[$extra]"; else out="${out%]},$extra]"; fi
+    fi
+    printf '%s\n' "$out"
+    ;;
+members)
+    allowed="--channel"; bools=""; declare_flags "$@"
+    need channel; uuid_ok "$flag_channel"
+    [[ -f $state/room_uuid && $(cat "$state/room_uuid") == "$flag_channel" ]] || die '{"error":"channel not found"}' 4
+    if [[ -f $state/bot_pubkey ]]; then
+        role=bot; [[ ! -f $state/bot_role ]] || role=$(cat "$state/bot_role")
+        sed -e "s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/$(cat "$state/bot_pubkey")/" \
+            -e "s/\"role\":\"bot\"/\"role\":\"$role\"/" "$fixtures/buzz-channels-members.json"
+    else
+        sed 's/,{"pubkey":"b\{64\}","role":"bot"}//' "$fixtures/buzz-channels-members.json"
+    fi
+    ;;
+add-member)
+    allowed="--channel --pubkey --role"; bools=""; declare_flags "$@"
+    need channel pubkey role; uuid_ok "$flag_channel"; pk_ok "$flag_pubkey"
+    [[ $flag_role == bot ]] || die "unsupported --role '$flag_role'"
+    [[ -f $state/room_uuid && $(cat "$state/room_uuid") == "$flag_channel" ]] || die '{"error":"channel not found"}' 4
+    printf '%s' "$flag_pubkey" > "$state/bot_pubkey"
+    cat "$fixtures/buzz-channels-add-member.json"
+    ;;
+*) die "unknown channels subcommand '$sub' (only: create search members add-member)" ;;
+esac

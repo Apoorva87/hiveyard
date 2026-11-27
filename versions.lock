@@ -14,3 +14,5 @@ JAEGER_IMAGE=docker.io/jaegertracing/jaeger@sha256:c8c9a90a7cd02710a9ba7406ebab7
 # Buzz manages its own copies and checks them for updates.
 HOST_CLAUDE_VERSION=2.1.332
 HOST_CODEX_VERSION=0.172.0
+# OpenClaw gateway image: ghcr.io/openclaw/openclaw:latest (the non-browser variant), pulled 2026-11-26. Index digest.
+OPENCLAW_IMAGE=ghcr.io/openclaw/openclaw@sha256:230afbdd8344310cac1e2d8e5dfad67315e82f3757692014310e77653639acb0

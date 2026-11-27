@@ -1,0 +1,673 @@
+#!/bin/bash
+# The dispatcher for agents in hardened containers (stage 1: NOT network-contained),
+# reached as ./hiveyard agent COMMAND.
+#
+#   add openclaw [--auth subscription|apikey|local] [--name NAME] [--quiet]
+#   login NAME | start NAME | stop NAME | status [NAME] | remove NAME [--purge] | check NAME
+#   start-desired | stop-all     (used by ./hiveyard up and ./hiveyard down)
+#
+# `add` narrates every consequential step (what, why, the secret or grant involved,
+# then the result) and mirrors it to <agent dir>/setup.log (0600; that directory is
+# never mounted into the container). The state volume attaches to one running
+# container at a time, so the bot key is generated before the agent starts and
+# `start` removes the old container before running the new one.
+#
+# Rules this file keeps: agent.conf and relay.env are parsed, never sourced; admission
+# goes only through admit_bot, called without a command substitution and with
+# pipefail on (its redaction relies on it); no SUPERVISOR_* variable (test overrides
+# inside supervisor.mjs) reaches any container command; container output is
+# untrusted and is cleaned before it is shown.
+# Exit status: 0 done; 1 failed or refused; 2 bad usage or input; 3 not implemented;
+# 4 (login only) a sign-in is already pending in the agent's Gateway.
+set -euo pipefail
+umask 077
+export PATH="$PATH:/opt/homebrew/bin"
+AGENT_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$AGENT_HOME/lib/auth.sh"
+. "$AGENT_HOME/openclaw/runspec.sh"
+. "$AGENT_HOME/admit.sh"
+
+# supervisor.mjs reads SUPERVISOR_* only so its tests can redirect it; none may reach production.
+for _v in $(compgen -e); do case $_v in SUPERVISOR_*) unset -v "$_v" ;; esac; done
+unset _v
+# The owner key reaches only the one buzz process that needs it (admit.sh reads it from its
+# file); a copy exported by the caller's shell would be inherited by every other child.
+unset BUZZ_PRIVATE_KEY
+
+AGENT_ROOM=containment-lab
+AGENT_RUNTIMES=openclaw
+AGENT_ADD_STEPS=13
+AGENT_TMP=""
+trap '[[ -z $AGENT_TMP ]] || rm -rf "$AGENT_TMP"' EXIT
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: ./hiveyard agent COMMAND
+
+  add openclaw [--auth subscription|apikey|local] [--name NAME] [--quiet]
+                        Set up and start an OpenClaw agent in a hardened container
+                        (stage 1: NOT network-contained), narrating each step.
+                        --auth defaults to subscription (apikey and local: not in stage 1).
+                        --name defaults to openclaw. --quiet shortens the narration but
+                        always shows the lines naming a secret or a grant.
+  login NAME            Sign the agent in to its model (subscription: a device code).
+  start NAME            Recreate the container against the relay's current address.
+  stop NAME             Stop the container and record the agent as stopped.
+  status [NAME]         Container state, image, networks, and whether the relay target is stale.
+  remove NAME [--purge] Remove the container. --purge also deletes the state volume (bot key,
+                        login tokens) and the agent directory, workspace included.
+  check NAME            Report each containment claim: pass, fail or known gap.
+
+Used by ./hiveyard up and down:
+  start-desired         Start every agent recorded as running.
+  stop-all              Stop every agent's container; what is recorded is kept.
+
+Stage 1 is NOT network-contained: the agent has open egress and reaches the relay stack.
+EOF
+}
+
+die_usage() { usage; exit 2; }
+agent_tmp() { [[ -n $AGENT_TMP ]] || AGENT_TMP=$(mktemp -d); }
+need_jq() { command -v jq >/dev/null 2>&1 || { report fail agent "jq is required but not installed"; exit 1; }; }
+container_name_of() { printf 'hiveyard-agent-%s\n' "$1"; }
+volume_name_of() { printf 'hiveyard-%s-state\n' "$1"; }
+# One untrusted line of tool output, cleaned; any 64-hex run (key-shaped) withheld.
+tool_text() { narrate_clean "$1" | LC_ALL=C sed -E 's/[0-9A-Fa-f]{64}/[64 hex characters withheld]/g' | cut -c 1-400; }
+
+# The agent's directory, which must already exist as a real directory.
+existing_dir() { # NAME
+    local dir
+    dir=$(agent_dir "$1") || exit $?
+    if [[ -L $dir || -L $(dirname "$dir") ]]; then report fail agent "$dir is reached through a symlink; refused"; exit 1; fi
+    if [[ ! -d $dir || ! -f $dir/agent.conf ]]; then
+        report fail agent "agent '$1' is not set up (no $dir/agent.conf); run: ./hiveyard agent add openclaw --name $1"
+        exit 1
+    fi
+    printf '%s\n' "$dir"
+}
+
+# Open the agent's narration log (owner-only, never a symlink).
+open_log() { # DIR QUIET
+    local log=$1/setup.log
+    if [[ -L $log || ( -e $log && ! -f $log ) ]]; then report fail agent "$log is not a regular file; refused"; exit 1; fi
+    narrate_init "$log" "$2"
+}
+
+# The relay's hostname from relay.env, by a fixed-key parser (relay.env holds relay
+# secrets and is never sourced). Stage 1 supports only `localhost`.
+relay_is_localhost() {
+    local state env line host=""
+    state=${HIVEYARD_RELAY_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/hiveyard/relay}
+    env=$state/relay.env
+    if [[ ! -f $env ]]; then
+        report fail agent "no relay configuration at $env; start Hiveyard first (./hiveyard up)"
+        return 1
+    fi
+    while IFS= read -r line || [[ -n $line ]]; do
+        case $line in HIVEYARD_RELAY_HOST=*) host=${line#HIVEYARD_RELAY_HOST=} ;; esac
+    done < "$env"
+    unset line
+    if [[ $host != localhost ]]; then
+        report fail agent "stage 1 supports only a relay whose HIVEYARD_RELAY_HOST is 'localhost' (found '$(narrate_clean "$host")'): the agent reaches the relay as wss://localhost:8443 through a forwarder inside its container, and the relay certificate must name that host. Nothing was created."
+        return 1
+    fi
+}
+
+# --- containers -------------------------------------------------------------------------
+
+# Every `container` call here reads /dev/null: these helpers also run inside the `while read`
+# loops of start-desired and stop-all, whose stdin is the list of agents.
+
+# Print running|stopped|absent|foreign (and other states as reported) for container CNAME.
+# A container that exists without this setup's label is "foreign" and is never touched.
+container_state() { # CNAME
+    local inv
+    inv=$(container ls --all --format json 2>/dev/null < /dev/null) || { report fail agent "could not list Apple Containers (is the container system running?)"; return 1; }
+    jq -er --arg id "$1" '
+        if type != "array" then error("unexpected container list") else . end
+        | map(select(.configuration.id == $id))
+        | if length == 0 then "absent"
+          elif length > 1 then error("duplicate container id")
+          elif .[0].configuration.labels["org.hiveyard.service"] != $id then "foreign"
+          else .[0].status.state // "unknown" end' <<< "$inv" 2>/dev/null ||
+        { report fail agent "could not read the Apple Container inventory"; return 1; }
+}
+
+# Stop (when not stopped) and remove container CNAME if it exists; absent is fine.
+container_remove() { # CNAME
+    local st out
+    st=$(container_state "$1") || return 1
+    case $st in
+        absent) narrate_result pass "no container named $1; nothing to stop or remove"; return 0 ;;
+        foreign) narrate_result fail "a container named $1 exists but was not created by this setup (its org.hiveyard.service label differs); refusing to stop or remove it"; return 1 ;;
+    esac
+    if [[ $st != stopped ]]; then
+        out=$(container stop "$1" 2>&1 < /dev/null) || { narrate_result fail "container stop $1 failed: $(tool_text "$out")"; return 1; }
+    fi
+    out=$(container rm "$1" 2>&1 < /dev/null) || { narrate_result fail "container rm $1 failed: $(tool_text "$out")"; return 1; }
+    narrate_result pass "stopped and removed $1 (its state volume is kept)"
+}
+
+# Caddy's current address on hiveyard-buzz, by network name (Task 0).
+caddy_ip() {
+    container inspect hiveyard-buzz-tls 2>/dev/null < /dev/null |
+        jq -er '.[0].status.networks[] | select(.network=="hiveyard-buzz") | .ipv4Address | split("/")[0]' 2>/dev/null
+}
+
+# start_agent NAME TOTAL: one narrated step. Validate the workspace, read Caddy's address,
+# build the run vector, remove the old container, run the new one, record desired=running.
+start_agent() {
+    local name=$1 total=$2 cname ip spec line out
+    local -a argv=()
+    cname=$(conf_read "$name" container) || cname=""
+    narrate_step "$total" \
+        "Start agent '$name' as container $cname against Caddy's current address (the old container is removed first)" \
+        "the forwarder's target, Caddy's address on hiveyard-buzz, is fixed when the container starts and can change when the relay restarts; the state volume attaches to one running container at a time" \
+        "grant: its four mounts (workspace and state volume read-write, config and CA read-only), open internet egress and the hiveyard-buzz network (stage 1 is NOT network-contained); no secret is passed in its arguments or environment. On its first start OpenClaw downloads its Buzz plugin @openclaw/buzz from registry.npmjs.org into the state volume; the plugin's version is not pinned by this setup"
+    validate_workspace "$name" || { narrate_result fail "the workspace of '$name' failed validation; nothing was started or stopped"; return 1; }
+    if ! ip=$(caddy_ip); then
+        narrate_result fail "cannot read Caddy's address on hiveyard-buzz from container hiveyard-buzz-tls; is the relay running? (./hiveyard up)"
+        return 1
+    fi
+    if ! spec=$(openclaw_run_args "$name" "$ip"); then
+        narrate_result fail "the run specification for '$name' was refused (see above); nothing was started or stopped"
+        return 1
+    fi
+    while IFS= read -r line; do argv+=("$line"); done <<< "$spec"
+    if [[ ${#argv[@]} -lt 2 || ${argv[0]} != run ]]; then
+        narrate_result fail "the run specification for '$name' is malformed; nothing was started or stopped"
+        return 1
+    fi
+    container_remove "$cname" || return 1
+    narrate_result step "  runs: container run --detach ${argv[*]:1}"
+    out=$(container run --detach "${argv[@]:1}" 2>&1 < /dev/null) || { narrate_result fail "container run failed: $(tool_text "$out")"; return 1; }
+    conf_write "$name" desired=running || {
+        narrate_result fail "started $cname, but agent.conf could not record it as running (see above), so ./hiveyard up would not start it again; fix the cause and run ./hiveyard agent start $name"
+        return 1
+    }
+    narrate_result pass "started $cname against Caddy at $ip (recorded as label org.hiveyard.upstream=$ip)"
+}
+
+stop_container() { # NAME: stop the agent's container if it runs; agent.conf is not changed here
+    local cname st out
+    cname=$(conf_read "$1" container) || { report fail agent "agent.conf for '$1' has no container"; return 1; }
+    st=$(container_state "$cname") || return 1
+    case $st in
+        running) ;;
+        absent|stopped) narrate_result pass "$cname is not running; nothing to stop"; return 0 ;;
+        foreign) narrate_result fail "a container named $cname exists but was not created by this setup; not stopped"; return 1 ;;
+    esac
+    out=$(container stop "$cname" 2>&1 < /dev/null) || { narrate_result fail "container stop $cname failed: $(tool_text "$out")"; return 1; }
+    narrate_result pass "stopped $cname"
+}
+
+# Every configured agent (a directory under the private dir with an agent.conf). Status 2
+# when the agents directory itself is refused (agents_root says why).
+agent_names() {
+    local base d n
+    base=$(agents_root) || return 2
+    [[ -d $base && ! -L $base ]] || return 0
+    for d in "$base"/*; do
+        n=${d##*/}
+        [[ -d $d && ! -L $d && -f $d/agent.conf ]] || continue
+        if ! (LC_ALL=C; [[ $n =~ $CONF_NAME_PATTERN ]]); then
+            report warn agent "ignoring $(narrate_clean "$d"): not a valid agent name"
+            continue
+        fi
+        printf '%s\n' "$n"
+    done
+}
+
+# --- add ----------------------------------------------------------------------------------
+
+mode_meaning() {
+    case $1 in
+        subscription) echo "subscription: you sign in once with a device code (./hiveyard agent login), using your ChatGPT subscription; the login tokens stay inside the agent's state volume" ;;
+        apikey) echo "apikey: the agent would use a model provider API key; not implemented in stage 1" ;;
+        local) echo "local: the agent would use a model served on this Mac; not implemented in stage 1" ;;
+    esac
+}
+
+put_file() { # SRC DEST: copy atomically, mode 0600
+    local tmp
+    tmp=$(mktemp "$(dirname "$2")/.$(basename "$2").XXXXXX")
+    if cat "$1" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$2"; then return 0; fi
+    rm -f "$tmp"
+    return 1
+}
+
+cmd_add() {
+    local runtime=${1-} mode="" from="the default; choose with --auth subscription|apikey|local" name="" named=0 quiet=0
+    local m known=0 image dir cname vol recorded out pub uuid rc config tmplog n existed
+    [[ $# -ge 1 ]] || die_usage
+    shift
+    while (( $# )); do
+        case $1 in
+            --auth) [[ $# -ge 2 ]] || die_usage; mode=$2; from="chosen with --auth"; shift 2 ;;
+            --name) [[ $# -ge 2 ]] || die_usage; name=$2; named=1; shift 2 ;;
+            --quiet) quiet=1; shift ;;
+            *) die_usage ;;
+        esac
+    done
+    # Refusals before anything is created.
+    case " $AGENT_RUNTIMES " in *" $runtime "*) ;; *)
+        report fail agent "unknown runtime '$(narrate_clean "$runtime")'; stage 1 supports: $AGENT_RUNTIMES"; exit 2 ;;
+    esac
+    [[ $named == 1 ]] || name=$runtime
+    validate_name "$name"
+    mode=${mode:-subscription}
+    for m in $AUTH_MODES; do [[ $m == "$mode" ]] && known=1; done
+    if [[ $known == 0 ]]; then
+        report fail auth "unknown model-access mode '$(narrate_clean "$mode")'; modes: $AUTH_MODES"
+        exit 2
+    fi
+    relay_is_localhost || exit 1
+    image=$(runspec_image) || exit 1
+    need_jq
+    dir=$(agent_dir "$name") || exit $?
+    cname=$(container_name_of "$name")
+    vol=$(volume_name_of "$name")
+    if [[ -f $dir/agent.conf ]]; then
+        recorded=$(conf_read "$name" runtime 2>/dev/null) || recorded=""
+        if [[ -n $recorded && $recorded != "$runtime" ]]; then
+            report fail agent "agent '$name' already exists with runtime '$(narrate_clean "$recorded")'; refusing to change it"; exit 1
+        fi
+        recorded=$(conf_read "$name" container 2>/dev/null) || recorded=""
+        if [[ -n $recorded && $recorded != "$cname" ]]; then
+            report fail agent "agent.conf for '$name' records container '$(narrate_clean "$recorded")', expected $cname; refusing"; exit 1
+        fi
+    fi
+
+    # The narration starts before the agent directory may exist (an unimplemented mode
+    # must stop before anything is created), so it opens in a private temporary log
+    # that is moved into the agent directory once that exists.
+    agent_tmp
+    narrate_init "$AGENT_TMP/setup.log" "$quiet"
+    NARRATE_TOTAL=$AGENT_ADD_STEPS
+
+    # 1. model access
+    narrate_step "$AGENT_ADD_STEPS" "Model access: '$mode' ($from)" "$(mode_meaning "$mode")" \
+        "none in this step: no credential is created or read"
+    auth_load "$mode" || exit $?
+    auth_prepare "$name"
+
+    # 2. the agent directory and what each mount grants
+    narrate_step "$AGENT_ADD_STEPS" "Create agent '$name': directory $dir, container $cname, image $image" \
+        "the only files and folders of this Mac mounted into the container are these four (not your home folder, not the relay's state or owner key), and it runs with a read-only root, no Linux capabilities, user $OPENCLAW_RUN_USER, no published ports and memory and CPU limits (the exact flags are shown when it starts); its network reach is NOT limited in stage 1: it can reach the internet, the relay stack, GBrain and this Mac's network (see the last line)" \
+        "none: creates owner-only files under $dir; no secret is read or written"
+    if [[ -L $dir || -L $(dirname "$dir") || ( -e $dir && ! -d $dir ) ]]; then
+        narrate_result fail "$dir is a symlink or not a directory; refused"; exit 1
+    fi
+    existed=0; [[ ! -d $dir ]] || existed=1
+    ensure_workspace "$name" || { narrate_result fail "the workspace failed validation; refused"; exit 1; }
+    # From here on the narration is logged in the agent directory, this run's first lines included.
+    tmplog=$NARRATE_LOG n=$NARRATE_N
+    open_log "$dir" "$quiet"
+    cat "$tmplog" >> "$NARRATE_LOG"
+    NARRATE_N=$n
+    conf_write "$name" runtime="$runtime" auth="$mode" container="$cname"
+    if [[ $existed == 1 ]]; then narrate_result pass "$dir already exists; kept (agent.conf updated)"; else narrate_result pass "created $dir and its workspace"; fi
+    narrate_result step "  mount /workspace  read-write  <- $dir/workspace: the agent can read, change and delete anything in it; treat what it writes as untrusted"
+    narrate_result step "  mount /state      read-write  <- volume $vol: the agent's own state (its bot key, model login tokens, OpenClaw's databases); kept until remove --purge"
+    narrate_result step "  mount /config     read-only   <- $dir/config: its configuration, entrypoint and key generator; it cannot change them"
+    narrate_result step "  mount /ca         read-only   <- $dir/ca: the relay's PUBLIC CA certificate only"
+
+    # 3. the pinned image
+    narrate_step "$AGENT_ADD_STEPS" "Pull the pinned OpenClaw image $image" \
+        "versions.lock pins the image by digest, so only that exact image build can run; it does not pin the Buzz plugin @openclaw/buzz, which OpenClaw downloads at its first start (step $AGENT_ADD_STEPS)" \
+        "none: a download from the public registry ghcr.io; no secret"
+    if container image inspect "$image" >/dev/null 2>&1; then
+        narrate_result pass "the image is already present; nothing to pull"
+    else
+        if ! container image pull --platform linux/arm64 --progress plain "$image" 2>&1 |
+            while IFS= read -r line || [[ -n $line ]]; do printf '      %s\n' "$(narrate_clean "$line")" >&2; done; then
+            narrate_result fail "container image pull failed; rerun to resume"; exit 1
+        fi
+        narrate_result pass "pulled $image"
+    fi
+
+    # 4. the volume must not be attached to a running container for the one-shots
+    narrate_step "$AGENT_ADD_STEPS" "Stop and remove the agent's previous container $cname, if there is one" \
+        "a volume attaches to one running container at a time and the next steps use the state volume; the agent is started again at step $AGENT_ADD_STEPS with its state kept" \
+        "none"
+    container_remove "$cname" || exit 1
+
+    # 5. the state volume
+    narrate_step "$AGENT_ADD_STEPS" "Create the state volume $vol" \
+        "the agent's private state lives here and survives recreation; it is a file on this Mac readable by any process of your macOS user, and only remove --purge deletes it" \
+        "none: no secret"
+    out=$(container volume ls --quiet 2>&1) || { narrate_result fail "container volume ls failed: $(tool_text "$out")"; exit 1; }
+    if printf '%s\n' "$out" | LC_ALL=C grep -qxF -- "$vol"; then
+        narrate_result pass "$vol already exists; kept"
+    else
+        out=$(container volume create "$vol" 2>&1) || { narrate_result fail "container volume create failed: $(tool_text "$out")"; exit 1; }
+        narrate_result pass "created $vol"
+    fi
+
+    # 6. ownership one-shot (root, on the state volume only)
+    narrate_step "$AGENT_ADD_STEPS" "Give the state volume to the container user $OPENCLAW_RUN_USER (one-shot: container run --rm --user 0:0 -v $vol:/state --entrypoint chown $image $OPENCLAW_RUN_USER /state)" \
+        "a fresh volume is owned by root and the agent runs as a non-root user; rerunning sets the same owner again" \
+        "grant: root (uid 0) for one chown in a one-shot container whose only mount is the state volume; it changes the owner of the volume's top directory and nothing else"
+    out=$(container run --rm --platform linux/arm64 --user 0:0 -v "$vol:/state" --entrypoint chown "$image" "$OPENCLAW_RUN_USER" /state 2>&1) ||
+        { narrate_result fail "the ownership one-shot failed: $(tool_text "$out"). Rerun to resume."; exit 1; }
+    narrate_result pass "/state in $vol is owned by $OPENCLAW_RUN_USER"
+
+    # 7. our key generator and entrypoint, read-only inside the container
+    config=$dir/config
+    narrate_step "$AGENT_ADD_STEPS" "Install our key generator and entrypoint into $config (read-only inside the container)" \
+        "the next step runs the key generator from the read-only /config mount, and the agent starts from /config/supervisor.mjs" \
+        "none"
+    if [[ -L $config || ( -e $config && ! -d $config ) ]]; then narrate_result fail "$config is a symlink or not a directory; refused"; exit 1; fi
+    mkdir -p "$config"
+    chmod 700 "$config"
+    put_file "$AGENT_HOME/openclaw/genkey.mjs" "$config/genkey.mjs"
+    put_file "$AGENT_HOME/openclaw/supervisor.mjs" "$config/supervisor.mjs"
+    narrate_result pass "wrote $config/genkey.mjs and $config/supervisor.mjs (mode 0600, directory 0700)"
+
+    # 8. the bot's identity, created inside the volume; only the public key comes out
+    narrate_step "$AGENT_ADD_STEPS" "Create the bot's Buzz identity inside the state volume (one-shot: node /config/genkey.mjs /state, read-only root, no capabilities, user $OPENCLAW_RUN_USER)" \
+        "the bot needs its own Nostr key; it is created once inside the volume and the key generator prints only the public key (a rerun prints the same key). The running agent can read the private key, and stage 1 does not stop it sending the key anywhere" \
+        "secret: the bot's private key, created and kept at /state/secrets/buzz.key in volume $vol; this setup never reads it on the Mac (the volume file itself is readable by your macOS user)"
+    if ! pub=$(container run --rm --platform linux/arm64 --read-only --cap-drop ALL --user "$OPENCLAW_RUN_USER" \
+        --tmpfs /tmp -v "$vol:/state" --mount "type=bind,source=$config,target=/config,readonly" \
+        --entrypoint node "$image" /config/genkey.mjs /state 2> "$AGENT_TMP/genkey.err"); then
+        narrate_result fail "the key one-shot failed: $(tool_text "$(cat "$AGENT_TMP/genkey.err")"). Rerun to resume."
+        exit 1
+    fi
+    if ! (LC_ALL=C; [[ $pub =~ ^[0-9a-f]{64}$ ]]); then
+        unset pub
+        narrate_result fail "the key one-shot printed something that is not exactly one 64-character lowercase hex public key; it is not shown (container output is untrusted) and nothing was signed"
+        exit 1
+    fi
+    narrate_result pass "bot public key: $pub"
+
+    # 9-11. admission (agents/admit.sh narrates its own three steps and privileges)
+    rc=0
+    admit_bot "$AGENT_ROOM" "$pub" "$name" > "$AGENT_TMP/room" || rc=$?
+    if [[ $rc != 0 ]]; then
+        narrate_result fail "admission stopped (status $rc); the agent was not configured or started. Fix the cause above and rerun: finished steps are skipped."
+        exit 1
+    fi
+    uuid=$(cat "$AGENT_TMP/room")
+    if ! (LC_ALL=C; [[ $uuid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]); then
+        narrate_result fail "admission did not return a room id; refusing to continue"; exit 1
+    fi
+
+    # 12. the configuration
+    narrate_step "$AGENT_ADD_STEPS" "Write the agent's configuration for room $uuid (agents/openclaw/generate.sh $name $uuid)" \
+        "OpenClaw's configuration is /config/openclaw.json, read-only to the agent: the relay URL, this room, the owner who may address the agent, and the bot key by file reference" \
+        "secret: a gateway token (a local control token for the agent's own Gateway) is created or kept in $config/openclaw.json and never shown; only the relay owner's PUBLIC key and the relay's PUBLIC CA certificate are copied"
+    out=$("$BASH" "$AGENT_HOME/openclaw/generate.sh" "$name" "$uuid" 2>&1) ||
+        { narrate_result fail "configuration not written: $(tool_text "$out"). Rerun to resume."; exit 1; }
+    narrate_result pass "wrote $config/openclaw.json, $config/supervisor.mjs and $dir/ca/root.crt"
+
+    # 13. start
+    start_agent "$name" "$AGENT_ADD_STEPS" || exit 1
+
+    narrate_result ask "Next: ./hiveyard agent login $name   (sign the agent in to ChatGPT with a device code)"
+    narrate_result gap "Stage 1 is NOT network-contained (open egress; the relay stack, GBrain and the Mac network are reachable; the bot's relay identity is not limited to one room). Run ./hiveyard agent check $name to see every enforced claim and every gap."
+    printf 'agent=%s container=%s room=%s bot_pubkey=%s\n' "$name" "$cname" "$uuid" "$pub"
+}
+
+# --- the other commands -------------------------------------------------------------------
+
+cmd_start() {
+    [[ $# == 1 ]] || die_usage
+    local dir
+    validate_name "$1"
+    need_jq
+    dir=$(existing_dir "$1")
+    open_log "$dir" 0
+    start_agent "$1" 1
+}
+
+cmd_stop() {
+    [[ $# == 1 ]] || die_usage
+    local dir
+    validate_name "$1"
+    need_jq
+    dir=$(existing_dir "$1")
+    open_log "$dir" 0
+    narrate_step 1 "Stop agent '$1' and record it as stopped" "./hiveyard up then leaves it stopped" "none"
+    stop_container "$1"
+    conf_write "$1" desired=stopped
+}
+
+cmd_remove() {
+    local name="" purge=0 dir cname vol uuid out n
+    while (( $# )); do
+        case $1 in --purge) purge=1 ;; -*) die_usage ;; *) [[ -z $name ]] || die_usage; name=$1 ;; esac
+        shift
+    done
+    [[ -n $name ]] || die_usage
+    validate_name "$name"
+    need_jq
+    dir=$(existing_dir "$name")
+    cname=$(conf_read "$name" container) || cname=$(container_name_of "$name")
+    vol=$(volume_name_of "$name")
+    uuid=$(conf_read "$name" room_uuid 2>/dev/null) || uuid=""
+    local total=1; [[ $purge == 0 ]] || total=3
+    open_log "$dir" 0
+    narrate_step "$total" "Remove agent '$name's container $cname" "the agent stops; its state is kept unless --purge is given" "none"
+    container_remove "$cname" || exit 1
+    if [[ $purge == 0 ]]; then
+        conf_write "$name" desired=stopped
+        narrate_result pass "kept state volume $vol and directory $dir (./hiveyard agent remove $name --purge deletes them)"
+    else
+        narrate_step "$total" "Delete the state volume $vol" \
+            "only --purge cleans a possibly compromised agent: /state persists across recreation" \
+            "none: destroys the bot's private key and the model login tokens stored in it"
+        out=$(container volume ls --quiet 2>&1) || { narrate_result fail "container volume ls failed: $(tool_text "$out")"; exit 1; }
+        if printf '%s\n' "$out" | LC_ALL=C grep -qxF -- "$vol"; then
+            out=$(container volume rm "$vol" 2>&1) || { narrate_result fail "container volume rm $vol failed: $(tool_text "$out")"; exit 1; }
+            narrate_result pass "deleted $vol"
+        else
+            narrate_result pass "no volume named $vol; nothing to delete"
+        fi
+        narrate_step "$total" "Delete the agent directory $dir, workspace included" \
+            "its configuration, CA copy, log and everything the agent wrote to /workspace go with it" "none"
+        narrate_result gap "room '$AGENT_ROOM' (${uuid:-not recorded}) stays on the relay; a later add under this name refuses to adopt it until you set room_uuid=${uuid:-UUID} in the new agent.conf"
+        # the log goes with the directory: narrate on the terminal only from here
+        n=$NARRATE_N
+        narrate_init "" 0
+        NARRATE_N=$n
+        rm -rf -- "$dir"
+        narrate_result pass "deleted $dir"
+    fi
+    narrate_result gap "the bot keeps its relay membership and its Bot role in '$AGENT_ROOM'. To revoke them: container exec hiveyard-buzz-relay buzz-admin list-members, then buzz-admin remove-member --pubkey <bot public key>"
+}
+
+cmd_status() {
+    [[ $# -le 1 ]] || die_usage
+    local names n cname desired inv row st up digest nets ip pinned target failed=0
+    need_jq
+    if [[ $# == 1 ]]; then
+        validate_name "$1"
+        existing_dir "$1" >/dev/null
+        names=$1
+    else
+        names=$(agent_names) || exit 2
+    fi
+    if [[ -z $names ]]; then
+        printf 'No container agents configured (./hiveyard agent add openclaw).\n'
+        return 0
+    fi
+    inv=$(container ls --all --format json 2>/dev/null) || inv=""
+    if [[ -z $inv ]] || ! jq -e 'type == "array"' <<< "$inv" >/dev/null 2>&1; then
+        report fail agent "could not read the Apple Container inventory (is the container system running?)"
+        failed=1; inv=""
+    fi
+    ip=$(caddy_ip) || ip=""
+    pinned=$(runspec_image 2>/dev/null) || pinned=""
+    pinned=${pinned##*@}
+    printf '%-14s %-28s %-9s %-9s %-9s %-20s %s\n' AGENT CONTAINER STATE DESIRED TARGET IMAGE NETWORKS
+    while IFS= read -r n; do
+        cname=$(conf_read "$n" container 2>/dev/null) || cname=$(container_name_of "$n")
+        desired=$(conf_read "$n" desired 2>/dev/null) || desired=-
+        # fields joined by \037 (not whitespace, so an empty field is kept), control characters removed
+        row=$'unknown\037\037-\037-'
+        if [[ -n $inv ]]; then
+            row=$(jq -r --arg id "$cname" '
+                def clean: tostring | explode | map(select(. >= 32 and . != 127)) | implode;
+                map(select(.configuration.id == $id)) | .[0] // null
+                | if . == null then ["absent", "", "-", "-"]
+                  else [.status.state // "unknown", (.configuration.labels["org.hiveyard.upstream"] // ""),
+                        (.configuration.image.descriptor.digest // "-"),
+                        ((.configuration.networks // []) | map(.network) | join(","))] end
+                | map(clean) | join("\u001f")' <<< "$inv") || { row=$'unknown\037\037-\037-'; failed=1; }
+        fi
+        IFS=$'\037' read -r st up digest nets <<< "$row"
+        target=-
+        if [[ $st == running ]]; then
+            if [[ -z $ip ]]; then target=unknown
+            elif [[ $up == "$ip" ]]; then target=current
+            else target=stale
+            fi
+        fi
+        printf '%-14s %-28s %-9s %-9s %-9s %-20s %s\n' "$n" "$cname" "$st" "$desired" "$target" "${digest:0:19}" "${nets:--}"
+        case $target in
+            unknown) report warn agent "$n: cannot read Caddy's address (is the relay running?), so whether it is stale is unknown" ;;
+            stale) report warn agent "$n is stale: it was started against Caddy at ${up:-an unrecorded address}, Caddy is now at $ip. Run: ./hiveyard agent start $n" ;;
+        esac
+        if [[ $digest != - && -n $pinned && $digest != "$pinned" ]]; then
+            report warn agent "$n runs $digest, not the image pinned in versions.lock; run: ./hiveyard agent start $n"
+        fi
+    done <<< "$names"
+    return "$failed"
+}
+
+cmd_login() {
+    [[ $# == 1 ]] || die_usage
+    local name=$1 dir cname mode st rc=0 hosts h shown=""
+    validate_name "$name"
+    need_jq
+    dir=$(existing_dir "$name")
+    mode=$(conf_read "$name" auth 2>/dev/null) || mode=subscription
+    auth_load "$mode" || exit $?
+    cname=$(conf_read "$name" container) || { report fail agent "agent.conf for '$name' has no container"; exit 1; }
+    st=$(container_state "$cname") || exit 1
+    if [[ $st != running ]]; then
+        report fail agent "agent '$name' is not running ($st); start it first: ./hiveyard agent start $name"
+        exit 1
+    fi
+    open_log "$dir" 0
+    # the login output may name only the mode's sign-in hosts (not its later egress list)
+    hosts=$(auth_login_hosts)
+    for h in $hosts; do shown+="${shown:+ or }https://$h"; done
+    narrate_result warn "approving the code signs this container into the ChatGPT account of whoever approves it: approve it only yourself, in a browser signed in to the account this agent should use; a dedicated ChatGPT account for this agent is recommended"
+    narrate_result ask "the sign-in page must be on ${shown:-no allowed host}; any other web address in the container's output is withheld below"
+    narrate_result ask "the code is valid for about 15 minutes after it is shown"
+    narrate_result warn "the sign-in belongs to the agent's Gateway, not to this command: stopping this command does NOT cancel it; the same code can still be approved until it expires"
+    narrate_result warn "while it is pending, a new ./hiveyard agent login $name is refused"
+    agent_tmp
+    # The container's output goes to the terminal only (the device code is not logged).
+    AGENT_RUN_USER=$OPENCLAW_RUN_USER auth_login "$name" 2>&1 | login_filter "$hosts" "$AGENT_TMP/withheld" "$AGENT_TMP/pending" || rc=$?
+    if [[ -e $AGENT_TMP/withheld ]]; then
+        narrate_result fail "the login printed a web address that is not on an allowed host; it was withheld. Do not approve anything from this run."
+        exit 1
+    fi
+    if [[ -e $AGENT_TMP/pending ]]; then
+        narrate_result warn "a sign-in is already pending in the agent's gateway; approve the code that was shown earlier (valid about 15 minutes after it was shown) or wait for it to expire and run ./hiveyard agent login $name again"
+        exit 4
+    fi
+    if [[ $rc != 0 ]]; then narrate_result fail "the login did not finish (status $rc)"; exit 1; fi
+    narrate_result pass "login finished; the tokens are in volume $(volume_name_of "$name")"
+}
+
+# login_filter HOSTS WITHHELD PENDING: clean every line of untrusted output; withhold any web
+# address that is not https on one of HOSTS exactly (touching WITHHELD). The Gateway's refusal
+# of a second sign-in (a line containing "already in progress", in any case) is not shown:
+# PENDING is touched and that line, every later line, and a line just before it that says
+# something "could not complete" (the refusal's first part, if it was split) are dropped.
+login_filter() {
+    local hosts=" $1 " flag=$2 pending=$3 line clean lower rest url hostpart host held="" refused=0
+    local re='([A-Za-z][A-Za-z0-9+.-]*://[^[:space:]]*)'
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ $refused == 0 ]] || continue
+        clean=$(narrate_clean "$line")
+        lower=$(printf '%s' "$clean" | LC_ALL=C tr A-Z a-z)
+        if [[ $lower == *"already in progress"* ]]; then
+            refused=1; held=""
+            : > "$pending"
+            continue
+        fi
+        rest=$clean
+        while [[ $rest =~ $re ]]; do
+            url=${BASH_REMATCH[1]}
+            rest=${rest#*"$url"}
+            hostpart=${url#*://}
+            host=$(printf '%s' "${hostpart%%[/?#]*}" | LC_ALL=C tr A-Z a-z)
+            if [[ $url != https://* || $hosts != *" $host "* ]]; then
+                clean=${clean//"$url"/[web address withheld: not on an allowed host]}
+                : > "$flag"
+            fi
+        done
+        [[ -z $held ]] || printf '%s\n' "$held" >&2
+        held=""
+        if [[ $lower == *"could not complete"* ]]; then held=$clean; continue; fi
+        printf '%s\n' "$clean" >&2
+    done
+    [[ -z $held ]] || printf '%s\n' "$held" >&2
+}
+
+cmd_check() {
+    [[ $# == 1 ]] || die_usage
+    validate_name "$1"
+    if [[ -f $AGENT_HOME/check.sh ]]; then exec "$BASH" "$AGENT_HOME/check.sh" "$1"; fi
+    report fail check "Task 8 not installed yet: the containment check (agents/check.sh) is not in this checkout"
+    exit 2
+}
+
+# start-desired and stop-all handle each agent in a subshell, so whatever stops one agent (a
+# refused setup.log makes open_log exit) stops only that one: it is reported, the loop goes on,
+# and the status is 1 if any agent failed.
+cmd_start_desired() {
+    [[ $# == 0 ]] || die_usage
+    local n names desired failed=0
+    need_jq
+    names=$(agent_names) || exit 2
+    while IFS= read -r n; do
+        [[ -n $n ]] || continue
+        desired=$(conf_read "$n" desired 2>/dev/null) || desired=""
+        if [[ $desired != running ]]; then
+            report pass agent "$n is recorded as ${desired:-not started}; left as it is"
+            continue
+        fi
+        if ! ( dir=$(agent_dir "$n") && open_log "$dir" 0 && start_agent "$n" 1 ); then
+            report fail agent "agent '$n' was not started; the other agents are still handled"
+            failed=1
+        fi
+    done <<< "$names"
+    return "$failed"
+}
+
+cmd_stop_all() {
+    [[ $# == 0 ]] || die_usage
+    local n names failed=0
+    need_jq
+    names=$(agent_names) || exit 2
+    while IFS= read -r n; do
+        [[ -n $n ]] || continue
+        if ! ( dir=$(agent_dir "$n") && open_log "$dir" 0 && stop_container "$n" ); then
+            report fail agent "agent '$n' was not stopped; the other agents are still handled"
+            failed=1
+        fi
+    done <<< "$names"
+    return "$failed"
+}
+
+cmd=${1:-help}
+[[ $# == 0 ]] || shift
+case $cmd in
+    add) cmd_add "$@" ;;
+    login) cmd_login "$@" ;;
+    start) cmd_start "$@" ;;
+    stop) cmd_stop "$@" ;;
+    status) cmd_status "$@" ;;
+    remove) cmd_remove "$@" ;;
+    check) cmd_check "$@" ;;
+    start-desired) cmd_start_desired "$@" ;;
+    stop-all) cmd_stop_all "$@" ;;
+    help|-h|--help) usage ;;
+    *) die_usage ;;
+esac

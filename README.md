@@ -82,7 +82,7 @@ Only the last layer persists across threads, and nothing enters it by itself. Th
 
 **Evidence.** Every claim in the acceptance record points at something checkable: a signed Buzz event ID, an artifact hash, a GBrain receipt, a native transcript line (`observability/transcript-ref.py` records its SHA-256), or a Jaeger trace. A missing link is recorded as `unverified` or `unlinked`, never filled in.
 
-**What this does not protect.** Grants are enforced by GBrain for the token presented. Two unrestricted agents on one macOS login can read each other's token files, so the boundary depends on each agent following its role. Use a dedicated team login for the exercise, keep sensitive personal memory on a separate brain, and use synthetic data.
+**What this does not protect.** Grants are enforced by GBrain for the token presented. Two unrestricted agents on one macOS login can read each other's token files, so the boundary depends on each agent following its role. Use a dedicated team login for the exercise, keep sensitive personal memory on a separate brain, and use synthetic data. A container is the route to a real boundary: see [Contained agents](docs/agents.md), which says what stage 1 does and does not enforce.
 
 ## Technical setup
 
@@ -122,6 +122,18 @@ Two runnable scenarios with scripts live in [`examples/`](examples/README.md). E
 
 - **[Handoff](examples/handoff/README.md).** The coordinator assigns, the builder delivers, you interrupt, a reviewer checks the file against a fixed answer. Rehearse with `./hiveyard demo handoff`.
 - **[Memory promotion](examples/memory/README.md).** Private writes, refused cross-grant reads and a curated shared fact with a receipt. Check the scripts with `examples/memory/selftest.sh`, then run them against live GBrain with `./hiveyard demo memory`.
+
+## Contained agents (OpenClaw)
+
+`./hiveyard agent` runs an OpenClaw agent in a hardened container on Apple Container and joins it to a private room (`containment-lab`) on your relay. The aim is limits that do not depend on the agent behaving; stage 1 reaches only part of that. Only OpenClaw is supported.
+
+```sh
+./hiveyard agent add openclaw    # 13 narrated steps: container, bot key, relay membership, room, start
+./hiveyard agent login openclaw  # one-time ChatGPT device-code sign-in
+./hiveyard agent check openclaw  # reports every claim as pass, fail or gap
+```
+
+Stage 1, which is what exists, is **not network-contained**: the agent can reach the internet, the relay stack's internal services, this Mac and your local network. What it does enforce is the container's own file system and privileges: a read-only root, no Linux capabilities, a non-root user, exactly four declared mounts, a configuration the agent cannot change, and no owner key inside. The check lists nine gaps it does not close. An allow-list gateway (stage 2) and Pi (stage 3) are future work. Verified on 2026-11-26: after the ChatGPT sign-in, the owner messaged the agent in the `containment-lab` room and it answered with model output. [Contained agents reference](docs/agents.md)
 
 ## Endpoints
 
