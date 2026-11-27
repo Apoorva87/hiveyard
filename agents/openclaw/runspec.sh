@@ -24,8 +24,8 @@ RUNSPEC_SUBNET_PREFIX=192.168.128
 RUNSPEC_CONTAINER_PATTERN='^[a-z0-9][a-z0-9_.-]{0,62}$'
 RUNSPEC_IMAGE_PATTERN='^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$'
 
-# The image is read from versions.lock by parsing, never by sourcing, and never from agent.conf.
-runspec_image() {
+# The base image is read from versions.lock by parsing, never by sourcing, and never from agent.conf.
+runspec_base_image() {
     local line image=""
     if [[ ! -f $RUNSPEC_LOCK ]]; then
         report fail runspec "versions.lock not found at $RUNSPEC_LOCK" >&2
@@ -43,6 +43,29 @@ runspec_image() {
         return 1
     fi
     printf '%s\n' "$image"
+}
+
+# The optional desktop layer (agents/openclaw/desktop/Dockerfile) is built locally on the base
+# image. Its tag names its inputs: the first 12 hex digits of the SHA-256 of the Dockerfile and the
+# base image reference, so a changed Dockerfile or base builds (and runs) a different layer.
+RUNSPEC_DESKTOP_DOCKERFILE=$RUNSPEC_ROOT/agents/openclaw/desktop/Dockerfile
+runspec_desktop_ref() {
+    local base hash
+    base=$(runspec_base_image) || return 1
+    if [[ ! -f $RUNSPEC_DESKTOP_DOCKERFILE ]]; then
+        report fail runspec "the desktop Dockerfile $RUNSPEC_DESKTOP_DOCKERFILE is missing" >&2
+        return 1
+    fi
+    hash=$({ cat "$RUNSPEC_DESKTOP_DOCKERFILE"; printf '%s\n' "$base"; } | shasum -a 256 | cut -c 1-12)
+    printf 'hiveyard-openclaw-desktop:%s\n' "$hash"
+}
+
+# runspec_image [NAME]: the image the agent runs: the pinned base, or its desktop layer when
+# agent.conf records desktop=yes.
+runspec_image() {
+    local name=${1-} want=""
+    if [[ -n $name ]]; then want=$(conf_read "$name" desktop 2>/dev/null) || want=""; fi
+    if [[ $want == yes ]]; then runspec_desktop_ref; else runspec_base_image; fi
 }
 
 # CADDY_IP must be a dotted IPv4 inside the hiveyard-buzz subnet, 192.168.128.0/24:
@@ -91,7 +114,7 @@ openclaw_run_args() {
         report fail runspec "container name '$(narrate_clean "$container")' must match $RUNSPEC_CONTAINER_PATTERN" >&2
         return 1
     fi
-    image=$(runspec_image) || return 1
+    image=$(runspec_image "$name") || return 1
 
     printf '%s\n' \
         run \

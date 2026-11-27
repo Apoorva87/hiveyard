@@ -211,4 +211,30 @@ run env PATH="$tmp/bin:$PATH" /bin/bash -c "set -euo pipefail; . '$root/agents/l
 args=(); while IFS= read -r line; do args+=("$line"); done < "$tmp/out"
 [[ ${args[0]} == run && ${#args[@]} -gt 40 ]] || fail "unexpected vector length ${#args[@]}"
 
+# --- the optional desktop layer ------------------------------------------------------------
+base_image=$(runspec_base_image)
+run runspec_image openclaw; [[ $(cat "$tmp/out") == "$base_image" ]] || fail "the default image is not the pinned base"
+conf_write openclaw desktop=yes
+run runspec_image openclaw; [[ $rc == 0 ]] || fail "runspec_image with the desktop failed: $rc"
+ref=$(cat "$tmp/out")
+[[ $ref =~ ^hiveyard-openclaw-desktop:[0-9a-f]{12}$ ]] || fail "the desktop reference is '$ref'"
+run openclaw_run_args openclaw "$ip"; want "$ref"
+! grep -qF "$base_image" "$tmp/out" || fail "a desktop agent's run vector still names the base image"
+run runspec_desktop_ref; [[ $(cat "$tmp/out") == "$ref" ]] || fail "the desktop reference is not stable"
+# the tag names its inputs: a different Dockerfile or base gives a different tag; a missing Dockerfile refuses
+printf 'FROM x\n' > "$tmp/Dockerfile.alt"
+RUNSPEC_DESKTOP_DOCKERFILE=$tmp/Dockerfile.alt run runspec_desktop_ref
+[[ $rc == 0 && $(cat "$tmp/out") != "$ref" ]] || fail "a different Dockerfile gave the same tag"
+RUNSPEC_DESKTOP_DOCKERFILE=$tmp/does-not-exist run runspec_desktop_ref
+[[ $rc == 1 ]] || fail "a missing Dockerfile: exit $rc, wanted 1"
+conf_write openclaw desktop=no
+run runspec_image openclaw; [[ $(cat "$tmp/out") == "$base_image" ]] || fail "desktop=no did not return to the pinned base"
+# the Dockerfile adds packages to the pinned base and changes nothing else
+df=$root/agents/openclaw/desktop/Dockerfile
+grep -qxF 'FROM ${BASE}' "$df" || fail "the Dockerfile does not build on \${BASE}"
+[[ $(grep -c '^FROM ' "$df") == 1 ]] || fail "the Dockerfile has more than one FROM"
+[[ $(grep -E '^USER ' "$df" | tail -n 1) == 'USER node' ]] || fail "the Dockerfile does not end as the non-root user node"
+for pkg in tigervnc-standalone-server tigervnc-tools dbus-daemon xfce4-session; do grep -q "$pkg" "$df" || fail "the Dockerfile lacks $pkg"; done
+! grep -qiE '^(EXPOSE|ENTRYPOINT|CMD|ENV)|curl|wget|:latest' "$df" || fail "the Dockerfile does something beyond installing Debian packages"
+
 echo "PASS: test_runspec.sh"

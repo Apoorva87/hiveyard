@@ -167,6 +167,13 @@ run conf_read openclaw password; [[ $rc == 2 ]] || fail "unknown key read accept
 leftover=$(find "$(agent_dir openclaw)" -name '*.tmp*' -o -name '.agent.conf*' | wc -l | tr -d ' ')
 [[ $leftover == 0 ]] || fail "temp files left behind"
 
+# the desktop setting accepts only yes and no
+run conf_write openclaw desktop=maybe; [[ $rc == 2 ]] || fail "bad desktop accepted"
+run conf_write openclaw desktop=YES; [[ $rc == 2 ]] || fail "desktop=YES accepted"
+run conf_write openclaw desktop=; [[ $rc == 2 ]] || fail "empty desktop accepted"
+conf_write openclaw desktop=yes; [[ $(conf_read openclaw desktop) == yes ]] || fail "desktop=yes not stored"
+conf_write openclaw desktop=no; [[ $(conf_read openclaw desktop) == no ]] || fail "desktop=no not stored"
+
 # --- a hostile agent.conf is parsed, never sourced -----------------------------
 pwn="$tmp/pwned"
 cat > "$f" <<CONF

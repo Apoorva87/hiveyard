@@ -197,6 +197,7 @@ This runs OpenClaw's own device-code login inside the running container (no term
 | `./hiveyard agent check NAME` | The containment check. Exit 0 unless a claim fails; gaps never fail it. |
 | `./hiveyard agent shell NAME` | A shell inside the container, as the agent's own user, in `/workspace`. Needs a real terminal. |
 | `./hiveyard agent logs NAME [-f] [-n N]` | The container's log (the Gateway's console). `-f` follows it. |
+| `./hiveyard agent desktop NAME enable\|disable` | Add (or remove) a full graphical desktop of the agent's own Linux system to the window: builds a small image layer, rewrites the configuration and recreates the container. See [A full desktop](#a-full-desktop). |
 | `./hiveyard agent view NAME [--port N] [--no-copy]` | A local-only window onto the agent: OpenClaw's Control UI with its live Browser and Terminal panels. See [Watch and enter the agent](#watch-and-enter-the-agent). |
 
 Exit status of the `agent` commands: 0 done; 1 failed or refused; 2 bad usage or input; 3 not implemented (`apikey`, `local`); 4 (`login` only) a sign-in is already pending.
@@ -220,7 +221,7 @@ How it is reached matters for containment. The Gateway keeps its loopback-only b
 
 What the window does not do for you:
 
-- It is not a view of a desktop. The official image has Chromium but not the VNC and desktop packages the Control UI's **Desktop** panel needs (`Xtigervnc`, `startxfce4`, `dbus-daemon` are absent), so you can watch the browser and the shell but not a full graphical desktop.
+- By default it is not a view of a desktop. The official image has Chromium but not the VNC and desktop packages the Control UI's **Desktop** panel needs (`Xtigervnc`, `startxfce4`, `dbus-daemon` are absent). [A full desktop](#a-full-desktop) adds them.
 - What you do in it acts inside the container with the agent's permissions: a site you sign in to in the Browser panel is signed in for the agent too.
 - The Browser panel and the Terminal panel are the Control UI's own. First-connection device pairing and these two panels were not exercised in a real browser by the author (see [Not proven yet](#not-proven-yet)).
 - While the window is open, any program, other user or web page on this Mac can open a connection to `127.0.0.1:18789`, and the Gateway sees every connection as a local client (it arrives from inside the container's own loopback), so any trust OpenClaw gives local clients applies to them and the Gateway token is the only gate. The forwarder limits the damage a token-less caller can do: it starts nothing until a client sends data, serves at most 32 connections, closes idle ones and stops every process it started when it exits. `--port N` picks another port.
@@ -229,6 +230,19 @@ What the window does not do for you:
 The agent's browser runs with these settings, from the generated configuration: `browser.enabled`, `headless`, `noSandbox` (Chromium's own sandbox is off because the container has no capabilities, so the VM is the boundary), and an explicit empty `ssrfPolicy`, which removes OpenClaw's default exception that lets the agent's browser open loopback ports. Verified live: the agent's browser tool refused `http://127.0.0.1:18789/`, `http://localhost:18789/`, the relay's address on `hiveyard-buzz` and the Mac's gateway address ("browser navigation blocked by policy"). That is a rule of the browser tool only: the agent's shell and `curl` are not bound by it, and stage 1 still has open egress.
 
 The image is the official `ghcr.io/openclaw/openclaw:latest-browser` variant (release 2026.11.10), pinned by digest in `versions.lock`. Chromium and the Gateway together used about 2.2 GiB while idle, so the container now has 4 GiB. An agent set up earlier is brought up to date by `./hiveyard agent add openclaw` (idempotent: it rewrites the configuration and recreates the container; the sign-in and history are kept in the state volume).
+
+### A full desktop
+
+`./hiveyard agent desktop openclaw enable` adds OpenClaw's managed **Desktop** panel to the window: a graphical session (Xfce) of the agent's own Linux system, not only its browser. It is optional and off by default. Four narrated steps:
+
+1. **Build a layer** from `agents/openclaw/desktop/Dockerfile`. It installs only `tigervnc-standalone-server`, `tigervnc-tools`, `dbus-daemon`, the Xfce session, panel, window manager, desktop, terminal and one font from Debian's package archive on top of the base image pinned by digest. The layer's tag, `hiveyard-openclaw-desktop:<12 hex>`, is the first 12 hex digits of the SHA-256 of the Dockerfile and the base reference, so a changed Dockerfile or base builds a new layer. **The Debian packages themselves are not pinned**: the layer is as current as the archive on the day it is built, and the layer is built on your Mac, not downloaded. The build log is kept in the agent's folder as `desktop-build.log`.
+2. Record `desktop=yes` in `agent.conf`.
+3. Rewrite the configuration with `desktop.host {enabled, managed}`. The Gateway token is kept.
+4. Recreate the container on the new image.
+
+`./hiveyard agent add openclaw` keeps the setting. `desktop NAME disable` returns to the pinned base image and a configuration without the desktop (the built layer stays in the image store until you remove it). The Gateway starts the VNC server and the session only when the Control UI first asks to watch the desktop, keeps the VNC server on the container's own loopback, and gives itself an ephemeral password per session. Nothing is published, and the window carries it the same way as the rest.
+
+Verified live on 2026-11-27: the layer builds; the agent restarts on it with its sign-in intact; the containment check stays at 9 pass, 0 fail with the desktop running (read-only root, no capabilities, user 1000, no published ports, loopback Gateway); OpenClaw's own doctor reports `Host desktop: managed`; asked for a desktop, the Gateway returns a viewing ticket and the VNC server, Xfce session, window manager, panel and D-Bus run as the unprivileged user, using about 2.4 of the 4 GiB. **Not verified:** opening the Desktop panel in a real browser (pairing, display, keyboard and mouse). A desktop shares the container's memory and, like the Browser panel, acts with the agent's permissions.
 
 ## The containment check
 
@@ -397,7 +411,8 @@ Not verified yet:
 - The Gateway and cron tool denials: their upstream configuration keys are unverified, so they are not configured (the `tools` gap).
 - Stage 2 (an allow-list gateway) and stage 3 (Pi) do not exist. Hermes does not exist either. Nothing here says they work.
 - The Control UI opened through `agent view`: the page and its WebSocket reach the Gateway and the sign-in screen appears (verified), but device pairing and the Browser and Terminal panels have not been exercised in a real browser by the author.
-- A full graphical desktop: not built. It needs an image layer with `tigervnc-standalone-server`, `tigervnc-tools`, `xfce4-session` and `dbus-daemon` for OpenClaw's managed Desktop panel.
+- The Desktop panel in a real browser: the Gateway hands out a viewing ticket and the Xfce session runs (verified), but the panel itself was not opened by the author.
+- The desktop layer's Debian packages are not pinned (see [A full desktop](#a-full-desktop)).
 - The `@openclaw/buzz` plugin version is installed by OpenClaw at startup and is not pinned by this repository.
 
 The design and the first-day findings are in [the design](superpowers/specs/2026-11-26-contained-openclaw-agent-design.md) and [the spike results](superpowers/specs/2026-11-26-contained-openclaw-agent-spike.md).

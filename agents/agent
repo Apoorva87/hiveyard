@@ -5,6 +5,7 @@
 #   add openclaw [--auth subscription|apikey|local] [--name NAME] [--quiet]
 #   login NAME | start NAME | stop NAME | status [NAME] | remove NAME [--purge] | check NAME
 #   shell NAME | logs NAME [-f] [-n N] | view NAME [--port N] [--no-copy]
+#   desktop NAME enable|disable
 #   start-desired | stop-all     (used by ./hiveyard up and ./hiveyard down)
 #
 # `add` narrates every consequential step (what, why, the secret or grant involved,
@@ -66,6 +67,11 @@ Usage: ./hiveyard agent COMMAND
                         http://127.0.0.1:PORT (default 18789) while this command runs. It
                         documents a Browser and a Terminal panel; this setup has not exercised
                         them in a real browser. Nothing is published.
+
+  desktop NAME enable|disable
+                        Add (or remove) a full graphical desktop of the agent's own Linux system
+                        to the Control UI window: builds a small layer (a VNC server and Xfce, from
+                        Debian packages) on the pinned image and recreates the container.
 
 Used by ./hiveyard up and down:
   start-desired         Start every agent recorded as running.
@@ -271,7 +277,7 @@ cmd_add() {
         exit 2
     fi
     relay_is_localhost || exit 1
-    image=$(runspec_image) || exit 1
+    image=$(runspec_image "$name") || exit 1
     need_jq
     dir=$(agent_dir "$name") || exit $?
     cname=$(container_name_of "$name")
@@ -321,7 +327,10 @@ cmd_add() {
     narrate_result step "  mount /config     read-only   <- $dir/config: its configuration, entrypoint and key generator; it cannot change them"
     narrate_result step "  mount /ca         read-only   <- $dir/ca: the relay's PUBLIC CA certificate only"
 
-    # 3. the pinned image
+    # 3. the pinned image (or, for an agent with the desktop enabled, the desktop layer built on it)
+    if [[ $image != *@* ]]; then
+        ensure_desktop_image "$AGENT_ADD_STEPS" "$dir" || exit 1
+    else
     narrate_step "$AGENT_ADD_STEPS" "Pull the pinned OpenClaw image $image" \
         "versions.lock pins the image by digest, so only that exact image build can run; it does not pin the Buzz plugin @openclaw/buzz, which OpenClaw downloads at its first start (step $AGENT_ADD_STEPS)" \
         "none: a download from the public registry ghcr.io; no secret"
@@ -333,6 +342,7 @@ cmd_add() {
             narrate_result fail "container image pull failed; rerun to resume"; exit 1
         fi
         narrate_result pass "pulled $image"
+    fi
     fi
 
     # 4. the volume must not be attached to a running container for the one-shots
@@ -507,8 +517,7 @@ cmd_status() {
         failed=1; inv=""
     fi
     ip=$(caddy_ip) || ip=""
-    pinned=$(runspec_image 2>/dev/null) || pinned=""
-    pinned=${pinned##*@}
+    pinned=""
     printf '%-14s %-28s %-9s %-9s %-9s %-20s %s\n' AGENT CONTAINER STATE DESIRED TARGET IMAGE NETWORKS
     while IFS= read -r n; do
         cname=$(conf_read "$n" container 2>/dev/null) || cname=$(container_name_of "$n")
@@ -526,6 +535,12 @@ cmd_status() {
                 | map(clean) | join("\u001f")' <<< "$inv") || { row=$'unknown\037\037-\037-'; failed=1; }
         fi
         IFS=$'\037' read -r st up digest nets <<< "$row"
+        # the digest this agent should run: the pinned base, or its locally built desktop layer
+        pinned=$(runspec_image "$n" 2>/dev/null) || pinned=""
+        if [[ $pinned == *@* ]]; then pinned=${pinned##*@}
+        elif [[ -n $pinned ]]; then
+            pinned=$(container image inspect "$pinned" 2>/dev/null < /dev/null | jq -r '.[0].configuration.descriptor.digest // empty' 2>/dev/null) || pinned=""
+        fi
         target=-
         if [[ $st == running ]]; then
             if [[ -z $ip ]]; then target=unknown
@@ -617,6 +632,76 @@ login_filter() {
         printf '%s\n' "$clean" >&2
     done
     [[ -z $held ]] || printf '%s\n' "$held" >&2
+}
+
+# ensure_desktop_image TOTAL DIR: one narrated step that builds the desktop layer when it is not
+# already present. The layer's tag names the Dockerfile and the pinned base (runspec_desktop_ref).
+ensure_desktop_image() {
+    local total=$1 dir=$2 base ref ctx=$AGENT_HOME/openclaw/desktop rc=0 log
+    base=$(runspec_base_image) || return 1
+    ref=$(runspec_desktop_ref) || return 1
+    narrate_step "$total" "Build the desktop layer $ref on the pinned OpenClaw image" \
+        "OpenClaw's Desktop panel needs a VNC server and a desktop session that the official image does not contain; $ctx/Dockerfile adds only those Debian packages on top of the base image pinned by digest in versions.lock, and the tag names the Dockerfile and that base, so a changed one builds a new layer" \
+        "none: no secret of yours; the build downloads Debian packages (tigervnc, xfce4, dbus) from Debian's package archive and they are NOT pinned, so the layer is as current as the archive on the day it is built"
+    if container image inspect "$ref" >/dev/null 2>&1 < /dev/null; then
+        narrate_result pass "the layer $ref is already built; nothing to do"
+        return 0
+    fi
+    if ! container image inspect "$base" >/dev/null 2>&1 < /dev/null; then
+        narrate_result step "  pulling the pinned base image $base first"
+        container image pull --platform linux/arm64 --progress plain "$base" > /dev/null 2>&1 < /dev/null ||
+            { narrate_result fail "pulling the base image failed; rerun to resume"; return 1; }
+    fi
+    agent_tmp
+    log=$AGENT_TMP/desktop-build.log
+    narrate_result step "  runs: container build --platform linux/arm64 --progress plain --tag $ref --build-arg BASE=$base --file $ctx/Dockerfile $ctx (a few minutes; the log is kept in $dir/desktop-build.log)"
+    container build --platform linux/arm64 --progress plain --tag "$ref" --build-arg "BASE=$base" \
+        --file "$ctx/Dockerfile" "$ctx" > "$log" 2>&1 < /dev/null || rc=$?
+    (umask 077; cp "$log" "$dir/desktop-build.log")
+    if (( rc != 0 )); then
+        narrate_result fail "the build failed (status $rc); its last lines follow and the whole log is $dir/desktop-build.log"
+        tail -n 12 "$log" | while IFS= read -r line || [[ -n $line ]]; do printf '      %s\n' "$(narrate_clean "$line")" >&2; done
+        return 1
+    fi
+    narrate_result pass "built $ref"
+}
+
+cmd_desktop() {
+    [[ $# == 2 ]] || die_usage
+    local name=$1 action=$2 want total dir cname room st out
+    validate_name "$name"
+    need_jq
+    case $action in enable) want=yes; total=4 ;; disable) want=no; total=3 ;; *) die_usage ;; esac
+    dir=$(existing_dir "$name")
+    cname=$(conf_read "$name" container) || { report fail agent "agent.conf for '$name' has no container"; exit 1; }
+    room=$(conf_read "$name" room_uuid) || { report fail agent "agent '$name' has no recorded room; run ./hiveyard agent add openclaw first"; exit 1; }
+    open_log "$dir" 0
+    NARRATE_AREA=desktop
+    if [[ $want == yes ]]; then
+        ensure_desktop_image "$total" "$dir" || exit 1
+    fi
+    narrate_step "$total" "Record desktop=$want for agent '$name' in $dir/agent.conf" \
+        "the agent's image and its configuration are both derived from this setting, so a restart or a rerun of add keeps it" \
+        "none: a setting in an owner-only file; no secret"
+    conf_write "$name" "desktop=$want" || exit 1
+    narrate_result pass "recorded desktop=$want"
+    narrate_step "$total" "Rewrite the agent's configuration (agents/openclaw/generate.sh $name $room)" \
+        "OpenClaw's configuration is read-only to the agent; with the desktop enabled it gains desktop.host {enabled, managed}, which lets the Gateway start a loopback-only VNC server and an Xfce session on demand and show it in the Control UI's Desktop panel" \
+        "secret: the existing gateway token in $dir/config/openclaw.json is kept and never shown; nothing else secret is read"
+    out=$("$BASH" "$AGENT_HOME/openclaw/generate.sh" "$name" "$room" 2>&1) ||
+        { narrate_result fail "configuration not written: $(tool_text "$out")"; exit 1; }
+    narrate_result pass "rewrote $dir/config/openclaw.json"
+    st=$(container_state "$cname") || exit 1
+    if [[ $st == running ]]; then
+        start_agent "$name" "$total" || exit 1
+    else
+        narrate_step "$total" "Recreate the container" "the new image and configuration apply when it starts" "none"
+        narrate_result warn "agent '$name' is not running ($st): the change takes effect at its next start (./hiveyard agent start $name)"
+    fi
+    if [[ $want == yes ]]; then
+        narrate_result ask "open the window with ./hiveyard agent view $name; the Control UI's Desktop panel (+ menu) is OpenClaw's, and this setup has not exercised it in a real browser: tell us what you see"
+        narrate_result warn "the desktop runs inside the container as the agent's user: anything you do in it acts with the agent's permissions, and it shares the container's memory (the limit is 4 GiB)"
+    fi
 }
 
 cmd_check() {
@@ -809,6 +894,7 @@ case $cmd in
     shell) cmd_shell "$@" ;;
     logs) cmd_logs "$@" ;;
     view) cmd_view "$@" ;;
+    desktop) cmd_desktop "$@" ;;
     start-desired) cmd_start_desired "$@" ;;
     stop-all) cmd_stop_all "$@" ;;
     help|-h|--help) usage ;;

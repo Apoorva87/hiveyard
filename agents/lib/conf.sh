@@ -20,7 +20,7 @@
 
 CONF_REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 CONF_NAME_PATTERN='^[a-z][a-z0-9-]{1,30}$'
-CONF_KEYS="runtime auth container room_uuid desired"
+CONF_KEYS="runtime auth container room_uuid desired desktop"
 
 validate_name() {
     local value=${1-}
@@ -112,6 +112,10 @@ conf_value_ok() {
     fi
     if [[ $key == desired && $value != running && $value != stopped ]]; then
         report fail agent "agent.conf desired must be 'running' or 'stopped'"
+        return 1
+    fi
+    if [[ $key == desktop && $value != yes && $value != no ]]; then
+        report fail agent "agent.conf desktop must be 'yes' or 'no'"
         return 1
     fi
 }

@@ -1214,10 +1214,103 @@ t_view_refusals() {
     expect_in "is not running" "$C/err"
 }
 
+t_desktop() {
+    newcase
+    ag add openclaw; expect_eq "$rc" 0 "add"
+    local ref cfg tok want
+    ref=$(env -i HOME="$C/home" HIVEYARD_PRIVATE_DIR="$C/priv" PATH="$PATH_STUBS" /bin/bash -c \
+        '. "$1/agents/lib/conf.sh"; . "$1/agents/openclaw/runspec.sh"; runspec_desktop_ref' _ "$root")
+    [[ $ref =~ ^hiveyard-openclaw-desktop:[0-9a-f]{12}$ ]] || fail "the desktop reference is '$ref'"
+    cfg=$D/config/openclaw.json
+    [[ $(jq 'has("desktop")' "$cfg") == false ]] || fail "a default agent has a desktop block"
+    tok=$(jq -r .gateway.auth.token "$cfg")
+    # usage and refusals
+    ag desktop; expect_eq "$rc" 2 "no arguments"
+    ag desktop openclaw; expect_eq "$rc" 2 "no action"
+    ag desktop openclaw bogus; expect_eq "$rc" 2 "unknown action"
+    ag desktop openclaw enable extra; expect_eq "$rc" 2 "extra argument"
+    ag desktop 'bad name' enable; expect_eq "$rc" 2 "bad name"
+    ag desktop nosuch enable; [[ $rc != 0 ]] || fail "an agent that does not exist was accepted"
+
+    # enable: build the layer, record it, rewrite the configuration, recreate on the new image
+    fresh_log
+    ag desktop openclaw enable
+    expect_eq "$rc" 0 "enable"
+    expect_call "container build --platform linux/arm64 --progress plain --tag $ref --build-arg BASE=$IMAGE --file $root/agents/openclaw/desktop/Dockerfile $root/agents/openclaw/desktop"
+    expect_eq "$(grep -o '\[[0-9]*/[0-9]*\]' "$C/err" | tr '\n' ' ')" "[1/4] [2/4] [3/4] [4/4] " "numbered steps"
+    expect_in "Build the desktop layer $ref" "$C/err"
+    expect_in "NOT pinned" "$C/err"
+    expect_in "built $ref" "$C/err"
+    grep -qx 'desktop=yes' "$D/agent.conf" || fail "agent.conf does not record desktop=yes"
+    [[ $(jq -c .desktop "$cfg") == '{"host":{"enabled":true,"managed":true}}' ]] || fail "the desktop block is wrong"
+    [[ $(jq -r .gateway.auth.token "$cfg") == "$tok" ]] || fail "the gateway token changed"
+    [[ $(jq -r .gateway.bind "$cfg") == loopback ]] || fail "the gateway bind changed"
+    [[ -f $D/desktop-build.log && $(mode_of "$D/desktop-build.log") == 600 ]] || fail "the build log is missing or not mode 0600"
+    expect_run_record "$CADDY"
+    ! calls | grep -qE -- ' (-p|--publish) ' || fail "a port was published"
+    expect_in "has not exercised it in a real browser" "$C/err"
+    expect_in "grant:" "$D/setup.log" 2>/dev/null || true
+    expect_in "Build the desktop layer" "$D/setup.log"
+    no_secrets
+    ag status; expect_eq "$rc" 0 "status"
+    expect_not_in "not the image pinned" "$C/err"
+
+    # a second enable builds nothing
+    fresh_log
+    ag desktop openclaw enable; expect_eq "$rc" 0 "second enable"
+    ! calls | grep -qF 'container build' || fail "an existing layer was rebuilt"
+    expect_in "already built" "$C/err"
+    expect_run_record "$CADDY"
+
+    # rerunning add on a desktop agent keeps the desktop: same layer, same config, same token
+    fresh_log
+    ag add openclaw; expect_eq "$rc" 0 "add on a desktop agent"
+    ! calls | grep -qF 'container build' || fail "add rebuilt an existing layer"
+    ! calls | grep -qF 'container image pull' || fail "add pulled an image for a desktop agent"
+    expect_in "already built" "$C/err"
+    expect_run_record "$CADDY"
+    [[ $(jq -c .desktop "$cfg") == '{"host":{"enabled":true,"managed":true}}' ]] || fail "add dropped the desktop block"
+    [[ $(jq -r .gateway.auth.token "$cfg") == "$tok" ]] || fail "add changed the gateway token"
+    grep -qx 'desktop=yes' "$D/agent.conf" || fail "add lost desktop=yes"
+
+    # disable: back to the pinned base and a configuration without the desktop
+    fresh_log
+    ag desktop openclaw disable; expect_eq "$rc" 0 "disable"
+    expect_eq "$(grep -o '\[[0-9]*/[0-9]*\]' "$C/err" | tr '\n' ' ')" "[1/3] [2/3] [3/3] " "numbered steps (disable)"
+    ! calls | grep -qF 'container build' || fail "disable built something"
+    grep -qx 'desktop=no' "$D/agent.conf" || fail "agent.conf does not record desktop=no"
+    [[ $(jq 'has("desktop")' "$cfg") == false ]] || fail "disable left the desktop block"
+    [[ $(jq -r .gateway.auth.token "$cfg") == "$tok" ]] || fail "disable changed the gateway token"
+    expect_run_record "$CADDY"
+    records | grep 'run.--detach' | tr '\037' '\n' | grep -qxF "$IMAGE" || fail "disable did not return to the pinned image"
+
+    # a failing build changes nothing: the setting stays no, nothing is recreated
+    grep -vxF "$ref" "$C/state/images" > "$C/state/images.new" || true; mv "$C/state/images.new" "$C/state/images"
+    touch "$C/state/fail_build"
+    fresh_log
+    ag desktop openclaw enable
+    expect_eq "$rc" 1 "a failing build"
+    expect_in "the build failed" "$C/err"
+    expect_in "apt-get failed" "$C/err"
+    grep -qx 'desktop=no' "$D/agent.conf" || fail "a failed build changed agent.conf"
+    [[ $(jq 'has("desktop")' "$cfg") == false ]] || fail "a failed build changed the configuration"
+    ! calls | grep -qE 'container (rm|stop)|run --detach' || fail "a failed build touched the running container"
+    rm -f "$C/state/fail_build"
+
+    # a stopped agent: recorded and configured, but not started
+    ag stop openclaw; expect_eq "$rc" 0 "stop"
+    fresh_log
+    ag desktop openclaw enable; expect_eq "$rc" 0 "enable on a stopped agent"
+    grep -qx 'desktop=yes' "$D/agent.conf" || fail "not recorded for a stopped agent"
+    expect_in "is not running" "$C/err"
+    ! calls | grep -qF 'run --detach' || fail "a stopped agent was started"
+    no_secrets
+}
+
 ALL="t_add_fresh t_add_idempotent t_auth_not_implemented t_relay_not_localhost t_names t_interruptions
 t_genkey_output_untrusted t_redaction_fails_closed t_quiet t_start t_stop_status_stale t_remove t_login t_login_pending
 t_add_refreshes_files t_loops_continue t_loops_stdin t_desired_not_recorded t_front_door t_private_dir_in_checkout
-t_honest_wording t_stub_rejects t_shell t_logs t_view t_view_refusals t_static"
+t_honest_wording t_stub_rejects t_shell t_logs t_view t_view_refusals t_desktop t_static"
 if [[ -n ${1-} ]]; then "$1"; echo "$1: ok"; exit 0; fi
 for t in $ALL; do "$t"; done
 echo "test_agent.sh: all checks passed"

@@ -112,6 +112,11 @@ rendered=$(GATEWAY_TOKEN=$token jq --arg owner "$owner" --arg room "$room" '
     | .channels.buzz.groupAllowFrom = [$owner]
     | .channels.buzz.groups = {($room): {requireMention: false}}
     | .channels.buzz.defaultTo = $room' "$SEED")
+# An agent whose desktop layer is enabled (agents/agent desktop NAME enable) gets OpenClaw's managed
+# Desktop: a loopback-only VNC server and desktop session that the Gateway starts on demand.
+if [[ $(conf_read "$name" desktop 2>/dev/null || true) == yes ]]; then
+    rendered=$(jq '.desktop = {host: {enabled: true, managed: true}}' <<< "$rendered")
+fi
 printf '%s\n' "$rendered" | put "$config/openclaw.json"
 put "$config/supervisor.mjs" < "$here/supervisor.mjs"
 put "$config/probe.mjs" < "$here/probe.mjs"

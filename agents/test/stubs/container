@@ -119,10 +119,23 @@ image)
     inspect)
         [[ $# == 3 ]] || die "image inspect takes one reference"
         listed images "$3" || die "image $3 not found"
-        jq -n --arg r "$3" '[{name: $r}]'
+        # a locally built layer has no registry digest: give it a fixed fake one, 64 x "d"
+        jq -n --arg r "$3" '[{name: $r, configuration: {descriptor: {digest: (if ($r | contains("@")) then ($r | split("@")[1]) else "sha256:" + ("d" * 64) end)}}}]'
         ;;
     *) die "unknown image subcommand '${2-}' (only: pull inspect)" ;;
     esac
+    ;;
+build)
+    # the desktop layer: build --platform linux/arm64 --progress plain --tag REF --build-arg BASE=IMG --file F CTX
+    [[ $# == 12 && $2 == --platform && $3 == linux/arm64 && $4 == --progress && $5 == plain && $6 == --tag && $8 == --build-arg && ${10} == --file ]] ||
+        die "build takes exactly: --platform linux/arm64 --progress plain --tag REF --build-arg BASE=IMG --file F CTX"
+    [[ $7 =~ ^hiveyard-openclaw-desktop:[0-9a-f]{12}$ ]] || die "build: the tag must be hiveyard-openclaw-desktop:<12 hex>, not '$7'"
+    [[ $9 =~ ^BASE=[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || die "build: BASE must be a digest-pinned image, not '$9'"
+    listed images "${9#BASE=}" || die "build: the base image ${9#BASE=} is not pulled"
+    [[ ${11} == */agents/openclaw/desktop/Dockerfile && -f ${11} && -d ${12} && ${12}/Dockerfile == "${11}" ]] || die "build: the Dockerfile or its context is wrong: ${11} ${12}"
+    failing build && { echo "#7 ERROR: apt-get failed (stub)"; exit 1; }
+    echo "#1 [internal] load build definition"; echo "#2 apt-get install ... (stub)"
+    listed images "$7" || printf '%s\n' "$7" >> "$state/images"
     ;;
 volume)
     case ${2-} in
@@ -321,7 +334,7 @@ run)
             .id = $id | .configuration.id = $id
             | .configuration.labels = $labels
             | .configuration.image.reference = $image
-            | .configuration.image.descriptor.digest = ($image | split("@")[1])
+            | .configuration.image.descriptor.digest = (if ($image | contains("@")) then ($image | split("@")[1]) else "sha256:" + ("d" * 64) end)
             | .configuration.initProcess.user.raw.userString = $user
             | .configuration.mounts |= map(if .type.volume then .type.volume.name = $vol else . end)
             | .configuration.networks = ($nets | map({network: ., options: {hostname: $id, mtu: 1280}}))

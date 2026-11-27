@@ -235,4 +235,17 @@ sed "s/^RELAY_OWNER_PUBKEY=.*/RELAY_OWNER_PUBKEY=$(printf '%064d' 7)/" "$HOME/.l
 XDG_STATE_HOME=$tmp/xdg run /bin/bash "$generate" fifth "$room"; [[ $rc == 0 ]] || fail "XDG fallback failed: $rc"
 [[ $(jq -r '.channels.buzz.groupAllowFrom[0]' "$HIVEYARD_PRIVATE_DIR/agents/fifth/config/openclaw.json") == $(printf '%064d' 7) ]] || fail "XDG_STATE_HOME was not used"
 
+# --- the desktop setting adds OpenClaw's managed Desktop, and only then ----------------------
+[[ $(jq -r 'has("desktop")' "$HIVEYARD_PRIVATE_DIR/agents/fifth/config/openclaw.json") == false ]] || fail "a default agent has a desktop block"
+. "$(cd "$(dirname "$0")/../.." && pwd)/agents/lib/conf.sh"
+conf_write desk runtime=openclaw desktop=yes
+run /bin/bash "$generate" desk "$room"; [[ $rc == 0 ]] || { cat "$tmp/err" >&2; fail "generate with the desktop failed: $rc"; }
+[[ $(jq -c '.desktop' "$HIVEYARD_PRIVATE_DIR/agents/desk/config/openclaw.json") == '{"host":{"enabled":true,"managed":true}}' ]] || fail "the desktop block is wrong"
+[[ $(jq -r '.gateway.bind' "$HIVEYARD_PRIVATE_DIR/agents/desk/config/openclaw.json") == loopback ]] || fail "the desktop changed the gateway bind"
+tok=$(jq -r .gateway.auth.token "$HIVEYARD_PRIVATE_DIR/agents/desk/config/openclaw.json")
+conf_write desk desktop=no
+run /bin/bash "$generate" desk "$room"; [[ $rc == 0 ]] || fail "generate after disabling the desktop failed: $rc"
+[[ $(jq -r 'has("desktop")' "$HIVEYARD_PRIVATE_DIR/agents/desk/config/openclaw.json") == false ]] || fail "desktop=no left the desktop block"
+[[ $(jq -r .gateway.auth.token "$HIVEYARD_PRIVATE_DIR/agents/desk/config/openclaw.json") == "$tok" ]] || fail "toggling the desktop changed the gateway token"
+
 echo "test_generate: ok"
