@@ -465,7 +465,7 @@ t_stop_status_stale() {
     expect_in "running" "$C/out"
     expect_in "current" "$C/out"
     expect_in "default,hiveyard-buzz" "$C/out"
-    expect_in "sha256:230afbdd8344" "$C/out"
+    expect_in "sha256:7cea6a3dbb9a" "$C/out"
     expect_not_in "stale" "$C/out"
     printf '%s' "$CADDY2" > "$C/state/tls_ip"
     ag status
@@ -1026,10 +1026,164 @@ t_static() {
     ! grep -nE '^[[:space:]]*(up|status|down)\).*exec ' "$root/hiveyard" || fail "up, status or down still exec"
 }
 
+t_shell() {
+    newcase
+    ag add openclaw; expect_eq "$rc" 0 "add"
+    fresh_log
+    ag shell openclaw
+    expect_eq "$rc" 0 "shell"
+    expect_eq "$(calls | tail -n 1)" "container exec --interactive --tty --user 1000:1000 --workdir /workspace $CNAME bash" "shell call"
+    expect_in "stub shell in $CNAME" "$C/out"
+    expect_in "the agent's own user" "$C/err"
+    expect_in "read-only" "$C/err"
+    ag shell; expect_eq "$rc" 2 "no name"
+    ag shell openclaw extra; expect_eq "$rc" 2 "extra argument"
+    ag shell 'bad name'; expect_eq "$rc" 2 "bad name"
+    ag stop openclaw; expect_eq "$rc" 0 "stop"
+    fresh_log
+    ag shell openclaw
+    expect_eq "$rc" 1 "shell on a stopped agent"
+    expect_in "is not running" "$C/err"
+    [[ ! -e $C/stub.log ]] || ! calls | grep -qF -- ' exec ' || fail "an exec was issued for a stopped agent"
+}
+
+t_logs() {
+    newcase
+    ag add openclaw; expect_eq "$rc" 0 "add"
+    fresh_log
+    ag logs openclaw
+    expect_eq "$rc" 0 "logs"
+    expect_eq "$(calls | tail -n 1)" "container logs $CNAME" "logs call"
+    expect_in "stub log line 1" "$C/out"
+    expect_in "stub red line" "$C/out"
+    ! grep -q "$(printf '\033')" "$C/out" || fail "a terminal escape reached the output"
+    fresh_log
+    ag logs openclaw -f -n 5
+    expect_eq "$rc" 0 "logs -f -n"
+    expect_eq "$(calls | tail -n 1)" "container logs --follow -n 5 $CNAME" "logs -f -n call"
+    ag logs openclaw -n abc; expect_eq "$rc" 2 "non-numeric -n"
+    ag logs openclaw -n; expect_eq "$rc" 2 "-n without a value"
+    ag logs openclaw --bogus; expect_eq "$rc" 2 "unknown flag"
+    ag logs; expect_eq "$rc" 2 "no name"
+    ag logs a b; expect_eq "$rc" 2 "two names"
+    ag stop openclaw; expect_eq "$rc" 0 "stop"
+    ag logs openclaw; expect_eq "$rc" 1 "logs on a stopped agent"
+}
+
+# view_start PORT [FLAG...]: run `view` in the background; wait until it is listening.
+view_start() {
+    local port=$1; shift
+    /usr/bin/env -i HOME="$C/home" HIVEYARD_PRIVATE_DIR="$C/priv" HIVEYARD_RELAY_STATE="$C/relay" \
+        PATH="$PATH_STUBS" LANG=en_US.UTF-8 STUB_LOG="$C/stub.log" STUB_STATE="$C/state" \
+        /bin/bash "$AGENT" view openclaw --port "$port" "$@" > "$C/out" 2> "$C/err" < /dev/null &
+    VIEW_PID=$!
+    local i
+    for i in $(seq 1 80); do
+        grep -q "listening on 127.0.0.1:$port" "$C/out" 2>/dev/null && return 0
+        kill -0 "$VIEW_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    cat "$C/err" >&2 || true
+    fail "view did not start listening on $port"
+}
+# view_stop PORT: Ctrl-C the viewer (as the terminal would) and collect the dispatcher's status.
+view_stop() {
+    local port=$1 py
+    py=$(pgrep -f "openclaw/viewer.py $port --" | head -n 1 || true)
+    [[ -n $py ]] || fail "no viewer process found for port $port"
+    kill -INT "$py"
+    rc=0; wait "$VIEW_PID" || rc=$?
+    VIEW_PID=""
+}
+free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+
+t_view() {
+    newcase
+    ag add openclaw; expect_eq "$rc" 0 "add"
+    local port token
+    port=$(free_port)
+    token=$(jq -r '.gateway.auth.token' "$D/config/openclaw.json")
+    [[ $token =~ ^[0-9a-f]{48}$ ]] || fail "no gateway token in the generated config"
+    fresh_log
+    view_start "$port"
+    # a connection through the window reaches the (stub) exec and comes back
+    local back
+    back=$(python3 - "$port" <<'EOF'
+import socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=10)
+s.sendall(b"GET /ping HTTP/1.1\r\n\r\n")
+s.shutdown(socket.SHUT_WR)
+got = b""
+while True:
+    d = s.recv(4096)
+    if not d:
+        break
+    got += d
+print(got.decode().split("\r")[0])
+EOF
+)
+    expect_eq "$back" "GET /ping HTTP/1.1" "bytes through the window"
+    # the token went to the clipboard and nowhere else
+    expect_eq "$(cat "$C/state/clipboard")" "$token" "clipboard"
+    view_stop "$port"
+    expect_eq "$rc" 0 "view exit status"
+    expect_in "window closed" "$C/err"
+    # the exec carried each connection, as the agent's user, to the Gateway port, with no published port
+    records | grep -qF "container"$'\037'"exec"$'\037'"--interactive"$'\037'"--user"$'\037'"1000:1000"$'\037'"$CNAME"$'\037'"node"$'\037'"-e"$'\037' ||
+        { records | tr '\037' ' ' >&2; fail "the relay exec was not issued as expected"; }
+    records | grep 'exec' | tr '\037' '\n' | grep -qx '18789' || fail "the relay exec was not given the Gateway port"
+    ! calls | grep -qE -- ' (-p|--publish) |publish' || fail "a port was published"
+    # narration: the secret is named by location, the grant is stated, the warnings are said
+    expect_in "uses: secret: the Gateway token in $D/config/openclaw.json" "$C/err"
+    expect_in "grant: a listener on this Mac's loopback only (127.0.0.1:$port)" "$C/err"
+    expect_in "no port is published" "$C/err"
+    expect_in "signed in for the agent too" "$C/err"
+    expect_in "Ctrl-C" "$C/err"
+    expect_in "uses: secret: the Gateway token" "$D/setup.log"
+    no_secrets
+    # --no-copy: the clipboard is not touched and there is no secret step
+    rm -f "$C/state/clipboard"
+    port=$(free_port)
+    view_start "$port" --no-copy
+    view_stop "$port"
+    expect_eq "$rc" 0 "view --no-copy status"
+    [[ ! -e $C/state/clipboard ]] || fail "--no-copy still wrote the clipboard"
+    expect_not_in "uses: secret" "$C/err"
+    no_secrets
+}
+
+t_view_refusals() {
+    newcase
+    ag add openclaw; expect_eq "$rc" 0 "add"
+    ag view; expect_eq "$rc" 2 "no name"
+    ag view openclaw --port; expect_eq "$rc" 2 "--port without a value"
+    ag view openclaw --port abc; expect_eq "$rc" 2 "--port not a number"
+    ag view openclaw --port 80; expect_eq "$rc" 2 "--port below 1024"
+    ag view openclaw --port 70000; expect_eq "$rc" 2 "--port above 65535"
+    ag view openclaw --bogus; expect_eq "$rc" 2 "unknown flag"
+    ag view 'bad name'; expect_eq "$rc" 2 "bad name"
+    # a port that is already taken: status 1 and a hint
+    local port
+    port=$(free_port)
+    python3 -c 'import socket,sys,time; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(1); time.sleep(30)' "$port" &
+    local holder=$!
+    disown "$holder"
+    sleep 0.5
+    ag view openclaw --port "$port"
+    kill "$holder" 2>/dev/null || true
+    expect_eq "$rc" 1 "a busy port"
+    expect_in "already in use" "$C/err"
+    # a stopped agent: refused before anything listens
+    ag stop openclaw; expect_eq "$rc" 0 "stop"
+    ag view openclaw --port "$(free_port)"
+    expect_eq "$rc" 1 "view on a stopped agent"
+    expect_in "is not running" "$C/err"
+}
+
 ALL="t_add_fresh t_add_idempotent t_auth_not_implemented t_relay_not_localhost t_names t_interruptions
 t_genkey_output_untrusted t_redaction_fails_closed t_quiet t_start t_stop_status_stale t_remove t_login t_login_pending
 t_add_refreshes_files t_loops_continue t_loops_stdin t_desired_not_recorded t_front_door t_private_dir_in_checkout
-t_honest_wording t_stub_rejects t_static"
+t_honest_wording t_stub_rejects t_shell t_logs t_view t_view_refusals t_static"
 if [[ -n ${1-} ]]; then "$1"; echo "$1: ok"; exit 0; fi
 for t in $ALL; do "$t"; done
 echo "test_agent.sh: all checks passed"

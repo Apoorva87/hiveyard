@@ -131,6 +131,8 @@ Two runnable scenarios with scripts live in [`examples/`](examples/README.md). E
 ./hiveyard agent add openclaw    # 13 narrated steps: container, bot key, relay membership, room, start
 ./hiveyard agent login openclaw  # one-time ChatGPT device-code sign-in
 ./hiveyard agent check openclaw  # reports every claim as pass, fail or gap
+./hiveyard agent view openclaw   # a local-only window: its live browser and a terminal (no port published)
+./hiveyard agent shell openclaw  # a shell inside the container; `agent logs openclaw -f` follows its log
 ```
 
 Stage 1, which is what exists, is **not network-contained**: the agent can reach the internet, the relay stack's internal services, this Mac and your local network. What it does enforce is the container's own file system and privileges: a read-only root, no Linux capabilities, a non-root user, exactly four declared mounts, a configuration the agent cannot change, and no owner key inside. The check lists nine gaps it does not close. An allow-list gateway (stage 2) and Pi (stage 3) are future work. Verified on 2026-11-26: after the ChatGPT sign-in, the owner messaged the agent in the `containment-lab` room and it answered with model output. [Contained agents reference](docs/agents.md)

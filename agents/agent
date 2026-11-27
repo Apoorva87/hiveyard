@@ -4,6 +4,7 @@
 #
 #   add openclaw [--auth subscription|apikey|local] [--name NAME] [--quiet]
 #   login NAME | start NAME | stop NAME | status [NAME] | remove NAME [--purge] | check NAME
+#   shell NAME | logs NAME [-f] [-n N] | view NAME [--port N] [--no-copy]
 #   start-desired | stop-all     (used by ./hiveyard up and ./hiveyard down)
 #
 # `add` narrates every consequential step (what, why, the secret or grant involved,
@@ -57,6 +58,13 @@ Usage: ./hiveyard agent COMMAND
   remove NAME [--purge] Remove the container. --purge also deletes the state volume (bot key,
                         login tokens) and the agent directory, workspace included.
   check NAME            Report each containment claim: pass, fail or known gap.
+  shell NAME            Open a shell inside the agent's container (as the agent's own user;
+                        the root filesystem is read-only).
+  logs NAME [-f] [-n N] Show the container's log (the Gateway's console); -f follows it.
+  view NAME [--port N] [--no-copy]
+                        Open a local-only window onto the agent: OpenClaw's Control UI, with
+                        its live Browser panel and a Terminal panel, at http://127.0.0.1:PORT
+                        (default 18789) while this command runs. Nothing is published.
 
 Used by ./hiveyard up and down:
   start-desired         Start every agent recorded as running.
@@ -618,6 +626,115 @@ cmd_check() {
     exit 2
 }
 
+# running_container NAME: print the agent's container name; exit 1 unless it is running.
+running_container() {
+    local name=$1 cname st
+    cname=$(conf_read "$name" container) || { report fail agent "agent.conf for '$name' has no container"; exit 1; }
+    st=$(container_state "$cname") || exit 1
+    if [[ $st != running ]]; then
+        report fail agent "agent '$name' is not running ($st); start it first: ./hiveyard agent start $name"
+        exit 1
+    fi
+    printf '%s\n' "$cname"
+}
+
+cmd_shell() {
+    [[ $# == 1 ]] || die_usage
+    local name=$1 dir cname
+    validate_name "$name"
+    need_jq
+    dir=$(existing_dir "$name")
+    cname=$(running_container "$name")
+    open_log "$dir" 0
+    NARRATE_AREA=shell
+    narrate_result step "opening a shell in $cname as user $OPENCLAW_RUN_USER, in /workspace"
+    narrate_result warn "this is the agent's own user: it can read everything the agent can, including its sign-in and bot key under /state/secrets"
+    narrate_result warn "the root filesystem is read-only and the container has no capabilities, so you can look around and run tools but cannot install packages; files in /workspace and /state persist"
+    exec container exec --interactive --tty --user "$OPENCLAW_RUN_USER" --workdir /workspace "$cname" bash
+}
+
+cmd_logs() {
+    local name="" follow=() lines=()
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            -f|--follow) follow=(--follow); shift ;;
+            -n) [[ $# -ge 2 && $2 =~ ^[0-9]{1,6}$ ]] || die_usage; lines=(-n "$2"); shift 2 ;;
+            -*) die_usage ;;
+            *) [[ -z $name ]] || die_usage; name=$1; shift ;;
+        esac
+    done
+    [[ -n $name ]] || die_usage
+    validate_name "$name"
+    need_jq
+    existing_dir "$name" >/dev/null
+    local cname
+    cname=$(running_container "$name")
+    # The log is the Gateway's own console. It is shown as it is; it is not a secret store, but it
+    # is the container's output, so a terminal escape in it is removed.
+    local esc=$'\033'
+    container logs ${follow[@]+"${follow[@]}"} ${lines[@]+"${lines[@]}"} "$cname" 2>&1 | LC_ALL=C sed -E "s/${esc}\[[0-?]*[ -/]*[@-~]//g"
+}
+
+# The container side of `view`: connect to the Gateway on the container's loopback and pipe
+# stdin/stdout to it. It runs once per browser connection, inside the agent's container.
+VIEW_RELAY_JS='const s=require("net").connect(Number(process.argv[1]),"127.0.0.1");process.stdin.pipe(s);s.pipe(process.stdout);s.on("close",()=>process.exit(0));s.on("error",()=>process.exit(1))'
+VIEW_DEFAULT_PORT=18789
+
+cmd_view() {
+    local name="" port=$VIEW_DEFAULT_PORT copy=1 dir cname token="" copied=0
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --port) [[ $# -ge 2 && $2 =~ ^[0-9]{1,5}$ ]] && (( $2 >= 1024 && $2 <= 65535 )) || { report fail agent "--port needs a number from 1024 to 65535"; exit 2; }; port=$2; shift 2 ;;
+            --no-copy) copy=0; shift ;;
+            -*) die_usage ;;
+            *) [[ -z $name ]] || die_usage; name=$1; shift ;;
+        esac
+    done
+    [[ -n $name ]] || die_usage
+    validate_name "$name"
+    need_jq
+    command -v python3 >/dev/null 2>&1 || { report fail agent "python3 is required for view"; exit 1; }
+    dir=$(existing_dir "$name")
+    cname=$(running_container "$name")
+    open_log "$dir" 0
+    NARRATE_AREA=view
+    local steps=2
+    (( copy )) || steps=1
+
+    if (( copy )); then
+        narrate_step "$steps" "Copy the Gateway token to your clipboard" \
+            "the Control UI asks for the agent's Gateway token once; copying it avoids showing it on screen or in a URL" \
+            "secret: the Gateway token in $dir/config/openclaw.json (mode 0600); it goes only to your clipboard, never to this terminal, a command line or setup.log"
+        if [[ -f $dir/config/openclaw.json && ! -L $dir/config/openclaw.json ]]; then
+            token=$(jq -r '.gateway.auth.token // empty | select(type == "string")' "$dir/config/openclaw.json" 2>/dev/null) || token=""
+        fi
+        if (LC_ALL=C; [[ $token =~ ^[0-9a-f]{48}$ ]]) && command -v pbcopy >/dev/null 2>&1; then
+            printf '%s' "$token" | pbcopy && copied=1
+        fi
+        token=""
+        if (( copied )); then
+            narrate_result pass "the token is on your clipboard; paste it into 'Gateway secret' (clipboard managers may keep a copy: clear it when you are done)"
+        else
+            narrate_result warn "the token could not be copied; get it with: ./hiveyard agent shell $name, then: openclaw gateway auth-token --show"
+        fi
+    fi
+
+    narrate_step "$steps" "Open a local-only window onto $cname at http://127.0.0.1:$port" \
+        "the Control UI is OpenClaw's own web page for watching and steering the agent; the Gateway stays on the container's loopback, so this command carries each connection in with container exec instead of publishing a port" \
+        "grant: a listener on this Mac's loopback only (127.0.0.1:$port) for as long as this command runs; each connection runs one container exec into the agent, as user $OPENCLAW_RUN_USER; no port is published and no new network exposure is added"
+    narrate_result ask "open http://127.0.0.1:$port/ in your browser and paste the token; use + then Browser for the agent's live browser, or the Terminal panel for a shell"
+    narrate_result warn "what you do in this window acts inside the container with the agent's permissions: a site you sign in to in the Browser panel is signed in for the agent too, and the Terminal panel is a shell as the agent's user"
+    narrate_result warn "other processes and users on this Mac can reach 127.0.0.1:$port while this runs; they still need the Gateway token"
+    narrate_result ask "press Ctrl-C to close the window; the agent keeps running"
+    python3 -I "$AGENT_HOME/openclaw/viewer.py" "$port" -- \
+        container exec --interactive --user "$OPENCLAW_RUN_USER" "$cname" node -e "$VIEW_RELAY_JS" "$OPENCLAW_GATEWAY_PORT" || {
+        local rc=$?
+        narrate_result fail "the window could not be opened (status $rc); is port $port already in use? try --port N"
+        exit 1
+    }
+    narrate_result pass "window closed; the agent is still running"
+}
+
 # start-desired and stop-all handle each agent in a subshell, so whatever stops one agent (a
 # refused setup.log makes open_log exit) stops only that one: it is reported, the loop goes on,
 # and the status is 1 if any agent failed.
@@ -666,6 +783,9 @@ case $cmd in
     status) cmd_status "$@" ;;
     remove) cmd_remove "$@" ;;
     check) cmd_check "$@" ;;
+    shell) cmd_shell "$@" ;;
+    logs) cmd_logs "$@" ;;
+    view) cmd_view "$@" ;;
     start-desired) cmd_start_desired "$@" ;;
     stop-all) cmd_stop_all "$@" ;;
     help|-h|--help) usage ;;

@@ -169,7 +169,8 @@ expected=$(jq -n --arg owner "$owner" --arg room "$room" --arg token "$token" '{
     groupAllowFrom: [$owner],
     groups: {($room): {requireMention: false}},
     defaultTo: $room}},
-  plugins: {entries: {buzz: {enabled: true}}}}')
+  plugins: {entries: {buzz: {enabled: true}}},
+  browser: {enabled: true, headless: true, noSandbox: true, ssrfPolicy: {}}}')
 [[ $(jq -S . "$cfg") == "$(printf '%s' "$expected" | jq -S .)" ]] || { jq -S . "$cfg" >&2; fail "openclaw.json differs from the expected structure"; }
 jq -e '.channels.buzz.privateKey == {source:"file", provider:"buzzkey", id:"value"}' "$cfg" >/dev/null || fail "SecretRef shape is wrong"
 jq -e '(.channels.buzz.privateKey | type) == "object"' "$cfg" >/dev/null || fail "privateKey is not an object"

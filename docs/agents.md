@@ -83,7 +83,7 @@ step  setup     [1/13] Model access: 'subscription' (chosen with --auth)
 step  setup       why: subscription: you sign in once with a device code (./hiveyard agent login), using your ChatGPT subscription; the login tokens stay inside the agent's state volume
 step  setup       uses: none in this step: no credential is created or read
 pass  setup     model access: subscription login runs after the agent starts (./hiveyard agent login openclaw)
-step  setup     [2/13] Create agent 'openclaw': directory /Users/example/.hiveyard/agents/openclaw, container hiveyard-agent-openclaw, image ghcr.io/openclaw/openclaw@sha256:230afbdd8344310cac1e2d8e5dfad67315e82f3757692014310e77653639acb0
+step  setup     [2/13] Create agent 'openclaw': directory /Users/example/.hiveyard/agents/openclaw, container hiveyard-agent-openclaw, image ghcr.io/openclaw/openclaw@sha256:7cea6a3dbb9a8175155b55997f3d0c4c1f715f71721374b1e06a20e4e5536095
 step  setup       why: the only files and folders of this Mac mounted into the container are these four (not your home folder, not the relay's state or owner key), and it runs with a read-only root, no Linux capabilities, user 1000:1000, no published ports and memory and CPU limits (the exact flags are shown when it starts); its network reach is NOT limited in stage 1: it can reach the internet, the relay stack, GBrain and this Mac's network (see the last line)
 step  setup       uses: none: creates owner-only files under /Users/example/.hiveyard/agents/openclaw; no secret is read or written
 pass  setup     created /Users/example/.hiveyard/agents/openclaw and its workspace
@@ -91,7 +91,7 @@ step  setup       mount /workspace  read-write  <- /Users/example/.hiveyard/agen
 step  setup       mount /state      read-write  <- volume hiveyard-openclaw-state: the agent's own state (its bot key, model login tokens, OpenClaw's databases); kept until remove --purge
 step  setup       mount /config     read-only   <- /Users/example/.hiveyard/agents/openclaw/config: its configuration, entrypoint and key generator; it cannot change them
 step  setup       mount /ca         read-only   <- /Users/example/.hiveyard/agents/openclaw/ca: the relay's PUBLIC CA certificate only
-step  setup     [3/13] Pull the pinned OpenClaw image ghcr.io/openclaw/openclaw@sha256:230afbdd8344310cac1e2d8e5dfad67315e82f3757692014310e77653639acb0
+step  setup     [3/13] Pull the pinned OpenClaw image ghcr.io/openclaw/openclaw@sha256:7cea6a3dbb9a8175155b55997f3d0c4c1f715f71721374b1e06a20e4e5536095
 step  setup       why: versions.lock pins the image by digest, so only that exact image build can run; it does not pin the Buzz plugin @openclaw/buzz, which OpenClaw downloads at its first start (step 13)
 step  setup       uses: none: a download from the public registry ghcr.io; no secret
 pass  setup     the image is already present; nothing to pull
@@ -103,7 +103,7 @@ step  setup     [5/13] Create the state volume hiveyard-openclaw-state
 step  setup       why: the agent's private state lives here and survives recreation; it is a file on this Mac readable by any process of your macOS user, and only remove --purge deletes it
 step  setup       uses: none: no secret
 pass  setup     created hiveyard-openclaw-state
-step  setup     [6/13] Give the state volume to the container user 1000:1000 (one-shot: container run --rm --user 0:0 -v hiveyard-openclaw-state:/state --entrypoint chown ghcr.io/openclaw/openclaw@sha256:230afbdd8344310cac1e2d8e5dfad67315e82f3757692014310e77653639acb0 1000:1000 /state)
+step  setup     [6/13] Give the state volume to the container user 1000:1000 (one-shot: container run --rm --user 0:0 -v hiveyard-openclaw-state:/state --entrypoint chown ghcr.io/openclaw/openclaw@sha256:7cea6a3dbb9a8175155b55997f3d0c4c1f715f71721374b1e06a20e4e5536095 1000:1000 /state)
 step  setup       why: a fresh volume is owned by root and the agent runs as a non-root user; rerunning sets the same owner again
 step  setup       uses: grant: root (uid 0) for one chown in a one-shot container whose only mount is the state volume; it changes the owner of the volume's top directory and nothing else
 pass  setup     /state in hiveyard-openclaw-state is owned by 1000:1000
@@ -138,7 +138,7 @@ step  setup     [13/13] Start agent 'openclaw' as container hiveyard-agent-openc
 step  setup       why: the forwarder's target, Caddy's address on hiveyard-buzz, is fixed when the container starts and can change when the relay restarts; the state volume attaches to one running container at a time
 step  setup       uses: grant: its four mounts (workspace and state volume read-write, config and CA read-only), open internet egress and the hiveyard-buzz network (stage 1 is NOT network-contained); no secret is passed in its arguments or environment. On its first start OpenClaw downloads its Buzz plugin @openclaw/buzz from registry.npmjs.org into the state volume; the plugin's version is not pinned by this setup
 pass  setup     no container named hiveyard-agent-openclaw; nothing to stop or remove
-step  setup       runs: container run --detach --name hiveyard-agent-openclaw --label org.hiveyard.upstream=192.168.128.8 --label org.hiveyard.service=hiveyard-agent-openclaw --platform linux/arm64 --read-only --cap-drop ALL --user 1000:1000 --memory 3g --cpus 2 --tmpfs /tmp --init --network default --network hiveyard-buzz -v hiveyard-openclaw-state:/state --mount type=bind,source=/Users/example/.hiveyard/agents/openclaw/workspace,target=/workspace --mount type=bind,source=/Users/example/.hiveyard/agents/openclaw/config,target=/config,readonly --mount type=bind,source=/Users/example/.hiveyard/agents/openclaw/ca,target=/ca,readonly -e HOME=/state -e OPENCLAW_STATE_DIR=/state -e OPENCLAW_WORKSPACE_DIR=/workspace -e XDG_CACHE_HOME=/state/.cache -e NODE_EXTRA_CA_CERTS=/ca/root.crt -e OPENCLAW_CONFIG_PATH=/config/openclaw.json -e OPENCLAW_CONFIG_READONLY=1 -e CADDY_IP=192.168.128.8 --entrypoint node ghcr.io/openclaw/openclaw@sha256:230afbdd8344310cac1e2d8e5dfad67315e82f3757692014310e77653639acb0 /config/supervisor.mjs
+step  setup       runs: container run --detach --name hiveyard-agent-openclaw --label org.hiveyard.upstream=192.168.128.8 --label org.hiveyard.service=hiveyard-agent-openclaw --platform linux/arm64 --read-only --cap-drop ALL --user 1000:1000 --memory 4g --cpus 2 --tmpfs /tmp --init --network default --network hiveyard-buzz -v hiveyard-openclaw-state:/state --mount type=bind,source=/Users/example/.hiveyard/agents/openclaw/workspace,target=/workspace --mount type=bind,source=/Users/example/.hiveyard/agents/openclaw/config,target=/config,readonly --mount type=bind,source=/Users/example/.hiveyard/agents/openclaw/ca,target=/ca,readonly -e HOME=/state -e OPENCLAW_STATE_DIR=/state -e OPENCLAW_WORKSPACE_DIR=/workspace -e XDG_CACHE_HOME=/state/.cache -e NODE_EXTRA_CA_CERTS=/ca/root.crt -e OPENCLAW_CONFIG_PATH=/config/openclaw.json -e OPENCLAW_CONFIG_READONLY=1 -e CADDY_IP=192.168.128.8 --entrypoint node ghcr.io/openclaw/openclaw@sha256:7cea6a3dbb9a8175155b55997f3d0c4c1f715f71721374b1e06a20e4e5536095 /config/supervisor.mjs
 pass  setup     started hiveyard-agent-openclaw against Caddy at 192.168.128.8 (recorded as label org.hiveyard.upstream=192.168.128.8)
 ask   setup     Next: ./hiveyard agent login openclaw   (sign the agent in to ChatGPT with a device code)
 gap   setup     Stage 1 is NOT network-contained (open egress; the relay stack, GBrain and the Mac network are reachable; the bot's relay identity is not limited to one room). Run ./hiveyard agent check openclaw to see every enforced claim and every gap.
@@ -195,10 +195,37 @@ This runs OpenClaw's own device-code login inside the running container (no term
 | `./hiveyard agent status [NAME]` | Container state, desired state, relay target (`current`, `stale` or `unknown`), image and networks. |
 | `./hiveyard agent remove NAME [--purge]` | Remove the container. `--purge` also deletes the state volume and the agent directory. See [Removal](#removal). |
 | `./hiveyard agent check NAME` | The containment check. Exit 0 unless a claim fails; gaps never fail it. |
+| `./hiveyard agent shell NAME` | A shell inside the container, as the agent's own user, in `/workspace`. Needs a real terminal. |
+| `./hiveyard agent logs NAME [-f] [-n N]` | The container's log (the Gateway's console). `-f` follows it. |
+| `./hiveyard agent view NAME [--port N] [--no-copy]` | A local-only window onto the agent: OpenClaw's Control UI with its live Browser and Terminal panels. See [Watch and enter the agent](#watch-and-enter-the-agent). |
 
 Exit status of the `agent` commands: 0 done; 1 failed or refused; 2 bad usage or input; 3 not implemented (`apikey`, `local`); 4 (`login` only) a sign-in is already pending.
 
 Through the front door, `./hiveyard up` also restarts agents recorded as running, `./hiveyard down` also stops every agent container (after the other services), and `./hiveyard status` appends an agents section. `up` recreates each of those agents every time, which interrupts any work in flight. If one agent cannot be started (or, for `down`, stopped), the command says which, still handles the other agents, and exits non-zero. `start` always recreates the container, because Caddy's address on `hiveyard-buzz` can change whenever the relay restarts and the agent's forwarder target is fixed when its container starts.
+
+## Watch and enter the agent
+
+Two surfaces show what is happening inside the agent's own Linux system.
+
+**A terminal inside it.** `./hiveyard agent shell openclaw` opens a shell in the container as the agent's own user (uid 1000), in `/workspace`. It is the same view the agent has: it can read the sign-in and bot key under `/state/secrets`. The root filesystem is read-only and the container has no capabilities, so you can look around and run tools but cannot install packages. `./hiveyard agent logs openclaw -f` follows the Gateway's console.
+
+**A window.** `./hiveyard agent view openclaw` serves OpenClaw's own Control UI at `http://127.0.0.1:18789/` for as long as the command runs (Ctrl-C closes it; the agent keeps running). It copies the Gateway token to your clipboard (never to the terminal, a command line or `setup.log`), which you paste into **Gateway secret** once. In the UI:
+
+- **+ then Browser** shows the agent's own Chromium as a live screencast with tabs and an address bar, and forwards your clicks and typing. A crawl or a web search the agent runs appears there.
+- The **Terminal** panel is a second shell in the same container.
+
+How it is reached matters for containment. The Gateway keeps its loopback-only bind inside the container and **no port is published**. The Mac side is a small forwarder we wrote (`agents/openclaw/viewer.py`) that listens on `127.0.0.1` only and, for each browser connection, runs one `container exec -i` into the agent that pipes the bytes to the Gateway. So the window adds no listener on any container network. The containment check still shows `ports: no published ports`.
+
+What the window does not do for you:
+
+- It is not a view of a desktop. The official image has Chromium but not the VNC and desktop packages the Control UI's **Desktop** panel needs (`Xtigervnc`, `startxfce4`, `dbus-daemon` are absent), so you can watch the browser and the shell but not a full graphical desktop.
+- What you do in it acts inside the container with the agent's permissions: a site you sign in to in the Browser panel is signed in for the agent too.
+- The Browser panel and the Terminal panel are the Control UI's own. First-connection device pairing and these two panels were not exercised in a real browser by the author (see [Not proven yet](#not-proven-yet)).
+- Another process or user on this Mac can reach `127.0.0.1:18789` while the window is open. They still need the Gateway token. `--port N` picks another port.
+
+The agent's browser runs with these settings, from the generated configuration: `browser.enabled`, `headless`, `noSandbox` (Chromium's own sandbox is off because the container has no capabilities, so the VM is the boundary), and an explicit empty `ssrfPolicy`, which removes OpenClaw's default exception that lets the agent's browser open loopback ports. Verified live: the agent's browser tool refused `http://127.0.0.1:18789/`, `http://localhost:18789/`, the relay's address on `hiveyard-buzz` and the Mac's gateway address ("browser navigation blocked by policy"). That is a rule of the browser tool only: the agent's shell and `curl` are not bound by it, and stage 1 still has open egress.
+
+The image is the official `ghcr.io/openclaw/openclaw:latest-browser` variant (release 2026.11.10), pinned by digest in `versions.lock`. Chromium and the Gateway together used about 2.2 GiB while idle, so the container now has 4 GiB. An agent set up earlier is brought up to date by `./hiveyard agent add openclaw` (idempotent: it rewrites the configuration and recreates the container; the sign-in and history are kept in the state volume).
 
 ## The containment check
 
@@ -231,7 +258,7 @@ pass  config-ro /config and /ca are not writable: container inspect shows them r
 pass  gateway   the Gateway control port 18789 listens on loopback only (127.0.0.1:18789, [::1]:18789) and gateway.bind is loopback
 pass  control   no container-control tool or socket: container inspect shows no socket published into the container, no SSH agent forwarding and no nested virtualization; inside, no docker, container, podman or similar program on PATH and no container-control socket
 warn  control   other unix sockets bound inside the container (not known container-control sockets): /tmp/oc-br-d4f38cc9196273ea917e6ed32179874e/resource.sock
-pass  spec      matches the run specification: --init, memory 3 GiB, 2 CPUs, networks default then hiveyard-buzz, label org.hiveyard.service=hiveyard-agent-openclaw
+pass  spec      matches the run specification: --init, memory 4 GiB, 2 CPUs, networks default then hiveyard-buzz, label org.hiveyard.service=hiveyard-agent-openclaw
 gap   egress    open internet egress is not limited in stage 1: the agent connected to 1.1.1.1:443, an example internet host (stage 2 adds an allow-list)
 gap   relay-net the relay stack's internal services share the hiveyard-buzz network with the agent, so they are reachable from it (they need passwords the agent does not have): Postgres 192.168.128.2:5432 reachable; Redis 192.168.128.3:6379 reachable; Silo 192.168.128.4:9000 reachable; the relay's plain-HTTP port 192.168.128.7:3000 reachable; Caddy (the agent's route to the relay) 192.168.128.8:8443 reachable
 gap   peers     the default network the agent uses for model access is shared: GBrain: not running now; would be reachable on the shared network (its calls need a token the agent does not have); BuildKit 192.168.64.4 not measured by this check; any other container on the default network; this Mac at the default gateway 192.168.64.1, not measured by this check (any service of this Mac listening on all interfaces); your local network through this Mac; IPv6 (the agent has address fd00:0:0:1::2/64)
@@ -366,6 +393,8 @@ Not verified yet:
 - A second login while one is pending (exit 4): unit-tested only.
 - The Gateway and cron tool denials: their upstream configuration keys are unverified, so they are not configured (the `tools` gap).
 - Stage 2 (an allow-list gateway) and stage 3 (Pi) do not exist. Hermes does not exist either. Nothing here says they work.
+- The Control UI opened through `agent view`: the page and its WebSocket reach the Gateway and the sign-in screen appears (verified), but device pairing and the Browser and Terminal panels have not been exercised in a real browser by the author.
+- A full graphical desktop: not built. It needs an image layer with `tigervnc-standalone-server`, `tigervnc-tools`, `xfce4-session` and `dbus-daemon` for OpenClaw's managed Desktop panel.
 - The `@openclaw/buzz` plugin version is installed by OpenClaw at startup and is not pinned by this repository.
 
 The design and the first-day findings are in [the design](superpowers/specs/2026-11-26-contained-openclaw-agent-design.md) and [the spike results](superpowers/specs/2026-11-26-contained-openclaw-agent-spike.md).

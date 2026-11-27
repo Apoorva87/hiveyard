@@ -31,7 +31,7 @@ run openclaw_run_args openclaw "$ip"
 [[ ! -s $tmp/err ]] || { cat "$tmp/err" >&2; fail "stderr not empty on success"; }
 [[ $(head -n 1 "$tmp/out") == run ]] || fail "first argument is not 'run': $(head -n 1 "$tmp/out")"
 
-for a in --read-only --cap-drop ALL --user 1000:1000 --memory 3g --cpus 2 --tmpfs /tmp --init \
+for a in --read-only --cap-drop ALL --user 1000:1000 --memory 4g --cpus 2 --tmpfs /tmp --init \
          --platform linux/arm64 --name hiveyard-agent-openclaw --entrypoint node \
          -v hiveyard-openclaw-state:/state \
          "type=bind,source=$dir/workspace,target=/workspace" \
@@ -46,7 +46,7 @@ for a in --read-only --cap-drop ALL --user 1000:1000 --memory 3g --cpus 2 --tmpf
 done
 # flag and value are adjacent arguments
 pair() { local i; i=$(index "$1"); [[ -n $i && $(sed -n "$((i+1))p" "$tmp/out") == "$2" ]] || fail "'$1' not followed by '$2'"; }
-pair --cap-drop ALL; pair --user 1000:1000; pair --memory 3g; pair --cpus 2; pair --tmpfs /tmp
+pair --cap-drop ALL; pair --user 1000:1000; pair --memory 4g; pair --cpus 2; pair --tmpfs /tmp
 pair --platform linux/arm64; pair --name hiveyard-agent-openclaw; pair --entrypoint node
 pair -v hiveyard-openclaw-state:/state
 for lv in "org.hiveyard.upstream=$ip" "org.hiveyard.service=hiveyard-agent-openclaw"; do

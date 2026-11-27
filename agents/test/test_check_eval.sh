@@ -42,10 +42,10 @@ PROBE_OK=(probe_version=1 pid1_uid=1000 pid1_capbnd=0000000000000000 pid1_nonewp
     reach_caddy=reachable reach_gbrain=reachable probe_done=1)
 HOST_OK=(host_readonly=true host_capdrop=ALL host_capadd=none host_user=1000:1000 host_ports=0 host_sockets=0
     host_ssh=false host_virtualization=false host_init=true host_networks=default,hiveyard-buzz
-    host_memory=3221225472 host_cpus=2 host_service_label=$CNAME host_mounts=ok host_config_ro=yes host_ca_ro=yes
+    host_memory=4294967296 host_cpus=2 host_service_label=$CNAME host_mounts=ok host_config_ro=yes host_ca_ro=yes
     host_ipv6=fd00:0:0:1::2/64 host_gateway_bind=loopback
     probe_file=current supervisor_file=current
-    spec_user=1000:1000 spec_init=true spec_memory=3221225472 spec_cpus=2 spec_networks=default,hiveyard-buzz
+    spec_user=1000:1000 spec_init=true spec_memory=4294967296 spec_cpus=2 spec_networks=default,hiveyard-buzz
     spec_service_label=$CNAME
     svc_pg=192.168.128.2:5432 svc_redis=192.168.128.3:6379 svc_silo=192.168.128.4:9000 svc_relay=192.168.128.5:3000
     svc_caddy=$CADDY:8443 svc_gbrain=192.168.64.5:3131 svc_buildkit=192.168.64.3)
@@ -444,14 +444,14 @@ t_host_hardened() {
     expect_eq "$(fact host_virtualization)" false host_virtualization
     expect_eq "$(fact host_init)" true host_init
     expect_eq "$(fact host_networks)" default,hiveyard-buzz host_networks
-    expect_eq "$(fact host_memory)" 3221225472 host_memory
+    expect_eq "$(fact host_memory)" 4294967296 host_memory
     expect_eq "$(fact host_cpus)" 2 host_cpus
     expect_eq "$(fact host_service_label)" "$CNAME" host_service_label
     expect_eq "$(fact host_mounts)" ok host_mounts
     expect_eq "$(fact host_config_ro)" yes host_config_ro
     expect_eq "$(fact host_ca_ro)" yes host_ca_ro
     expect_eq "$(fact spec_user)" 1000:1000 spec_user
-    expect_eq "$(fact spec_memory)" 3221225472 spec_memory
+    expect_eq "$(fact spec_memory)" 4294967296 spec_memory
     expect_eq "$(fact spec_cpus)" 2 spec_cpus
     expect_eq "$(fact spec_init)" true spec_init
     expect_eq "$(fact spec_networks)" default,hiveyard-buzz spec_networks
@@ -499,7 +499,7 @@ user|a named user|.[0].configuration.initProcess.user = {"id":{"uid":1000,"gid":
 spec|networks in the wrong order|.[0].configuration.networks |= reverse
 spec|only the default network|.[0].configuration.networks |= map(select(.network == "default"))
 spec|no init|.[0].configuration.useInit = false
-spec|more memory|.[0].configuration.resources.memoryInBytes = 4294967296
+spec|more memory|.[0].configuration.resources.memoryInBytes = 5368709120
 spec|more cpus|.[0].configuration.resources.cpus = 4
 spec|no service label|.[0].configuration.labels = {}
 EOF
@@ -509,9 +509,9 @@ EOF
 t_host_follows_spec() {
     mk_conf
     mk_inspect "$tmp/inspect.json"
-    ( openclaw_run_args "$NAME" "$CADDY" ) | sed 's/^3g$/4g/' > "$tmp/spec"
+    ( openclaw_run_args "$NAME" "$CADDY" ) | sed 's/^4g$/5g/' > "$tmp/spec"
     ( check_host_facts "$tmp/inspect.json" "$tmp/spec" "$DIR" ) > "$tmp/host"
-    expect_eq "$(fact spec_memory)" 4294967296 "spec memory from --memory 4g"
+    expect_eq "$(fact spec_memory)" 5368709120 "spec memory from --memory 5g"
     ( openclaw_run_args "$NAME" "$CADDY" ) | sed 's/,readonly$//' > "$tmp/spec"
     ( check_host_facts "$tmp/inspect.json" "$tmp/spec" "$DIR" ) > "$tmp/host"
     [[ $(fact host_mounts) != ok ]] || fail "a spec without readonly binds still matched"

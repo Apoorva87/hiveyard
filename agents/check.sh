@@ -375,7 +375,7 @@ check_gaps() {
     check_row gap state "/state is volume hiveyard-$name-state, a file on this Mac (~/Library/Application Support/com.apple.container/volumes/hiveyard-$name-state/volume.img) that your macOS user's processes can read and Time Machine backs up unless excluded; OpenClaw keeps persistent jobs there (a managed 'dreaming' cron job was observed), so recreating the container does not clean a compromised agent: only ./hiveyard agent remove $name --purge does"
     check_row gap workspace "the workspace $dir/workspace is untrusted input to this Mac: files the agent writes there can be opened or run by you or by other agents; OpenClaw makes it a git repository (.git) at its first start, so a git command, or a tool that runs repository code, in that folder on this Mac would run hooks or configuration the agent wrote there: do not run git in that folder"
     check_row gap one-way "containment is one-directional: the native agents and any other process of your macOS user can read the state volume and container exec into the agent"
-    check_row gap tools "OpenClaw's Gateway and cron tool denials are not configured (their configuration keys are unverified upstream), so this setup does not restrict the agent's own tools"
+    check_row gap tools "OpenClaw's Gateway and cron tool denials are not configured (their configuration keys are unverified upstream), so this setup does not restrict the agent's own tools; its browser runs Chromium with Chromium's own sandbox off (the container's VM is the boundary), and the browser tool's refusal of private and loopback addresses does not bind its shell or curl"
 }
 
 # check_eval KEY=VALUE...: one row per claim, then the summary. Status 1 if any claim fails,

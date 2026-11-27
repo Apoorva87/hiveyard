@@ -149,6 +149,13 @@ volume)
     *) die "unknown volume subcommand '${2-}' (only: create rm ls)" ;;
     esac
     ;;
+logs)
+    shift
+    while [[ ${1-} == --follow || ${1-} == -n ]]; do [[ $1 == -n ]] && shift; shift; done
+    [[ $# == 1 ]] || die "logs takes [--follow] [-n N] and one container id"
+    [[ -f $(cfile "$1") && $(cstate "$1") == running ]] || die "container $1 is not running"
+    printf 'stub log line 1\n\033[31mstub red line\033[0m\n'
+    ;;
 ls)
     [[ $# == 4 && $2 == --all && $3 == --format && $4 == json ]] || die "ls takes exactly: --all --format json"
     failing ls && die "cannot reach the container service"
@@ -200,6 +207,25 @@ exec)
         [[ -f $state/probe_output ]] || die "no probe_output in STUB_STATE"
         cat "$state/probe_output"
         exit 0
+    fi
+    # `agent shell`: exec --interactive --tty --user 1000:1000 --workdir /workspace NAME bash
+    if [[ ${1-} == --interactive && ${2-} == --tty ]]; then
+        [[ ${3-} == --user && ${4-} == 1000:1000 && ${5-} == --workdir && ${6-} == /workspace && ${8-} == bash && $# == 8 ]] ||
+            die "exec: the shell form is exec --interactive --tty --user 1000:1000 --workdir /workspace NAME bash"
+        target=$7
+        [[ -f $(cfile "$target") && $(cstate "$target") == running ]] || die "container $target is not running"
+        echo "stub shell in $target"
+        exit 0
+    fi
+    # `agent view`: exec --interactive --user 1000:1000 NAME node -e JS PORT, one per browser
+    # connection: it relays stdin to stdout, standing in for the Gateway echoing back.
+    if [[ ${1-} == --interactive && ${2-} == --user ]]; then
+        [[ ${3-} == 1000:1000 && ${5-} == node && ${6-} == -e && $# == 8 && ${8-} =~ ^[0-9]+$ ]] ||
+            die "exec: the relay form is exec --interactive --user 1000:1000 NAME node -e JS PORT"
+        target=$4
+        [[ -f $(cfile "$target") && $(cstate "$target") == running ]] || die "container $target is not running"
+        [[ ${7-} == *'require("net").connect'* ]] || die "exec: the relay script is not the expected one"
+        exec cat
     fi
     # the device-code login: exec [--user U] NAME openclaw models auth login ... It needs no
     # terminal (Task 9, live), so -i, -t and their long forms are refused.

@@ -17,6 +17,9 @@ RUNSPEC_LOCK=$RUNSPEC_ROOT/versions.lock
 # in the dispatcher (AGENT_RUN_USER for agents/auth/subscription.sh).
 OPENCLAW_RUN_USER=1000:1000
 OPENCLAW_SUPERVISOR=/config/supervisor.mjs
+# The Gateway listens here, on the container's own loopback only (agents/agent view reaches it
+# through `container exec`; nothing is published).
+OPENCLAW_GATEWAY_PORT=18789
 RUNSPEC_SUBNET_PREFIX=192.168.128
 RUNSPEC_CONTAINER_PATTERN='^[a-z0-9][a-z0-9_.-]{0,62}$'
 RUNSPEC_IMAGE_PATTERN='^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$'
@@ -99,7 +102,7 @@ openclaw_run_args() {
         --read-only \
         --cap-drop ALL \
         --user "$OPENCLAW_RUN_USER" \
-        --memory 3g \
+        --memory 4g \
         --cpus 2 \
         --tmpfs /tmp \
         --init \

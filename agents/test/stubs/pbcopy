@@ -1,0 +1,5 @@
+#!/bin/bash
+# Test stand-in for macOS pbcopy: keeps stdin in $STUB_STATE/clipboard so no test touches the
+# real clipboard. The dispatcher must give it the token on stdin only, never as an argument.
+[[ $# == 0 ]] || { echo "pbcopy stub: no arguments are accepted" >&2; exit 2; }
+cat > "${STUB_STATE:?}/clipboard"

@@ -13,11 +13,11 @@
     "id": "hiveyard-spike-oc",
     "image": {
       "descriptor": {
-        "digest": "sha256:230afbdd8344310cac1e2d8e5dfad67315e82f3757692014310e77653639acb0",
+        "digest": "sha256:7cea6a3dbb9a8175155b55997f3d0c4c1f715f71721374b1e06a20e4e5536095",
         "mediaType": "application/vnd.oci.image.index.v1+json",
         "size": 1611
       },
-      "reference": "ghcr.io/openclaw/openclaw@sha256:230afbdd8344310cac1e2d8e5dfad67315e82f3757692014310e77653639acb0"
+      "reference": "ghcr.io/openclaw/openclaw@sha256:7cea6a3dbb9a8175155b55997f3d0c4c1f715f71721374b1e06a20e4e5536095"
     },
     "initProcess": {
       "arguments": [
@@ -134,7 +134,7 @@
     "resources": {
       "cpuOverhead": 1,
       "cpus": 2,
-      "memoryInBytes": 3221225472
+      "memoryInBytes": 4294967296
     },
     "rosetta": false,
     "runtimeHandler": "container-runtime-linux",
