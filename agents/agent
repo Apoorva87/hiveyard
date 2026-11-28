@@ -6,6 +6,7 @@
 #   login NAME | start NAME | stop NAME | status [NAME] | remove NAME [--purge] | check NAME
 #   shell NAME | logs NAME [-f] [-n N] | view NAME [--port N] [--no-copy] [--vnc]
 #   desktop NAME enable|disable
+#   siblings NAME enable PUBKEY... | siblings NAME disable
 #   start-desired | stop-all     (used by ./hiveyard up and ./hiveyard down)
 #
 # `add` narrates every consequential step (what, why, the secret or grant involved,
@@ -73,6 +74,11 @@ Usage: ./hiveyard agent COMMAND
                         Add (or remove) a full graphical desktop of the agent's own Linux system
                         to the Control UI window: builds a small layer (a VNC server and Xfce, from
                         Debian packages) on the pinned image and recreates the container.
+  siblings NAME enable PUBKEY... | siblings NAME disable
+                        Make the bot one of your agents: it attaches your proof (made in Buzz,
+                        saved as <agent dir>/owner-proof.json) to every event, so your Buzz agents
+                        act on its mentions, and it also accepts messages from the listed agents'
+                        public keys. The proof lets the bot direct your Buzz agents as you.
 
 Used by ./hiveyard up and down:
   start-desired         Start every agent recorded as running.
@@ -705,6 +711,76 @@ cmd_desktop() {
     fi
 }
 
+# cmd_siblings NAME enable PUBKEY... | NAME disable: attach (or drop) the owner's proof and
+# the agents the bot accepts messages from. generate.sh checks the proof and never shows it.
+cmd_siblings() {
+    [[ $# -ge 2 ]] || die_usage
+    local name=$1 action=$2 total dir cname room st out k keys proof
+    shift 2
+    validate_name "$name"
+    need_jq
+    case $action in
+        enable) [[ $# -ge 1 ]] || die_usage; total=4 ;;
+        disable) [[ $# == 0 ]] || die_usage; total=3 ;;
+        *) die_usage ;;
+    esac
+    for k in "$@"; do
+        (LC_ALL=C; [[ $k =~ ^[0-9a-f]{64}$ ]]) || { report fail agent "each agent key must be a public key of 64 lowercase hex characters"; exit 2; }
+    done
+    dir=$(existing_dir "$name")
+    cname=$(conf_read "$name" container) || { report fail agent "agent.conf for '$name' has no container"; exit 1; }
+    room=$(conf_read "$name" room_uuid) || { report fail agent "agent '$name' has no recorded room; run ./hiveyard agent add openclaw first"; exit 1; }
+    proof=$dir/owner-proof.json
+    open_log "$dir" 0
+    NARRATE_AREA=siblings
+    if [[ $action == enable ]]; then
+        narrate_step "$total" "Find the owner's proof at $proof" \
+            "attached to every event the bot signs, it makes your Buzz agents treat the bot as one of your agents and act on its mentions" \
+            "secret: the proof is read only to check its shape and owner (next steps) and is never shown"
+        if [[ ! -f $proof || -L $proof ]]; then
+            narrate_result fail "no owner proof at $proof: in Buzz open Settings > Buzz > Security > Authorize external identity, enter the bot's public key, copy the proof, then run: (umask 077; pbpaste > $proof)"
+            exit 1
+        fi
+        chmod 600 "$proof"
+        narrate_result pass "found $proof (mode 0600)"
+        keys=$(IFS=,; printf '%s' "$*")
+        narrate_step "$total" "Record siblings=yes and the $# agent key(s) the bot may accept messages from in $dir/agent.conf" \
+            "the configuration is derived from this setting, so a restart or a rerun of add keeps it" \
+            "none: public keys in an owner-only file"
+        conf_write "$name" siblings=yes "allow_from=$keys" || exit 1
+        narrate_result pass "recorded siblings=yes for $# agent key(s)"
+    else
+        narrate_step "$total" "Record siblings=no for agent '$name' in $dir/agent.conf" \
+            "the bot stops attaching your proof and accepts messages from you only; the proof file itself is kept" \
+            "none: a setting in an owner-only file"
+        conf_write "$name" siblings=no || exit 1
+        narrate_result pass "recorded siblings=no"
+    fi
+    narrate_step "$total" "Rewrite the agent's configuration (agents/openclaw/generate.sh $name $room)" \
+        "OpenClaw's configuration is read-only to the agent; with siblings=yes it references a checked copy of the proof, config/buzz-auth-tag.json, and lists the extra senders" \
+        "secret: the owner's proof is copied into the read-only /config mount and never shown; the gateway token is kept and never shown"
+    if ! out=$("$BASH" "$AGENT_HOME/openclaw/generate.sh" "$name" "$room" 2>&1); then
+        narrate_result fail "configuration not written: $(tool_text "$out")"
+        if [[ $action == enable ]]; then
+            conf_write "$name" siblings=no || true
+            narrate_result warn "recorded siblings=no again, so the agent keeps its previous configuration at its next start"
+        fi
+        exit 1
+    fi
+    narrate_result pass "rewrote $dir/config/openclaw.json"
+    st=$(container_state "$cname") || exit 1
+    if [[ $st == running ]]; then
+        start_agent "$name" "$total" || exit 1
+    else
+        narrate_step "$total" "Recreate the container" "the new configuration applies when it starts" "none"
+        narrate_result warn "agent '$name' is not running ($st): the change takes effect at its next start (./hiveyard agent start $name)"
+    fi
+    if [[ $action == enable ]]; then
+        narrate_result ask "add those agents to room '$AGENT_ROOM' in Buzz (only you, the owner, can add members to it)"
+        narrate_result gap "the proof lets the bot's key direct your Buzz agents to run commands as you; it has no expiry and cannot be withdrawn by itself (a new bot key, or turning off proof admission on the relay, ends it); stage 1 is NOT network-contained"
+    fi
+}
+
 cmd_check() {
     [[ $# == 1 ]] || die_usage
     validate_name "$1"
@@ -913,6 +989,7 @@ case $cmd in
     logs) cmd_logs "$@" ;;
     view) cmd_view "$@" ;;
     desktop) cmd_desktop "$@" ;;
+    siblings) cmd_siblings "$@" ;;
     start-desired) cmd_start_desired "$@" ;;
     stop-all) cmd_stop_all "$@" ;;
     help|-h|--help) usage ;;

@@ -235,6 +235,53 @@ sed "s/^RELAY_OWNER_PUBKEY=.*/RELAY_OWNER_PUBKEY=$(printf '%064d' 7)/" "$HOME/.l
 XDG_STATE_HOME=$tmp/xdg run /bin/bash "$generate" fifth "$room"; [[ $rc == 0 ]] || fail "XDG fallback failed: $rc"
 [[ $(jq -r '.channels.buzz.groupAllowFrom[0]' "$HIVEYARD_PRIVATE_DIR/agents/fifth/config/openclaw.json") == $(printf '%064d' 7) ]] || fail "XDG_STATE_HOME was not used"
 
+# --- siblings=yes attaches the owner's proof and admits the listed agents, and only then -----
+. "$root/agents/lib/conf.sh"
+sib=$HIVEYARD_PRIVATE_DIR/agents/sib
+k1=$(printf 'c%.0s' {1..64}); k2=$(printf 'd%.0s' {1..64})
+sig=$(printf 'e%.0s' {1..128})
+run /bin/bash "$generate" sib "$room"; [[ $rc == 0 ]] || fail "plain sib agent failed: $rc"
+scfg=$sib/config/openclaw.json
+[[ $(jq -r '.channels.buzz | has("authTag")' "$scfg") == false ]] || fail "a default agent has an authTag"
+[[ ! -e $sib/config/buzz-auth-tag.json ]] || fail "a default agent has a proof copy"
+conf_write sib siblings=yes "allow_from=$k1,$k2,$owner"
+run /bin/bash "$generate" sib "$room"
+[[ $rc == 1 ]] || fail "siblings=yes without a proof: exit $rc, wanted 1"
+grep -qF 'owner-proof.json' "$tmp/err" || fail "the missing-proof refusal does not name the file"
+# Bad proofs are refused without showing their content.
+for bad in 'not json' '{}' '["auth"]' "[\"auth\",\"$k1\",\"\",\"$sig\"]" "[\"nope\",\"$owner\",\"\",\"$sig\"]" \
+        "[\"auth\",\"$owner\",\"\",\"${sig%?}\"]" "[\"auth\",\"$owner\",\"\",\"$sig\",\"x\"]" "[\"auth\",\"$owner\",1,\"$sig\"]"; do
+    printf '%s' "$bad" > "$sib/owner-proof.json"
+    run /bin/bash "$generate" sib "$room"
+    [[ $rc == 1 ]] || fail "bad proof '$bad': exit $rc, wanted 1"
+    ! grep -qF "$sig" "$tmp/out" "$tmp/err" || fail "a refusal showed the proof's signature"
+done
+rm -f "$sib/owner-proof.json"; ln -s "$tmp/elsewhere" "$sib/owner-proof.json"
+run /bin/bash "$generate" sib "$room"; [[ $rc == 1 ]] || fail "a symlinked proof was accepted"
+rm -f "$sib/owner-proof.json"
+printf '["auth","%s","","%s"]\n' "$owner" "$sig" > "$sib/owner-proof.json"; chmod 600 "$sib/owner-proof.json"
+run /bin/bash "$generate" sib "$room"
+[[ $rc == 0 ]] || { cat "$tmp/err" >&2; fail "siblings=yes with a valid proof failed: $rc"; }
+! grep -qF "$sig" "$tmp/out" "$tmp/err" || fail "generate showed the proof's signature"
+grep -qF 'owner proof attached' "$tmp/out" "$tmp/err" || fail "generate does not say the proof is attached"
+want_mode "$sib/config/buzz-auth-tag.json" 600
+[[ $(jq -c . "$sib/config/buzz-auth-tag.json") == "$(jq -c . "$sib/owner-proof.json")" ]] || fail "the proof copy differs from the proof"
+jq -e '.channels.buzz.authTag == {source:"file", provider:"buzzauth", id:"value"}' "$scfg" >/dev/null || fail "authTag SecretRef is wrong"
+jq -e '.secrets.providers.buzzauth == {source:"file", path:"/config/buzz-auth-tag.json", mode:"singleValue"}' "$scfg" >/dev/null || fail "buzzauth provider is wrong"
+jq -e '.secrets.providers.buzzkey == {source:"file", path:"/state/secrets/buzz.key", mode:"singleValue"}' "$scfg" >/dev/null || fail "siblings changed the bot key provider"
+[[ $(jq -c .channels.buzz.groupAllowFrom "$scfg") == "[\"$owner\",\"$k1\",\"$k2\"]" ]] || fail "groupAllowFrom is not owner + the two keys, deduplicated, in order"
+! grep -qF "$sig" "$scfg" || fail "the proof's signature is inline in openclaw.json"
+# Idempotent, and siblings=no removes the proof copy and the authTag again.
+first=$(cksum < "$scfg"; cksum < "$sib/config/buzz-auth-tag.json")
+run /bin/bash "$generate" sib "$room"; [[ $rc == 0 ]] || fail "siblings rerun failed: $rc"
+[[ $(cksum < "$scfg"; cksum < "$sib/config/buzz-auth-tag.json") == "$first" ]] || fail "a siblings rerun changed the files"
+conf_write sib siblings=no
+run /bin/bash "$generate" sib "$room"; [[ $rc == 0 ]] || fail "siblings=no failed: $rc"
+[[ ! -e $sib/config/buzz-auth-tag.json ]] || fail "siblings=no left the proof copy"
+[[ $(jq -r '.channels.buzz | has("authTag")' "$scfg") == false && $(jq -r '.secrets.providers | has("buzzauth")' "$scfg") == false ]] || fail "siblings=no left the authTag"
+[[ $(jq -c .channels.buzz.groupAllowFrom "$scfg") == "[\"$owner\"]" ]] || fail "siblings=no kept extra senders"
+[[ -f $sib/owner-proof.json ]] || fail "siblings=no deleted the owner's proof file"
+
 # --- the desktop setting adds OpenClaw's managed Desktop, and only then ----------------------
 [[ $(jq -r 'has("desktop")' "$HIVEYARD_PRIVATE_DIR/agents/fifth/config/openclaw.json") == false ]] || fail "a default agent has a desktop block"
 . "$(cd "$(dirname "$0")/../.." && pwd)/agents/lib/conf.sh"

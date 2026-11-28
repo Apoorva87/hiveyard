@@ -173,6 +173,16 @@ run conf_write openclaw desktop=YES; [[ $rc == 2 ]] || fail "desktop=YES accepte
 run conf_write openclaw desktop=; [[ $rc == 2 ]] || fail "empty desktop accepted"
 conf_write openclaw desktop=yes; [[ $(conf_read openclaw desktop) == yes ]] || fail "desktop=yes not stored"
 conf_write openclaw desktop=no; [[ $(conf_read openclaw desktop) == no ]] || fail "desktop=no not stored"
+# the siblings setting accepts only yes and no; allow_from only comma-separated 64-hex keys
+run conf_write openclaw siblings=maybe; [[ $rc == 2 ]] || fail "bad siblings accepted"
+run conf_write openclaw siblings=; [[ $rc == 2 ]] || fail "empty siblings accepted"
+conf_write openclaw siblings=yes; [[ $(conf_read openclaw siblings) == yes ]] || fail "siblings=yes not stored"
+k1=$(printf 'a%.0s' {1..64}); k2=$(printf 'b%.0s' {1..64})
+for bad in "" "${k1%?}" "${k1}0" "$(printf %s "$k1" | tr a-f A-F)" "$k1," ",$k1" "$k1,,$k2" "$k1 $k2" "$k1;$k2"; do
+    run conf_write openclaw "allow_from=$bad"; [[ $rc == 2 ]] || fail "allow_from '$bad' accepted"
+done
+conf_write openclaw "allow_from=$k1,$k2"; [[ $(conf_read openclaw allow_from) == "$k1,$k2" ]] || fail "allow_from not stored"
+conf_write openclaw siblings=no; [[ $(conf_read openclaw siblings) == no ]] || fail "siblings=no not stored"
 
 # --- a hostile agent.conf is parsed, never sourced -----------------------------
 pwn="$tmp/pwned"

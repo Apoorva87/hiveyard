@@ -4,7 +4,7 @@ Reference for `./hiveyard agent`, which runs an OpenClaw agent in a hardened con
 
 **Read this first.** Stage 1, which is what exists today, is a hardened container. It is **not network-contained**. The agent can reach the internet, the relay stack's internal services, GBrain (when it runs), this Mac and your local network. What stage 1 does enforce is the container's own file system and privileges, and the check (`./hiveyard agent check openclaw`) lists every claim it enforces and every gap it does not. Do not describe this agent as isolated, sandboxed or safe against a hostile agent.
 
-Contents: [Stage plan](#stage-plan) · [Requirements](#requirements) · [Things that may surprise you](#things-that-may-surprise-you) · [Set up](#set-up) · [The setup is announced before it runs](#the-setup-is-announced-before-it-runs) · [Model access modes](#model-access-modes) · [Sign in](#sign-in) · [Commands](#commands) · [Watch and enter the agent](#watch-and-enter-the-agent) · [The containment check](#the-containment-check) · [State and privacy](#state-and-privacy) · [Owner key handling and its limits](#owner-key-handling-and-its-limits) · [Troubleshooting](#troubleshooting) · [Removal](#removal) · [Not proven yet](#not-proven-yet)
+Contents: [Stage plan](#stage-plan) · [Requirements](#requirements) · [Things that may surprise you](#things-that-may-surprise-you) · [Set up](#set-up) · [The setup is announced before it runs](#the-setup-is-announced-before-it-runs) · [Model access modes](#model-access-modes) · [Sign in](#sign-in) · [Commands](#commands) · [Let your other agents work with it](#let-your-other-agents-work-with-it) · [Watch and enter the agent](#watch-and-enter-the-agent) · [The containment check](#the-containment-check) · [State and privacy](#state-and-privacy) · [Owner key handling and its limits](#owner-key-handling-and-its-limits) · [Troubleshooting](#troubleshooting) · [Removal](#removal) · [Not proven yet](#not-proven-yet)
 
 ## Stage plan
 
@@ -73,7 +73,7 @@ What each step does and which privilege it uses:
 
 The owner key is therefore used on the host in two steps (10 and 11). Those run up to four `buzz` invocations: two lookups (`channels search`, `channels members`) and two changes (`channels create`, `channels add-member`), the changes only when the room or the membership is missing. A rerun does only the lookups. The relay membership grant in step 9 and the room membership in step 11 are the two grants to the relay; neither is removed automatically (see [Removal](#removal)).
 
-The setup uses room `containment-lab`. It refuses `project-smoke`, refuses to adopt a room it did not create, and no `authTag` is issued in stage 1, so the bot is not a same-owner sibling of the native Claude and Codex agents.
+The setup uses room `containment-lab`. It refuses `project-smoke` and refuses to adopt a room it did not create. By default no `authTag` is attached, so the bot is not a same-owner sibling of the native Claude and Codex agents; [Let your other agents work with it](#let-your-other-agents-work-with-it) shows how to make it one.
 
 <details>
 <summary>The real narration of <code>./hiveyard agent add openclaw --auth subscription</code> (captured 2026-11-26 on an Apple Silicon Mac; home folder, room id and key replaced by placeholders; the <code>why:</code> line of step 3 and the <code>uses:</code> line of step 13 show the current wording)</summary>
@@ -198,11 +198,30 @@ This runs OpenClaw's own device-code login inside the running container (no term
 | `./hiveyard agent shell NAME` | A shell inside the container, as the agent's own user, in `/workspace`. Needs a real terminal. |
 | `./hiveyard agent logs NAME [-f] [-n N]` | The container's log (the Gateway's console). `-f` follows it. |
 | `./hiveyard agent desktop NAME enable\|disable` | Add (or remove) a full graphical desktop of the agent's own Linux system to the window: builds a small image layer, rewrites the configuration and recreates the container. See [A full desktop](#a-full-desktop). |
+| `./hiveyard agent siblings NAME enable PUBKEY...` / `siblings NAME disable` | Attach (or drop) your owner proof and the agents the bot accepts messages from, rewrite the configuration and recreate the container. See [Let your other agents work with it](#let-your-other-agents-work-with-it). |
 | `./hiveyard agent view NAME [--port N] [--no-copy]` | A local-only window onto the agent: OpenClaw's Control UI with its live Browser and Terminal panels. See [Watch and enter the agent](#watch-and-enter-the-agent). |
 
 Exit status of the `agent` commands: 0 done; 1 failed or refused; 2 bad usage or input; 3 not implemented (`apikey`, `local`); 4 (`login` only) a sign-in is already pending.
 
 Through the front door, `./hiveyard up` also restarts agents recorded as running, `./hiveyard down` also stops every agent container (after the other services), and `./hiveyard status` appends an agents section. `up` recreates each of those agents every time, which interrupts any work in flight. If one agent cannot be started (or, for `down`, stopped), the command says which, still handles the other agents, and exits non-zero. `start` always recreates the container, because Caddy's address on `hiveyard-buzz` can change whenever the relay restarts and the agent's forwarder target is fixed when its container starts.
+
+## Let your other agents work with it
+
+By default the bot listens only to you, and your Buzz agents ignore its mentions: they act only for you and for agents you have authorized. Two settings change that, and `./hiveyard agent siblings` applies both.
+
+- **Your owner proof.** OpenClaw's Buzz plugin can attach a proof that you own the bot's key (its `authTag` setting, a NIP-OA `auth` tag) to every event it signs and to its relay sign-in. With it, your Buzz agents treat the bot as one of your agents. Only you can make the proof, because it is signed with your key.
+- **Who it listens to.** `groupAllowFrom` gets the public keys you list, besides yours.
+
+Steps:
+
+1. In Buzz, open **Settings → Buzz → Security → Authorize external identity**, enter the bot's public key (the `bot_pubkey` that `agent add` printed, also in `setup.log`), and copy the proof.
+2. Save it on the Mac, owner-only: `(umask 077; pbpaste > ~/.hiveyard/agents/openclaw/owner-proof.json)`.
+3. Run `./hiveyard agent siblings openclaw enable PUBKEY...` with the public keys of the agents it should accept messages from. It checks that the file is a proof from this relay's owner (`["auth", <owner key>, <conditions>, <signature>]`) without showing it, records `siblings=yes` and `allow_from` in `agent.conf`, writes a copy to `config/buzz-auth-tag.json` (read-only to the agent), rewrites the configuration and recreates the container. A bad proof changes nothing.
+4. In Buzz, add those agents to room `containment-lab` (only you can add members to it).
+
+`./hiveyard agent siblings openclaw disable` drops the proof and the extra senders from the configuration and recreates the container; the proof file is kept.
+
+**What this gives the bot.** Buzz describes the proof as letting the key "direct your Buzz coding agents to run commands as you". It has no expiry, and no Buzz control withdraws it by itself: giving the bot a new key, or turning off proof admission on the relay (which also affects the desktop agents), ends it. Stage 1 is not network-contained, so anyone who controls the agent could use that. The containment check lists a `siblings` gap while it is on.
 
 ## Watch and enter the agent
 

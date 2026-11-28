@@ -6,7 +6,7 @@ Repo is PUBLIC. Technical docs: docs/internals/index.html (live at /internals/ o
 ## Layout
 - `hiveyard` front door (doctor, up, status, down, agent, demo); `start.command`/`stop.command`; `versions.lock` pins every image/commit by digest
 - `infra/apple-container/**` relay stack, GBrain; `observability/**` Jaeger; `config/{buzz,gbrain}/**`; `checks/**`; `examples/{handoff,memory}`
-- `agents/agent` dispatcher (add login start stop status remove check shell logs view desktop); `agents/openclaw/**` run spec, config generator, supervisor, viewer.py, desktop/Dockerfile; `agents/check.sh` containment check
+- `agents/agent` dispatcher (add login start stop status remove check shell logs view desktop siblings); `agents/openclaw/**` run spec, config generator, supervisor, viewer.py, desktop/Dockerfile; `agents/check.sh` containment check
 - `site/` public Pages site (hand-built HTML, generator NOT in repo); `docs/internals/` technical docs, staged into the site at deploy by `.github/workflows/pages.yml`
 
 ## Status (verified)

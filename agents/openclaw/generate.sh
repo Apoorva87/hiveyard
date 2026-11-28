@@ -8,6 +8,8 @@
 #   config/supervisor.mjs  copy of the container entrypoint
 #   config/probe.mjs       copy of the containment check's probe (agents/check.sh)
 #   ca/root.crt            copy of the PUBLIC relay CA
+#   config/buzz-auth-tag.json  only with siblings=yes in agent.conf: a checked copy of the
+#                          owner's proof, <agent dir>/owner-proof.json (see "Same-owner sibling")
 # and creates workspace/ (0700) if absent; an existing workspace is not touched.
 # config/ and ca/ are 0700 and their files 0600 (the container user sees the
 # virtiofs bind mounts as its own). Rerunning rewrites the same files and keeps
@@ -126,9 +128,42 @@ if [[ $(conf_read "$name" desktop 2>/dev/null || true) == yes ]]; then
 else
     rm -f "$config/start-desktop.sh" "$config/desktop-password"
 fi
+# --- same-owner sibling: the owner's proof and the agents it may hear -------------------
+# With siblings=yes the bot attaches the owner's proof (a NIP-OA auth tag the owner made in
+# Buzz for the bot's public key) to every event it signs, so the owner's Buzz agents treat it
+# as one of the owner's agents, and it admits messages from the allow_from keys as well as
+# from the owner. The proof is checked (shape and owner) and copied, never shown.
+proof_src=$dir/owner-proof.json
+proof=$config/buzz-auth-tag.json
+siblings_note="no owner proof"
+if [[ $(conf_read "$name" siblings 2>/dev/null || true) == yes ]]; then
+    allow=$(conf_read "$name" allow_from 2>/dev/null || true)
+    if [[ -z $allow ]]; then
+        report fail generate "siblings=yes needs allow_from (the agents' public keys) in agent.conf" >&2
+        exit 1
+    fi
+    if [[ -L $proof_src || ! -f $proof_src ]]; then
+        report fail generate "siblings=yes needs the owner's proof as a regular file at $proof_src (made in Buzz: Settings > Buzz > Security > Authorize external identity, for the bot's public key)" >&2
+        exit 1
+    fi
+    if ! jq -e --arg owner "$owner" 'type == "array" and length == 4 and all(.[]; type == "string")
+            and .[0] == "auth" and .[1] == $owner and (.[3] | test("^[0-9a-f]{128}$"))' "$proof_src" >/dev/null 2>&1; then
+        report fail generate "$proof_src is not an owner proof from this relay's owner: expected [\"auth\", <owner public key>, <conditions>, <128-hex signature>] (its content is not shown)" >&2
+        exit 1
+    fi
+    jq -c . "$proof_src" | put "$proof"
+    rendered=$(jq --arg allow "$allow" '
+        .secrets.providers.buzzauth = {source: "file", path: "/config/buzz-auth-tag.json", mode: "singleValue"}
+        | .channels.buzz.authTag = {source: "file", provider: "buzzauth", id: "value"}
+        | .channels.buzz.groupAllowFrom = ([.channels.buzz.groupAllowFrom[], ($allow | split(",")[])]
+            | reduce .[] as $k ([]; if index([$k]) then . else . + [$k] end))' <<< "$rendered")
+    siblings_note="owner proof attached; also admits $(tr -cd , <<< "$allow" | wc -c | awk '{print $1 + 1}') agent key(s)"
+else
+    rm -f "$proof"
+fi
 printf '%s\n' "$rendered" | put "$config/openclaw.json"
 put "$config/supervisor.mjs" < "$here/supervisor.mjs"
 put "$config/probe.mjs" < "$here/probe.mjs"
 put "$ca/root.crt" < "$relay_state/root.crt"
 
-report pass generate "wrote config/ and ca/ for '$name' (room $room, owner key from relay.env, no secrets copied)"
+report pass generate "wrote config/ and ca/ for '$name' (room $room, owner key from relay.env, no secrets copied; $siblings_note)"
