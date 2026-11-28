@@ -49,6 +49,16 @@ class ActivityTest(unittest.TestCase):
         self.assertNotIn("context",rows[1].info)
         self.assertIn("2 sessions",session_panels(rows,gaps))
 
+    def test_guest_desktop_and_control_ui_share_the_viewer(self):
+        with TemporaryDirectory() as tmp:
+            live = Live(Path(tmp), Path(tmp))
+            base = "http://127.0.0.1:41234/"
+            with patch.object(live, "open_viewer", return_value=base):
+                self.assertEqual(live.launch({"action": "desktop"}), {"url": base + "focus/desktop/source/gateway"})
+                self.assertEqual(live.launch({"action": "viewer"}), {"url": base})
+        for action in ("desktop", "viewer"):
+            self.assertIn(f'data-action="{action}"', session_panels([], [], live=True))
+
     def test_terminal_arguments_with_quoted_paths(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -89,13 +89,15 @@ class Live:
         raise ValueError("Viewer is still starting. Try again in a moment.")
 
     def launch(self, action):
-        if action.get("action") == "viewer":
+        mode = action.get("action")
+        if mode in ("viewer", "desktop"):
             with self.viewer_lock:
-                return {"url": self.open_viewer()}
+                base = self.open_viewer()
+            # The pinned Control UI identifies its own machine as the gateway source.
+            return {"url": base + "focus/desktop/source/gateway" if mode == "desktop" else base}
         session = self.activity.targets.get((action.get("runtime"), action.get("sid")))
         if not session or not session.workspace.is_dir():
             raise ValueError("Session or workspace unavailable. Refresh the session list.")
-        mode = action.get("action")
         script = terminal_script(self.root, session, mode)
         # Unique private launch files let Terminal read each request independently.
         path = self.scratch / f"{session.runtime}-{secrets.token_hex(6)}.command"

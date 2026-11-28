@@ -223,8 +223,9 @@ def session_panels(sessions, gaps, live=False):
         rows.append(note("No room-linked sessions found."))
     rows.append(note("Recent = a recorded update within 5 minutes. Native outcomes describe the last recorded step."))
     if live:
-        launchers.insert(0, '<button type="button" data-action="viewer">Open OpenClaw screen viewer ↗</button>' +
-                         note("Opens the container’s Control UI. Choose + → Desktop for screen sharing (requires the desktop layer). Paste the Gateway secret from the clipboard if prompted."))
+        launchers.insert(0, '<button type="button" data-action="desktop">Full OS screen ↗</button> '
+                         '<button type="button" data-action="viewer">OpenClaw Control UI ↗</button>' +
+                         note("Full OS screen opens the container’s Xfce desktop. If asked to sign in, paste the Gateway secret copied when the viewer starts."))
         launchers.append(note("Fork opens a new Terminal conversation from that point. Resume continues the saved original. Use an idle session for direct resume. Buzz-only tools are available inside Buzz."))
     else:
         launchers.append(note("Start ./hiveyard dashboard --live to open the screen viewer or a native session in Terminal.") +
