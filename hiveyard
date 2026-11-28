@@ -21,6 +21,7 @@ Usage: ./hiveyard COMMAND
                       Then restarts the container agents recorded as running.
   status              Show containers, Buzz, the managed agents, the endpoints and
                       the container agents.
+  dashboard           Refresh the private single-page usage dashboard and print its path.
   down                Stop the Linux services, then the container agents (even if
                       the services did not all stop). Volumes and owner keys are kept.
   agent COMMAND       Set up and manage agents in hardened containers (stage 1:
@@ -92,6 +93,7 @@ case "${1:-help}" in
     doctor) [[ $# == 1 ]] || { usage; exit 2; }; doctor ;;
     up)     shift; up "$@" ;;
     status) [[ $# == 1 ]] || { usage; exit 2; }; status ;;
+    dashboard) shift; exec python3 observability/dashboard.py "$@" ;;
     down)   [[ $# == 1 ]] || { usage; exit 2; }; down ;;
     agent)  shift; exec agents/agent "$@" ;;
     demo)

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Hiveyard · Activity dashboard</title>
+<style>
+:root{color-scheme:dark;--bg:#131817;--surface:#1b2220;--line:#37433f;--text:#e1e9e4;--muted:#a7b7ae;--lime:#c8ef96;--amber:#f2c385;font:13px/1.45 "IBM Plex Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}body{margin:0;color:var(--text);background:var(--bg)}main{max-width:1560px;margin:auto;padding:26px clamp(12px,2.5vw,44px)}
+header,.controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px}header{justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:14px}
+h1{font:600 25px/1.25 "Instrument Sans",system-ui,sans-serif;letter-spacing:-.04em;margin:0}h1 span{color:var(--muted);font-weight:400}
+time{color:var(--muted);font-size:12px}.tools{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 0;flex-wrap:wrap}
+button{font:inherit;font-size:11px;color:var(--text);background:var(--surface);border:1px solid var(--line);padding:4px 9px;border-radius:3px;cursor:pointer}
+button:hover,summary:hover{background:#29332e}button:focus-visible,summary:focus-visible{outline:2px solid var(--lime);outline-offset:-2px}
+.grid{display:grid;grid-template-columns:1.14fr 1fr 1fr;gap:12px;align-items:start}
+section{min-width:0;border:1px solid var(--line);background:var(--surface);border-radius:4px;overflow:hidden}
+h2{font:650 14px/1.25 "Instrument Sans",system-ui,sans-serif;margin:0;padding:12px 11px;background:#222c27;border-bottom:1px solid var(--line)}
+summary{display:flex;align-items:baseline;gap:8px;cursor:pointer;padding:6px 10px;min-height:30px;list-style:none;overflow-wrap:anywhere}summary::-webkit-details-marker{display:none}
+summary:before{content:'▸';color:var(--muted);font-size:10px}details[open]>summary:before{content:'▾';color:var(--lime)}summary b{margin-left:auto;text-align:right;color:var(--lime);font-size:12px;white-space:normal;font-variant-numeric:tabular-nums}
+details+details{border-top:1px solid #303a35}.inside{border-left:2px solid #617a61;margin:0 10px 8px 14px;padding-left:7px}.inside p{font-size:12px;line-height:1.55;margin:0;padding:4px;color:var(--muted)}.inside summary{font-size:12px;padding:4px}
+.gap>summary b,section:last-child summary b{color:var(--amber)}section:first-child>details:first-of-type>summary{align-items:center}section:first-child>details:first-of-type>summary b{font-size:21px;letter-spacing:-.045em}
+footer{color:var(--muted);border-top:1px solid var(--line);padding-top:10px;margin-top:16px;font-size:11px}code{color:var(--text)}
+@media(max-width:1000px){.grid{grid-template-columns:1fr 1fr}}@media(max-width:650px){main{padding:15px 9px}.grid{grid-template-columns:1fr}.tools{align-items:flex-start}h1{font-size:22px}}
+</style>
+</head>
+<body><main>
+<header><h1>Hiveyard <span>/ Activity dashboard</span></h1><time>Snapshot · <!-- collected --></time></header>
+<div class="tools"><span>Workspace activity &amp; account capacity</span>
+<div class="controls"><button id="expand">Expand all</button><button id="collapse">Collapse all</button></div></div>
+<div class="grid"><!-- panels --></div>
+<footer>Refresh the snapshot with <code>./hiveyard dashboard</code>, then reload this page. Times use the labels shown.</footer>
+</main><script>
+for (const [id, open] of [['expand', true], ['collapse', false]]) {
+  document.getElementById(id).addEventListener('click', () => {
+    for (const row of document.querySelectorAll('details')) row.open = open;
+  });
+}
+</script></body></html>

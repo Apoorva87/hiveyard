@@ -20,6 +20,12 @@ Docs, setup guide and walk-throughs: **https://apoorva87.github.io/hiveyard/**
 
 The acceptance record identifies which program ran each check and where its evidence lives. [Acceptance record](docs/acceptance.md#evidence-from-the-setup-mac)
 
+## Local activity dashboard
+
+Run `./hiveyard dashboard` and open the printed HTML file in a browser. Rerun the command and reload to refresh. Each field expands in place. The report uses the coordinator and builder handoff workspaces, the two project rooms, and the OpenClaw gateway. It records token buckets, tool counts, message references, subscription snapshots and container state. The private output lives in the ignored `.local/observability/` directory.
+
+The builder’s window comes from its last saved Codex rollout. OpenClaw queries its signed-in provider when you refresh. Claude’s current limits are available through its native `/usage` command. The page runs offline and requires only Python’s standard library to generate, plus the existing Apple Container services for their respective sections.
+
 ## Deployment
 
 ```mermaid
