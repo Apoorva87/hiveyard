@@ -11,8 +11,9 @@ Repo is PUBLIC. Technical docs: docs/internals/index.html (live at /internals/ o
 
 ## Status (verified)
 - Works: relay stack; Claude+Codex answer the owner via Buzz; OpenClaw runs hardened (stage 1: NOT network-contained, open egress), signs in with ChatGPT device code, answers in room `containment-lab`; `agent view/shell/logs`; optional full desktop layer.
-- Never run: GBrain and Jaeger deployed, agent-to-agent mention/handoff on the relay, `demo handoff|memory`, clean-Mac setup. Tracing was proven only by a throwaway spike (Claude+Codex traces with token counts).
-- Missing: per-project config (rooms/roles are constants), OpenClaw in a shared room, stage 2 allow-list, permanent tracing. Do not claim more than has been run.
+- Jaeger is deployed. Synthetic OTLP/HTTP ingest and lookup by trace ID passed on 2026-11-28. The earlier throwaway spike captured Claude and Codex traces with token counts.
+- Never run: GBrain deployed, agent-to-agent mention/handoff on the relay, `demo handoff|memory`, clean-Mac setup.
+- Missing: per-project config (rooms/roles are constants), OpenClaw in a shared room, stage 2 allow-list, verified ongoing Buzz runtime trace export. Do not claim more than has been run.
 
 ## Commands
 - Tests (no containers; stubs in agents/test/stubs): `for t in agents/test/test_*.sh checks/test_output.sh; do bash "$t"; done`. Syntax: `bash -n` on `hiveyard agents/agent agents/*.sh agents/lib/*.sh agents/auth/*.sh agents/openclaw/*.sh`.
@@ -28,6 +29,6 @@ Repo is PUBLIC. Technical docs: docs/internals/index.html (live at /internals/ o
 ## Gotchas
 - Apple Container: first `--network` gets the default route (put `default` before `hiveyard-buzz`); a volume attaches to ONE running container; `container cp` only reaches the root fs (not /workspace, /state); `exec -it` needs a real TTY; relay-stack ports are open on the internal network.
 - OpenClaw: `agent add` is idempotent and refreshes config; `start` recreates the container; desktop layer tag = hash(Dockerfile+base); never run `git` in the agent's workspace (agent-written hooks); a second agent via `--name` stops at step 10 (room is fixed).
-- Jaeger v2: list/search is `/api/v3/...`, old `/api/services` 404s; port 4318 is held by another project's Docker container: run Jaeger on spare ports.
+- Jaeger v2: list/search is `/api/v3/...`, old `/api/services` 404s; Mac loopback ports are 14317 (OTLP/gRPC), 14318 (OTLP/HTTP) and 16686 (UI).
 - Bash tool is zsh: a loop variable named `path` clobbers PATH; `/dev/tcp` is bash-only; Playwright blocks `file:` (serve with `python3 -m http.server --bind 127.0.0.1`) and drops `.playwright-mcp/` into cwd (delete it).
 - Site/docs HTML: no backslashes in Python 3.9 f-string expressions when generating pages; docs snippets quote source verbatim with line refs that drift as code changes.

@@ -59,6 +59,6 @@ These checks used synthetic fixtures on November 25–26, 2026. The first Buzz t
 | Native desktop discovery | Before trust, Buzz 1.0.6 reported “Could not reach the relay.” After the owner approved the hostname-specific certificate, Buzz discovered `https://localhost:8443`, accepted the existing local owner identity and opened the community. A separate curl request using its default CA settings still returned error 60. |
 | Private room and agent setup | Buzz created the private `project-smoke` room and showed “Only people you add.” Its member list showed both the Claude coordinator and Codex builder as members. Each agent had its own assigned workspace and one session per thread. Codex apps and plugins were off. |
 | GBrain image | The BuildKit VM started after the owner disabled Rosetta. Its first ARM64 build reached the CLI smoke check and failed because the image lacked `src/cli.ts`. The corrected build context contains the pinned entry point, and the extracted source passed the same command on macOS. |
-| Tracing | The native Jaeger binary validated its configuration and reopened its Badger files. |
+| Tracing | The deployed Hiveyard Jaeger accepted a synthetic OTLP/HTTP span on Mac port 14318. The query endpoint on port 16686 returned that span by trace ID. The native binary also reopened its Badger files in the earlier isolated check. |
 
 Live GBrain reachability, relay event survival, OTLP span retention, and the two Buzz-managed agents' handoff, intervention, interruption and trace correlation need a deployment run.

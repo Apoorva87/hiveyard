@@ -15,7 +15,8 @@ Docs, setup guide and walk-throughs: **https://apoorva87.github.io/hiveyard/**
 | GBrain private grants, shared promotion, cold restart and full restore | Passed in an isolated test of the production handler |
 | Codex subscription turn | Passed with the official PATH CLI |
 | Claude subscription turn | Pending in Buzz. The PATH CLI reported a first-party login, then returned “Not logged in” during its test turn. |
-| Live GBrain reachability and Jaeger span retention | Pending |
+| Jaeger ingest and query | Passed on the setup Mac. A synthetic OTLP/HTTP span was retrieved by trace ID through the dashboard’s Jaeger endpoint. |
+| Live GBrain reachability and Jaeger retention across restart | Pending |
 | Buzz-managed handoff and human intervention | Pending |
 
 The acceptance record identifies which program ran each check and where its evidence lives. [Acceptance record](docs/acceptance.md#evidence-from-the-setup-mac)
