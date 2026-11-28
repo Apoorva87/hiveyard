@@ -45,6 +45,7 @@ class Live:
         self.report_lock = Lock()
         self.viewer_lock = Lock()
         self.frame_lock = Lock()
+        self.input_lock = Lock()
         self.frame_time = self.start_attempt = float("-inf")
         self.frame_bytes = b""
         self.viewer = None
@@ -88,6 +89,43 @@ class Live:
             self.frame_time = time.monotonic()
             self.frame_bytes = result.stdout
             return self.frame_bytes
+
+    def desktop_input(self, event):
+        kind = event.get("kind")
+        def integer(field, low, high):
+            value = event.get(field)
+            return type(value) is int and low <= value <= high
+
+        if kind in ("click", "drag", "scroll"):
+            valid = integer("x", 0, 32767) and integer("y", 0, 32767)
+            if kind == "scroll":
+                valid = valid and event.get("direction") in ("Up", "Down", "Left", "Right") and integer("amount", 1, 12)
+            else:
+                valid = valid and integer("button", 0, 2)
+                if kind == "click":
+                    valid = valid and integer("count", 1, 2)
+                else:
+                    valid = valid and integer("toX", 0, 32767) and integer("toY", 0, 32767)
+        elif kind == "text":
+            text = event.get("text")
+            valid = isinstance(text, str) and 0 < len(text) <= 2048
+        elif kind == "key":
+            key, modifiers = event.get("key"), event.get("modifiers")
+            valid = (isinstance(key, str) and 0 < len(key) <= 24 and isinstance(modifiers, list)
+                     and len(modifiers) <= 4 and all(m in ("ctrl", "shift", "alt", "super") for m in modifiers))
+        else:
+            valid = False
+        if not valid:
+            raise ValueError("Unsupported desktop gesture.")
+        source = (self.root / "agents/openclaw/desktop/input.mjs").read_text()
+        with self.input_lock:
+            subprocess.run(["container", "exec", "--interactive", "--user", "1000:1000", "--workdir", "/app",
+                            "hiveyard-agent-openclaw", "node", "--input-type=module", "-e", source],
+                           input=json.dumps(event).encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=True, timeout=10)
+            with self.frame_lock:
+                self.frame_time = float("-inf")
+        return {"ok": True}
 
     def open_viewer(self):
         if self.viewer is None or self.viewer.poll() is not None:
@@ -183,18 +221,18 @@ def serve(root, port=PORT):
                         return self.reply(200, live.frame(), "image/jpeg")
                     except (OSError, ValueError, subprocess.SubprocessError):
                         return self.reply(503, "Screen unavailable. Check the OpenClaw container and its desktop layer.", "text/plain")
-                if self.path != "/launch":
+                if self.path not in ("/launch", "/desktop/input"):
                     return self.reply(404, "Unknown action", "text/plain")
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < length <= 512:
+                    if not 0 < length <= (16384 if self.path == "/desktop/input" else 512):
                         raise ValueError("Invalid action")
                     action = json.loads(self.rfile.read(length))
                     if not isinstance(action, dict):
                         raise ValueError("Invalid action")
-                    result = live.launch(action)
+                    result = live.desktop_input(action) if self.path == "/desktop/input" else live.launch(action)
                 except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError) as err:
-                    message = str(err) if type(err) is ValueError else "Unable to launch this session."
+                    message = str(err) if type(err) is ValueError else ("Desktop input failed." if self.path == "/desktop/input" else "Unable to launch this session.")
                     return self.reply(400, json.dumps({"message":message}), "application/json")
                 self.reply(200, json.dumps(result), "application/json")
 

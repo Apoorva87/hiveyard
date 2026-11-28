@@ -226,7 +226,7 @@ def session_panels(sessions, gaps, live=False):
         launchers.insert(0, '<a href="/desktop" target="_blank" rel="noopener">Full OS screen ↗</a> '
                          '<button type="button" data-action="interactive-desktop">Interactive desktop ↗</button> '
                          '<button type="button" data-action="viewer">OpenClaw Control UI ↗</button>' +
-                         note("Full OS screen shows the Linux desktop. Interactive desktop uses OpenClaw’s gateway for keyboard and mouse access."))
+                         note("Full OS screen controls the Linux desktop directly. Interactive desktop opens the gateway’s viewer."))
         launchers.append(note("Fork opens a new Terminal conversation from that point. Resume continues the saved original. Use an idle session for direct resume. Buzz-only tools are available inside Buzz."))
     else:
         launchers.append(note("Start ./hiveyard dashboard --live to open the screen viewer or a native session in Terminal.") +
