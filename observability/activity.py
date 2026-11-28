@@ -223,11 +223,13 @@ def session_panels(sessions, gaps, live=False):
         rows.append(note("No room-linked sessions found."))
     rows.append(note("Recent = a recorded update within 5 minutes. Native outcomes describe the last recorded step."))
     if live:
-        launchers.insert(0, '<button type="button" data-action="desktop">Full OS screen ↗</button> '
+        launchers.insert(0, '<a href="/desktop" target="_blank" rel="noopener">Full OS screen ↗</a> '
+                         '<button type="button" data-action="interactive-desktop">Interactive desktop ↗</button> '
                          '<button type="button" data-action="viewer">OpenClaw Control UI ↗</button>' +
-                         note("Full OS screen opens the container’s Xfce desktop. If asked to sign in, paste the Gateway secret copied when the viewer starts."))
+                         note("Full OS screen shows the Linux desktop. Interactive desktop uses OpenClaw’s gateway for keyboard and mouse access."))
         launchers.append(note("Fork opens a new Terminal conversation from that point. Resume continues the saved original. Use an idle session for direct resume. Buzz-only tools are available inside Buzz."))
     else:
         launchers.append(note("Start ./hiveyard dashboard --live to open the screen viewer or a native session in Terminal.") +
-                         '<a href="http://127.0.0.1:18790/">Open live dashboard ↗</a>')
+                         '<a href="http://127.0.0.1:18790/">Open live dashboard ↗</a> · '
+                         '<a href="http://127.0.0.1:18790/desktop">Full OS screen ↗</a>')
     return panel("Sessions by project & agent", rows) + panel("Session launchers", launchers)

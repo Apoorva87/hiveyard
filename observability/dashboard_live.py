@@ -44,6 +44,9 @@ class Live:
         self.activity_lock = Lock()
         self.report_lock = Lock()
         self.viewer_lock = Lock()
+        self.frame_lock = Lock()
+        self.frame_time = self.start_attempt = float("-inf")
+        self.frame_bytes = b""
         self.viewer = None
         self.viewer_port = None
         self.sessions_html = self.page_template = ""
@@ -63,6 +66,28 @@ class Live:
                 self.page_template = generate(self.root, session_html="<!-- live sessions -->", live_key=self.key)
                 self.last_report = time.monotonic()
         return self.page_template.replace("<!-- live sessions -->", self.sessions())
+
+    def frame(self):
+        """Take a view-only frame on demand, reusing one sample across tabs."""
+        with self.frame_lock:
+            now = time.monotonic()
+            if now - self.frame_time < 1:
+                return self.frame_bytes
+            command = ["container", "exec", "--user", "1000:1000", "hiveyard-agent-openclaw"]
+            source = (self.root / "agents/openclaw/desktop/frame.py").read_bytes()
+            result = subprocess.run([*command[:2], "--interactive", *command[2:], "python3", "-I", "-"],
+                                    input=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8)
+            if result.returncode == 3 and now - self.start_attempt > 30:
+                self.start_attempt = now
+                # Ask the gateway to start its configured desktop. Its ticket stays in the guest.
+                subprocess.run([*command, "node", "/app/openclaw.mjs", "gateway", "call", "desktop.observe",
+                                "--params", '{"source":{"kind":"host"},"control":false}', "--json"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            if result.returncode or not result.stdout.startswith(b"\xff\xd8"):
+                raise ValueError("Screen unavailable. Check that the container is running and its Xfce desktop layer is enabled.")
+            self.frame_time = time.monotonic()
+            self.frame_bytes = result.stdout
+            return self.frame_bytes
 
     def open_viewer(self):
         if self.viewer is None or self.viewer.poll() is not None:
@@ -90,11 +115,11 @@ class Live:
 
     def launch(self, action):
         mode = action.get("action")
-        if mode in ("viewer", "desktop"):
+        if mode in ("viewer", "interactive-desktop"):
             with self.viewer_lock:
                 base = self.open_viewer()
             # The pinned Control UI identifies its own machine as the gateway source.
-            return {"url": base + "focus/desktop/source/gateway" if mode == "desktop" else base}
+            return {"url": base + "focus/desktop/source/gateway" if mode == "interactive-desktop" else base}
         session = self.activity.targets.get((action.get("runtime"), action.get("sid")))
         if not session or not session.workspace.is_dir():
             raise ValueError("Session or workspace unavailable. Refresh the session list.")
@@ -118,9 +143,9 @@ def serve(root, port=PORT):
 
         class Handler(BaseHTTPRequestHandler):
             def reply(self, status, content, mime):
-                data = content.encode()
+                data = content if isinstance(content, bytes) else content.encode()
                 self.send_response(status)
-                self.send_header("Content-Type", mime + "; charset=utf-8")
+                self.send_header("Content-Type", mime if isinstance(content, bytes) else mime + "; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Frame-Options", "DENY")
@@ -142,6 +167,9 @@ def serve(root, port=PORT):
                     return self.reply(403, "Loopback access required", "text/plain")
                 if self.path == "/":
                     return self.reply(200, live.page(), "text/html")
+                if self.path == "/desktop":
+                    page = (root / "observability/desktop.html").read_text().replace("LIVE_KEY", live.key)
+                    return self.reply(200, page, "text/html")
                 if self.path == "/sessions":
                     return self.reply(200, live.sessions(), "text/html")
                 self.reply(404, "Unknown page", "text/plain")
@@ -150,6 +178,11 @@ def serve(root, port=PORT):
                 if (not self.local() or self.headers.get("Origin") != f"http://127.0.0.1:{self.server.server_port}"
                         or not hmac.compare_digest(self.headers.get("X-Hiveyard-Key", ""), live.key)):
                     return self.reply(403, "Open the local dashboard to launch a session.", "text/plain")
+                if self.path == "/desktop/frame":
+                    try:
+                        return self.reply(200, live.frame(), "image/jpeg")
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        return self.reply(503, "Screen unavailable. Check the OpenClaw container and its desktop layer.", "text/plain")
                 if self.path != "/launch":
                     return self.reply(404, "Unknown action", "text/plain")
                 try:
