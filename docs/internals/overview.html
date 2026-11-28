@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Architecture overview | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Architecture overview</h1>
+<p class="lede">The whole system on one page: what runs on the Mac and what runs in Apple Container VMs, which script owns each piece, how a message travels and where each hop authenticates, who holds which key, where every piece of state lives, and how versions are pinned.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note warn"><p><strong>Live state on 2026-11-27 differs from the README picture.</strong> The five relay containers and the OpenClaw agent are running. <code>hiveyard-gbrain</code>, <code>hiveyard-jaeger</code>, their volumes, the <code>hiveyard-traces</code> network, the GBrain image and <code>~/.hiveyard/gbrain/</code> do not exist on this Mac. <code>./hiveyard up --full</code> has never completed here. Everything this page says about GBrain and Jaeger comes from the scripts, not from a running service. <span class="tag v">verified</span></p>
+<p>Also: <code>127.0.0.1:4318</code> (Jaeger's OTLP/HTTP port) is already held by an unrelated Docker Desktop container (<code>narad-api-1</code>). Starting Jaeger would probably fail to publish that port, and any OTLP export to <code>127.0.0.1:4318</code> today reaches that other program. <span class="tag v">verified</span> listener; failure on start <span class="tag i">inferred</span></p></div>
+
+<h2>Purpose in one paragraph</h2>
+<p>Hiveyard is a set of Bash and Python scripts that turn one Apple Silicon Mac into a private team workspace. A self-hosted Buzz relay (Nostr-based chat, five containers) runs in Apple Container 1.3.1, where every container is its own small Linux VM. The Buzz desktop app on the Mac hosts two "native" agents (a Claude Code coordinator and a Codex builder) that run as ordinary Mac processes on the owner's subscriptions. Optional GBrain (scoped memory over authenticated HTTP) and Jaeger (OTLP tracing) containers add durable memory and traces. Separately, <code>./hiveyard agent</code> runs an OpenClaw agent inside a hardened container that joins its own private room. Stage 1 hardens that container's file system and privileges; it does <em>not</em> limit its network. Hiveyard adds no runtime of its own beyond small forwarders: it composes Buzz, Apple Container, GBrain, Jaeger and OpenClaw and checks their boundaries. <span class="tag v">verified</span></p>
+<p class="src">README.md; hiveyard; start.command; docs/agents.md; container ls --all; ./hiveyard status</p>
+
+<h2>Component map</h2>
+<p>Solid lines are paths that exist on this Mac now. Dashed lines are designed paths whose target is not running here. Addresses are what Apple Container assigned on this Mac; they change when containers are recreated.</p>
+<div class="diagram">
+<svg viewBox="0 0 1040 745" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Hiveyard component map: Mac host processes, loopback ports, Apple Container networks and the internet">
+<defs>
+<marker id="aA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f2b66d"/></marker>
+<marker id="aI" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9aa7ff"/></marker>
+<marker id="aM" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a95a3"/></marker>
+<marker id="aG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6fcf97"/></marker>
+</defs>
+<g font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<!-- Mac host -->
+<rect x="10" y="10" width="1020" height="290" rx="10" fill="none" stroke="#9aa7ff" stroke-width="1.5"/>
+<text x="24" y="28" fill="#9aa7ff" font-size="13" font-weight="600">Mac host &#183; one macOS user (the owner) &#183; native processes</text>
+<!-- processes row -->
+<rect x="30" y="45" width="170" height="80" rx="6" fill="#1a212c" stroke="#3a4556"/>
+<text x="40" y="65" fill="#eef2f7" font-size="12.5" font-weight="600">./hiveyard &#183; agents/agent</text>
+<text x="40" y="82" fill="#8a95a3" font-size="10.5">start.command / stop.command</text>
+<text x="40" y="97" fill="#8a95a3" font-size="10.5">container CLI 1.3.1</text>
+<text x="40" y="112" fill="#8a95a3" font-size="10.5">holds owner key only in admit</text>
+<rect x="215" y="45" width="150" height="80" rx="6" fill="#1a212c" stroke="#f2b66d"/>
+<text x="225" y="65" fill="#eef2f7" font-size="12.5" font-weight="600">Buzz.app 1.0.6</text>
+<text x="225" y="82" fill="#8a95a3" font-size="10.5">.local/Buzz.app (desktop)</text>
+<text x="225" y="97" fill="#8a95a3" font-size="10.5">owner identity in profile</text>
+<text x="225" y="112" fill="#8a95a3" font-size="10.5">hosts + spawns agents</text>
+<rect x="380" y="45" width="200" height="80" rx="6" fill="#1a212c" stroke="#3a4556"/>
+<text x="390" y="65" fill="#eef2f7" font-size="12.5" font-weight="600">Claude Code 2.1.332</text>
+<text x="390" y="82" fill="#8a95a3" font-size="10.5">coordinator, Buzz-managed</text>
+<text x="390" y="97" fill="#8a95a3" font-size="10.5">~/Library/Application Support/</text>
+<text x="390" y="112" fill="#8a95a3" font-size="10.5">Buzz/claude-code/2.1.332</text>
+<rect x="595" y="45" width="195" height="80" rx="6" fill="#1a212c" stroke="#3a4556"/>
+<text x="605" y="65" fill="#eef2f7" font-size="12.5" font-weight="600">Codex 0.172.0</text>
+<text x="605" y="82" fill="#8a95a3" font-size="10.5">builder, Buzz-managed</text>
+<text x="605" y="97" fill="#8a95a3" font-size="10.5">CODEX_HOME = Buzz/codex-home</text>
+<text x="605" y="112" fill="#8a95a3" font-size="10.5">(auth, config link to ~/.codex)</text>
+<!-- spawn arrow -->
+<line x1="365" y1="85" x2="378" y2="85" stroke="#f2b66d" stroke-width="1.5" marker-end="url(#aA)"/>
+<!-- right column: keychain + state -->
+<rect x="825" y="45" width="190" height="62" rx="6" fill="#1a212c" stroke="#3a4556"/>
+<text x="835" y="64" fill="#eef2f7" font-size="12" font-weight="600">login keychain</text>
+<text x="835" y="80" fill="#8a95a3" font-size="10.5">relay CA, trusted for SSL</text>
+<text x="835" y="95" fill="#8a95a3" font-size="10.5">host localhost only</text>
+<rect x="825" y="115" width="190" height="170" rx="6" fill="#1a212c" stroke="#3a4556"/>
+<text x="835" y="134" fill="#eef2f7" font-size="12" font-weight="600">state on the Mac</text>
+<text x="835" y="152" fill="#8a95a3" font-size="10.5">~/.local/state/hiveyard/relay</text>
+<text x="845" y="166" fill="#6b7686" font-size="10">relay.env &#183; owner-key.txt &#183; root.crt</text>
+<text x="835" y="184" fill="#8a95a3" font-size="10.5">~/.hiveyard</text>
+<text x="845" y="198" fill="#6b7686" font-size="10">agents/openclaw/ (gbrain/ absent)</text>
+<text x="835" y="216" fill="#8a95a3" font-size="10.5">~/Library/Application Support/</text>
+<text x="845" y="230" fill="#6b7686" font-size="10">com.apple.container/volumes/*</text>
+<text x="845" y="244" fill="#6b7686" font-size="10">Buzz/ &#183; xyz.block.buzz.desktop/</text>
+<text x="835" y="262" fill="#8a95a3" font-size="10.5">~/.claude &#183; ~/.codex</text>
+<text x="845" y="276" fill="#6b7686" font-size="10">subscription logins, transcripts</text>
+<!-- loopback ports row -->
+<text x="124" y="207" fill="#8a95a3" font-size="11">127.0.0.1 only &#8595;</text>
+<rect x="30" y="215" width="170" height="60" rx="5" fill="#10151c" stroke="#3a4556" stroke-dasharray="4 3"/>
+<text x="40" y="234" fill="#d9dee5" font-size="11.5" font-weight="600">:18789 agent view</text>
+<text x="40" y="249" fill="#8a95a3" font-size="10">viewer.py, only while it runs;</text>
+<text x="40" y="263" fill="#8a95a3" font-size="10">container exec, not a port publish</text>
+<rect x="215" y="215" width="150" height="60" rx="5" fill="#10151c" stroke="#f2b66d"/>
+<text x="225" y="234" fill="#d9dee5" font-size="11.5" font-weight="600">:8443 relay (Caddy)</text>
+<text x="225" y="249" fill="#8a95a3" font-size="10">https:// and wss://</text>
+<text x="225" y="263" fill="#8a95a3" font-size="10">localhost:8443</text>
+<rect x="380" y="215" width="220" height="60" rx="5" fill="#10151c" stroke="#3a4556" stroke-dasharray="4 3"/>
+<text x="390" y="234" fill="#8a95a3" font-size="11.5" font-weight="600">:3131 GBrain /mcp</text>
+<text x="390" y="249" fill="#6b7686" font-size="10">HTTP JSON-RPC + bearer token</text>
+<text x="390" y="263" fill="#6b7686" font-size="10">not running on this Mac</text>
+<rect x="620" y="215" width="170" height="60" rx="5" fill="#10151c" stroke="#3a4556" stroke-dasharray="4 3"/>
+<text x="630" y="234" fill="#8a95a3" font-size="11.5" font-weight="600">:4317 :4318 :16686</text>
+<text x="630" y="249" fill="#6b7686" font-size="10">Jaeger OTLP + UI, no auth</text>
+<text x="630" y="263" fill="#ef7b7b" font-size="10">:4318 taken by another app</text>
+<!-- process to port arrows -->
+<line x1="115" y1="125" x2="115" y2="213" stroke="#6fcf97" stroke-width="1.4" marker-end="url(#aG)"/>
+<line x1="290" y1="125" x2="290" y2="213" stroke="#f2b66d" stroke-width="1.8" marker-end="url(#aA)"/>
+<text x="296" y="160" fill="#f2b66d" font-size="10.5">HTTPS (NIP-11)</text>
+<text x="296" y="174" fill="#f2b66d" font-size="10.5">+ WSS, macOS trust</text>
+<path d="M480,125 V165 H705" fill="none" stroke="#8a95a3" stroke-width="1.2" stroke-dasharray="5 4"/>
+<line x1="695" y1="125" x2="695" y2="165" stroke="#8a95a3" stroke-width="1.2" stroke-dasharray="5 4"/>
+<line x1="490" y1="165" x2="490" y2="213" stroke="#8a95a3" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#aM)"/>
+<line x1="705" y1="165" x2="705" y2="213" stroke="#8a95a3" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#aM)"/>
+<text x="500" y="186" fill="#8a95a3" font-size="10">shell: config/gbrain/call (design)</text>
+<text x="715" y="186" fill="#8a95a3" font-size="10">OTLP traces</text>
+<text x="715" y="199" fill="#8a95a3" font-size="10">(design)</text>
+<!-- harness to internet -->
+<path d="M480,45 V36 H810 V345 H828" fill="none" stroke="#9aa7ff" stroke-width="1.5" marker-end="url(#aI)"/>
+<line x1="695" y1="45" x2="695" y2="36" stroke="#9aa7ff" stroke-width="1.5"/>
+<text x="560" y="32" fill="#9aa7ff" font-size="10.5">model API over HTTPS, subscription OAuth</text>
+
+<!-- Apple Container -->
+<rect x="10" y="318" width="790" height="368" rx="10" fill="none" stroke="#f2b66d" stroke-width="1.5"/>
+<text x="24" y="337" fill="#f2b66d" font-size="13" font-weight="600">Apple Container 1.3.1 &#183; one Linux VM per container &#183; vmnet networks</text>
+<!-- hiveyard-buzz network -->
+<rect x="25" y="347" width="345" height="300" rx="8" fill="#10151c" stroke="#3a4556" stroke-dasharray="6 4"/>
+<text x="35" y="363" fill="#d9dee5" font-size="11.5" font-weight="600">hiveyard-buzz &#183; hostOnly &#183; 192.168.128.0/24</text>
+<rect x="35" y="375" width="160" height="52" rx="5" fill="#1a212c" stroke="#3a4556"/>
+<text x="44" y="393" fill="#eef2f7" font-size="11.5" font-weight="600">relay  .7</text>
+<text x="44" y="408" fill="#8a95a3" font-size="10">buzz-relay :3000 ws/http</text>
+<text x="44" y="421" fill="#8a95a3" font-size="10">:8080 readiness &#183; vol git</text>
+<rect x="220" y="375" width="140" height="52" rx="5" fill="#1a212c" stroke="#f2b66d"/>
+<text x="229" y="393" fill="#eef2f7" font-size="11.5" font-weight="600">tls (Caddy)  .8</text>
+<text x="229" y="408" fill="#8a95a3" font-size="10">:8443 tls internal</text>
+<text x="229" y="421" fill="#8a95a3" font-size="10">vols tls-data, tls-config</text>
+<line x1="220" y1="401" x2="197" y2="401" stroke="#f2b66d" stroke-width="1.6" marker-end="url(#aA)"/>
+<rect x="35" y="450" width="72" height="44" rx="5" fill="#1a212c" stroke="#3a4556"/>
+<text x="42" y="467" fill="#eef2f7" font-size="10.5" font-weight="600">pg .2</text>
+<text x="42" y="482" fill="#8a95a3" font-size="9.5">:5432</text>
+<rect x="114" y="450" width="72" height="44" rx="5" fill="#1a212c" stroke="#3a4556"/>
+<text x="121" y="467" fill="#eef2f7" font-size="10.5" font-weight="600">redis .3</text>
+<text x="121" y="482" fill="#8a95a3" font-size="9.5">:6379 AOF</text>
+<rect x="193" y="450" width="80" height="44" rx="5" fill="#1a212c" stroke="#3a4556"/>
+<text x="200" y="467" fill="#eef2f7" font-size="10.5" font-weight="600">silo .4</text>
+<text x="200" y="482" fill="#8a95a3" font-size="9.5">:9000 S3</text>
+<line x1="80" y1="427" x2="72" y2="448" stroke="#f2b66d" stroke-width="1.2" marker-end="url(#aA)"/>
+<line x1="115" y1="427" x2="148" y2="448" stroke="#f2b66d" stroke-width="1.2" marker-end="url(#aA)"/>
+<line x1="150" y1="427" x2="228" y2="448" stroke="#f2b66d" stroke-width="1.2" marker-end="url(#aA)"/>
+<text x="35" y="515" fill="#6b7686" font-size="9.5">gateway .1 = the Mac; no route to the internet</text>
+<!-- default network -->
+<rect x="380" y="347" width="225" height="300" rx="8" fill="#10151c" stroke="#3a4556" stroke-dasharray="6 4"/>
+<text x="390" y="363" fill="#d9dee5" font-size="11.5" font-weight="600">default &#183; nat &#183; 192.168.64.0/24</text>
+<rect x="395" y="375" width="195" height="48" rx="5" fill="#10151c" stroke="#5a6577" stroke-dasharray="4 3"/>
+<text x="404" y="393" fill="#8a95a3" font-size="11" font-weight="600">hiveyard-gbrain :3131</text>
+<text x="404" y="408" fill="#6b7686" font-size="10">PGLite vol &#183; absent here</text>
+<rect x="395" y="433" width="195" height="40" rx="5" fill="#1a212c" stroke="#3a4556"/>
+<text x="404" y="450" fill="#eef2f7" font-size="10.5" font-weight="600">buildkit .4</text>
+<text x="404" y="464" fill="#8a95a3" font-size="9.5">Apple image builder VM</text>
+<text x="395" y="490" fill="#6b7686" font-size="9.5">also: muster-* (other project, stopped)</text>
+<text x="395" y="504" fill="#6b7686" font-size="9.5">gateway + DNS .1 = the Mac, NAT out</text>
+<!-- OpenClaw straddling -->
+<rect x="250" y="545" width="230" height="78" rx="6" fill="#1a212c" stroke="#6fcf97" stroke-width="1.5"/>
+<text x="260" y="564" fill="#eef2f7" font-size="12" font-weight="600">hiveyard-agent-openclaw</text>
+<text x="260" y="580" fill="#8a95a3" font-size="10">eth1 192.168.128.24 &#183; eth0 192.168.64.31</text>
+<text x="260" y="595" fill="#8a95a3" font-size="10">ro root, cap-drop ALL, uid 1000, 2 CPU 4 GiB</text>
+<text x="260" y="610" fill="#ef7b7b" font-size="10">stage 1: NOT network-contained</text>
+<line x1="300" y1="545" x2="300" y2="429" stroke="#f2b66d" stroke-width="1.6" marker-end="url(#aA)"/>
+<text x="306" y="520" fill="#f2b66d" font-size="10">wss://localhost:8443</text>
+<text x="306" y="533" fill="#f2b66d" font-size="10">via in-VM forwarder</text>
+<!-- traces network -->
+<rect x="620" y="347" width="170" height="160" rx="8" fill="#10151c" stroke="#3a4556" stroke-dasharray="6 4"/>
+<text x="630" y="363" fill="#8a95a3" font-size="11.5" font-weight="600">hiveyard-traces &#183; hostOnly</text>
+<text x="630" y="377" fill="#6b7686" font-size="10">network absent here</text>
+<rect x="635" y="390" width="140" height="58" rx="5" fill="#10151c" stroke="#5a6577" stroke-dasharray="4 3"/>
+<text x="644" y="408" fill="#8a95a3" font-size="11" font-weight="600">hiveyard-jaeger</text>
+<text x="644" y="423" fill="#6b7686" font-size="10">Badger vol, 7-day TTL</text>
+<text x="644" y="437" fill="#6b7686" font-size="10">absent here</text>
+<!-- port to container arrows -->
+<line x1="290" y1="275" x2="290" y2="373" stroke="#f2b66d" stroke-width="1.8" marker-end="url(#aA)"/>
+<line x1="490" y1="275" x2="490" y2="373" stroke="#8a95a3" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#aM)"/>
+<line x1="705" y1="275" x2="705" y2="388" stroke="#8a95a3" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#aM)"/>
+<!-- OpenClaw to internet -->
+<path d="M420,623 V665 H828" fill="none" stroke="#9aa7ff" stroke-width="1.5" marker-end="url(#aI)"/>
+<text x="500" y="660" fill="#9aa7ff" font-size="10.5">model + plugin download, NAT via default (open egress)</text>
+<!-- agent view to OpenClaw -->
+<path d="M115,275 V308 H18 V632 H248" fill="none" stroke="#6fcf97" stroke-width="1.3" stroke-dasharray="2 3" marker-end="url(#aG)"/>
+<text x="38" y="566" fill="#6fcf97" font-size="10">container exec -i</text>
+<text x="38" y="580" fill="#6fcf97" font-size="10">to Gateway 127.0.0.1:18789</text>
+<text x="38" y="594" fill="#6fcf97" font-size="10">(no network path)</text>
+
+<!-- Internet -->
+<rect x="830" y="318" width="200" height="368" rx="10" fill="none" stroke="#9aa7ff" stroke-width="1.5"/>
+<text x="844" y="337" fill="#9aa7ff" font-size="13" font-weight="600">Internet</text>
+<text x="844" y="362" fill="#d9dee5" font-size="10.5">Anthropic API (Claude)</text>
+<text x="844" y="380" fill="#d9dee5" font-size="10.5">OpenAI / ChatGPT (Codex,</text>
+<text x="854" y="394" fill="#d9dee5" font-size="10.5">OpenClaw sign-in + model)</text>
+<text x="844" y="414" fill="#d9dee5" font-size="10.5">ghcr.io, docker.io (images)</text>
+<text x="844" y="432" fill="#d9dee5" font-size="10.5">registry.npmjs.org</text>
+<text x="854" y="446" fill="#8a95a3" font-size="10">(@openclaw/buzz, unpinned)</text>
+<text x="844" y="466" fill="#d9dee5" font-size="10.5">github.com (Buzz.app,</text>
+<text x="854" y="480" fill="#8a95a3" font-size="10">nak, GBrain source)</text>
+<text x="844" y="500" fill="#d9dee5" font-size="10.5">Debian archive (desktop</text>
+<text x="854" y="514" fill="#8a95a3" font-size="10">layer, unpinned)</text>
+<!-- legend -->
+<line x1="20" y1="712" x2="50" y2="712" stroke="#f2b66d" stroke-width="1.8"/>
+<text x="56" y="716" fill="#8a95a3" font-size="10.5">relay path (TLS ends at Caddy)</text>
+<line x1="245" y1="712" x2="275" y2="712" stroke="#9aa7ff" stroke-width="1.5"/>
+<text x="281" y="716" fill="#8a95a3" font-size="10.5">model / internet traffic</text>
+<line x1="430" y1="712" x2="460" y2="712" stroke="#8a95a3" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="466" y="716" fill="#8a95a3" font-size="10.5">designed, target not running here</text>
+<line x1="665" y1="712" x2="695" y2="712" stroke="#6fcf97" stroke-width="1.3" stroke-dasharray="2 3"/>
+<text x="701" y="716" fill="#8a95a3" font-size="10.5">operator access (host to agent)</text>
+<text x="20" y="736" fill="#6b7686" font-size="10">Addresses as assigned on this Mac on 2026-11-27. Each network also has a random IPv6 /64 (not shown: it identifies the Mac).</text>
+</g>
+</svg>
+</div>
+<p class="src">container ls --all; container inspect (all six); container network inspect default hiveyard-buzz; netstat -anv -p tcp; infra/apple-container/relay/relay.sh; agents/openclaw/runspec.sh; agents/openclaw/supervisor.mjs; observability/jaeger.sh; infra/apple-container/memory/service</p>
+
+<h3>Networks and protocols at a glance</h3>
+<div class="scroll"><table><thead><tr><th>From</th><th>To</th><th>Protocol</th><th>Auth on that hop</th><th>State</th></tr></thead><tbody>
+<tr><td>Buzz.app</td><td><code>127.0.0.1:8443</code> &rarr; Caddy</td><td>HTTPS (NIP-11, API, media) and WSS (Nostr)</td><td>TLS server cert for <code>localhost</code>, trusted via login keychain; Nostr signatures + NIP-42 AUTH at the relay</td><td><span class="tag v">verified</span> HTTP 200 via macOS trust</td></tr>
+<tr><td>Caddy <code>.8:8443</code></td><td>relay <code>.7:3000</code></td><td>plain HTTP / WebSocket on <code>hiveyard-buzz</code></td><td>none (TLS terminated at Caddy)</td><td><span class="tag v">verified</span> Caddyfile, labels</td></tr>
+<tr><td>relay</td><td>pg <code>:5432</code>, redis <code>:6379</code>, silo <code>:9000</code></td><td>Postgres wire, RESP, S3 over HTTP</td><td>passwords and S3 keys from <code>relay.env</code></td><td><span class="tag v">verified</span> relay.sh</td></tr>
+<tr><td>Managed Claude / Codex</td><td>Anthropic / OpenAI</td><td>HTTPS</td><td>subscription OAuth (Claude login; ChatGPT login)</td><td><span class="tag i">inferred</span> from harness design; Codex turn passed, Claude turn failed auth in Buzz (README)</td></tr>
+<tr><td>Managed Claude / Codex</td><td>relay (as the agent identity)</td><td>through Buzz's message tool / <code>buzz</code> CLI with an inherited desktop credential</td><td>agent's own Nostr key, admitted as a same-owner agent</td><td><span class="tag i">inferred</span> (see <a href="buzz-agents.html">Agents, rooms</a>)</td></tr>
+<tr><td>Managed Claude / Codex</td><td>GBrain <code>127.0.0.1:3131/mcp</code></td><td>MCP JSON-RPC over HTTP (<code>config/gbrain/call</code> from the native shell)</td><td><code>Authorization: Bearer</code> role token</td><td><span class="tag d">design</span> GBrain absent here</td></tr>
+<tr><td>Managed Claude / Codex</td><td>Jaeger <code>127.0.0.1:4318</code></td><td>OTLP/HTTP protobuf</td><td>none</td><td><span class="tag d">design</span> Jaeger absent; Codex <code>[otel]</code> not configured here <span class="tag v">verified</span></td></tr>
+<tr><td>OpenClaw plugin</td><td><code>127.0.0.1:8443</code> in its VM &rarr; Caddy <code>.8:8443</code></td><td>raw TCP forward; TLS end to end plugin&harr;Caddy (WSS)</td><td>CA <code>/ca/root.crt</code>; bot key + relay membership + room Bot role</td><td><span class="tag v">verified</span> log "Buzz connected to wss://localhost:8443"</td></tr>
+<tr><td>OpenClaw Gateway</td><td>internet (NAT on <code>default</code>)</td><td>HTTPS</td><td>ChatGPT device-code tokens in <code>/state</code></td><td><span class="tag v">verified</span> route via 192.168.64.1; <code>auth.openai.com</code> and <code>api.openai.com</code> seen in its log <span class="tag v">verified</span>; other model hosts <span class="tag i">inferred</span></td></tr>
+<tr><td>Owner browser</td><td><code>127.0.0.1:18789</code> &rarr; Gateway</td><td>HTTP/WS piped through <code>container exec -i</code></td><td>Gateway token (only gate)</td><td><span class="tag v">verified</span> code; only while <code>agent view</code> runs</td></tr>
+<tr><td><code>buzz</code> CLI inside a managed harness</td><td>Buzz desktop loopback: credential provider <code>127.0.0.1:64874/v1</code>; a second listener <code>127.0.0.1:64873</code> (plugin host MCP <span class="tag i">inferred</span>); both ports new at every Buzz launch</td><td>HTTP on loopback</td><td>per-process token in <code>BUZZ_CREDENTIAL_PROVIDER</code>; per-server bearer for MCP</td><td><span class="tag v">verified</span> listeners (lsof) and advertisement file; see <a href="ports-flows.html">Ports, flows &amp; exports</a></td></tr>
+</tbody></table></div>
+<p class="src">config/buzz/README.md; infra/apple-container/relay/Caddyfile; observability/claude-traces.env; ~/.codex/config.toml (grep for [otel]: 0); container logs hiveyard-agent-openclaw (grep); agents/agent cmd_view</p>
+
+<h2>What runs where, and who owns it</h2>
+<div class="scroll"><table><thead><tr><th>Component</th><th>Kind</th><th>Where</th><th>Started by</th><th>Stopped by</th><th>Owner</th></tr></thead><tbody>
+<tr><td>Buzz desktop 1.0.6</td><td>Mac GUI process</td><td><code>&lt;repo&gt;/.local/Buzz.app</code> (or <code>$BUZZ_APP</code>)</td><td><code>start.command</code> (<code>open</code> via LaunchServices), or you</td><td>you (quit). <code>down</code> does not stop it.</td><td>Buzz</td></tr>
+<tr><td>Managed Claude Code 2.1.332 (coordinator)</td><td>Mac process</td><td><code>~/Library/Application Support/Buzz/claude-code/2.1.332/claude</code></td><td>Buzz, per agent turn/session</td><td>Buzz</td><td>Buzz</td></tr>
+<tr><td>Managed Codex 0.172.0 (builder)</td><td>Mac process</td><td><code>…/Buzz/codex/0.172.0/bin/codex</code>, <code>CODEX_HOME=…/Buzz/codex-home</code></td><td>Buzz</td><td>Buzz</td><td>Buzz</td></tr>
+<tr><td>PATH <code>claude</code> / <code>codex</code></td><td>Mac CLIs</td><td>your PATH</td><td>you; <code>checks/host.sh</code>, <code>checks/subscription.sh</code></td><td>&mdash;</td><td>you</td></tr>
+<tr><td><code>./hiveyard</code>, <code>start.command</code>, <code>stop.command</code>, <code>agents/agent</code></td><td>Bash on the Mac</td><td>repo</td><td>you</td><td>&mdash;</td><td>Hiveyard</td></tr>
+<tr><td><code>viewer.py</code> (agent view)</td><td>Mac Python process</td><td>listens <code>127.0.0.1:18789</code></td><td><code>./hiveyard agent view NAME</code></td><td>Ctrl-C</td><td>Hiveyard</td></tr>
+<tr><td>Apple Container services (<code>container-apiserver</code>, <code>container-network-vmnet</code>, one <code>container-runtime-linux</code> per VM)</td><td>Mac daemons</td><td><code>/opt/homebrew/Cellar/container/1.3.1</code></td><td><code>container system start</code> (start.command runs it if not running)</td><td><code>container system stop</code> (Hiveyard never does)</td><td>Apple</td></tr>
+<tr><td><code>hiveyard-buzz-{pg,redis,silo,relay,tls}</code></td><td>5 VMs</td><td><code>hiveyard-buzz</code></td><td><code>infra/apple-container/relay/relay.sh up</code></td><td><code>relay.sh down</code> (via stop.command)</td><td>Hiveyard</td></tr>
+<tr><td><code>hiveyard-gbrain</code></td><td>VM</td><td><code>default</code>, publishes 3131</td><td><code>infra/apple-container/memory/service start</code> (start.command --full)</td><td><code>service stop</code></td><td>Hiveyard (absent here)</td></tr>
+<tr><td><code>hiveyard-jaeger</code></td><td>VM</td><td><code>hiveyard-traces</code>, publishes 4317/4318/16686</td><td><code>observability/jaeger.sh start</code> (start.command --full)</td><td><code>jaeger.sh stop</code></td><td>Hiveyard (absent here)</td></tr>
+<tr><td><code>hiveyard-agent-openclaw</code></td><td>VM</td><td><code>default</code> then <code>hiveyard-buzz</code></td><td><code>agents/agent add|start</code>, <code>start-desired</code> (from <code>up</code>)</td><td><code>agent stop</code>, <code>stop-all</code> (from <code>down</code>), <code>remove</code></td><td>Hiveyard</td></tr>
+<tr><td>One-shot <code>--rm</code> VMs</td><td>VMs, seconds long</td><td>various</td><td>bucket setup (mc), git chown, Linux TLS check, GBrain provision/backup/restore-check, reachability client, Jaeger chown, OpenClaw chown and genkey</td><td>exit</td><td>Hiveyard</td></tr>
+<tr><td><code>buildkit</code></td><td>VM</td><td><code>default</code> (.4)</td><td>Apple Container on first <code>container build</code></td><td>stays up</td><td>Apple</td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>List every container with its state and addresses, without printing any environment variable.</b><span class="path">run from anywhere with the container CLI on PATH; output as of 2026-11-27</span></figcaption>
+<pre><code>$ container ls --all --format json | jq -r '.[] | [.configuration.id, .status.state, (.status.networks // [] | map(.ipv4Address) | join(","))] | @tsv' | column -t -s $'\t'
+hiveyard-buzz-pg         running  192.168.128.2/24
+hiveyard-buzz-tls        running  192.168.128.8/24
+hiveyard-buzz-silo       running  192.168.128.4/24
+hiveyard-buzz-redis      running  192.168.128.3/24
+hiveyard-agent-openclaw  running  192.168.64.31/24,192.168.128.24/24
+muster-restate           stopped
+buildkit                 running  192.168.64.4/24
+muster-postgres          stopped
+hiveyard-buzz-relay      running  192.168.128.7/24</code></pre>
+</figure>
+<p class="src">ps -U (process list); container ls --all; start.command; stop.command; hiveyard; agents/agent</p>
+
+<h2>Start-up and shutdown</h2>
+<h3>What <code>./hiveyard up [--core|--full]</code> does</h3>
+<p><code>./hiveyard up</code> with no flag means <code>--core</code>; <code>./start.command</code> with no flag (or a double-click) means <code>--full</code>. <code>up</code> runs <code>start.command</code>, then, only if that succeeded, <code>agents/agent start-desired</code>. <span class="tag v">verified</span></p>
+<figure class="snip src" data-src="hiveyard:71-74">
+<figcaption><b>up is exactly two calls in order: the services and Buzz first, then the container agents that were running before.</b><span class="path">hiveyard:71-74</span></figcaption>
+<pre><code>up() {
+    ./start.command "${@:---core}" || return $? <span class="c"># stops here (non-zero) if the services or trust failed</span>
+    agents/agent start-desired <span class="c"># recreates every agent whose agent.conf says desired=running</span>
+}</code></pre>
+</figure>
+<ol>
+<li><b>[1/3 or 1/6] relay.</b> <code>umask 077</code>. If <code>container system status</code> fails, run <code>container system start</code>. If <code>~/.local/state/hiveyard/relay/relay.env</code> is missing, prompt: <code>NEW</code> runs <code>relay.sh init-new</code> (downloads pinned <code>nak</code>, checks SHA-256, generates the owner key), anything else runs <code>relay.sh init HEX</code>. Then <code>relay.sh up</code>:
+  <ol>
+  <li>source <code>relay.env</code>; create network <code>hiveyard-buzz</code> with <code>--internal</code> if absent and require mode <code>hostOnly</code>;</li>
+  <li>create volumes <code>hiveyard-buzz-{pg,redis,silo,git,tls-data,tls-config}</code> if absent;</li>
+  <li>for pg, redis, silo: reuse if running with the expected <code>org.hiveyard.upstream</code> label, delete and recreate if stopped, refuse a foreign container of the same name;</li>
+  <li>wait (90 &times; 2 s) for <code>pg_isready</code>, <code>redis-cli ping</code>, silo <code>/minio/health/live</code>;</li>
+  <li>one-shot <code>mc</code> container: create bucket <code>buzz-media</code>, anonymous access <code>none</code>;</li>
+  <li>if the relay is not running, one-shot <code>chown 1000:1000 /data/git</code> on the git volume;</li>
+  <li>start the relay with the current pg/redis/silo IPs baked into <code>DATABASE_URL</code>, <code>REDIS_URL</code>, <code>BUZZ_S3_ENDPOINT</code>; wait for <code>:8080/_readiness</code>;</li>
+  <li>start Caddy with <code>-p 127.0.0.1:8443:8443</code> and <code>BUZZ_UPSTREAM</code>=relay IP; wait for its local CA; copy <code>root.crt</code> out to the state dir (mode 0644);</li>
+  <li><code>check</code>: readiness over TLS from the Mac (curl with <code>--cacert</code>) and from a one-shot Linux client on <code>hiveyard-buzz</code>.</li>
+  </ol></li>
+<li><b>[2] trust.</b> <code>relay_trust_probe</code> uses Apple's <code>nscurl</code> (URLSession, login keychain). Exit 60 (untrusted issuer) leads to <code>relay_trust_install_needed</code>, a SHA-256 fingerprint, a <code>[y/N]</code> prompt and <code>security add-trusted-cert -r trustRoot -p ssl -s localhost</code> into the login keychain. Declining exits 1 (relay keeps running; <code>up</code> then skips the agents).</li>
+<li><b>[3] buzz.</b> Stage <code>.local/Buzz.app</code> with <code>config/buzz/fetch-desktop.sh</code> if absent; <code>codesign</code> check against identifier <code>xyz.block.buzz.desktop</code> and Team ID <code>EYF346PHUG</code>; warn if the version differs from 1.0.6. If Buzz is not running, <code>open --env …</code> with the Claude trace variables from <code>observability/claude-traces.env</code>; if it is, plain <code>open</code> and a warning that traces will not be configured.</li>
+<li><b>--full only, [4] memory image.</b> Build <code>hiveyard-gbrain:$GBRAIN_COMMIT</code> if the digest record or the image is missing (shallow fetch of the pinned commit, Rosetta fallback prompt).</li>
+<li><b>[5] memory.</b> <code>service provision</code> if the container is not running, <code>service start</code>, then <code>checks/worker-reachability.sh</code> (Mac + Linux guest health).</li>
+<li><b>[6] jaeger.</b> <code>observability/jaeger.sh start</code>, then <code>checks/trace-smoke.py</code> sends and finds one synthetic span; the trace ID is printed for the restart check.</li>
+<li><b>inventory.</b> <code>checks/status.sh</code>.</li>
+<li><b>agents</b> (<code>./hiveyard up</code> only). <code>agents/agent start-desired</code> recreates every agent whose <code>agent.conf</code> says <code>desired=running</code>, against Caddy's current IP. This interrupts work in flight; a failure makes <code>up</code> exit non-zero. <span class="tag v">verified</span></li>
+</ol>
+<figure class="snip src" data-src="start.command:30-87">
+<figcaption><b>start.command is a fixed sequence of steps (relay, certificate trust, Buzz) that stops at the first failure.</b><span class="path">start.command:30-87 (selected lines)</span></figcaption>
+<pre><code>begin relay 'Start the private community and check TLS from the Mac and a Linux client'
+if ! container system status &gt;/dev/null 2&gt;&amp;1; then container system start; fi <span class="c"># step 1: make sure Apple Container is running</span>
+...
+"$relay" up <span class="c"># all the work of step 1 (see Relay &amp; infrastructure)</span>
+...
+begin trust 'Verify the community certificate using macOS trust' <span class="c"># step 2: does macOS trust the relay certificate?</span>
+...
+relay_trust_probe "$origin" || trust_status=$?
+if [[ $trust_status == 60 ]]; then
+...
+    relay_trust_install_needed "$origin" "$state/root.crt" "$keychain" || exit 1 <span class="c"># if not, offer to install it (asks first)</span>
+...
+            /usr/bin/security add-trusted-cert -r trustRoot -p ssl -s "$host" -k "$keychain" "$state/root.crt" <span class="c"># trusted as a root, for SSL, for this host only</span>
+...
+begin buzz 'Open the signed desktop app'
+if [[ ! -d "$app" &amp;&amp; "$app" == "$root/.local/Buzz.app" ]]; then config/buzz/fetch-desktop.sh; fi
+codesign --verify --deep --strict -R='identifier "xyz.block.buzz.desktop" and anchor apple generic and certificate leaf[subject.OU] = "EYF346PHUG"' "$app" <span class="c"># step 3: check the signature of Buzz.app</span>
+...
+if pgrep -u "$(id -u)" -x Buzz &gt;/dev/null; then <span class="c"># already running: plain open and a warning, no trace variables</span>
+    open "$app"
+...
+    open "${launch[@]}" "$app" <span class="c"># not running: open it with the Claude trace variables</span>
+...
+done_step "Opened Buzz $release. Verify discovery in the desktop app."</code></pre>
+</figure>
+<figure class="snip src" data-src="start.command:93-112">
+<figcaption><b>Only with --full: build and start GBrain, then Jaeger, then print the inventory.</b><span class="path">start.command:93-112 (selected lines)</span></figcaption>
+<pre><code>if [[ "$mode" == full ]]; then
+    memory=infra/apple-container/memory/service
+...
+    if [[ ! -f "$private/gbrain-$GBRAIN_COMMIT.arm64.digest" ]] || ! container image inspect "hiveyard-gbrain:$GBRAIN_COMMIT" &gt;/dev/null 2&gt;&amp;1; then
+        "$memory" build <span class="c"># build the pinned GBrain image if its digest record is missing</span>
+...
+    if ! grep -Fxq hiveyard-gbrain &lt;&lt;&lt; "$running"; then "$memory" provision; fi
+    "$memory" start
+    checks/worker-reachability.sh <span class="c"># reach GBrain from the Mac and from a Linux guest</span>
+...
+    begin jaeger 'Start Jaeger and deliver a synthetic span'
+    observability/jaeger.sh start
+    trace_id=$(checks/trace-smoke.py) <span class="c"># send one synthetic span and find it again</span>
+...
+stage=inventory
+checks/status.sh</code></pre>
+</figure>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:109-176">
+<figcaption><b>Every relay container is started by one function; the Caddy call is the only one that publishes a port, and only on the Mac's loopback.</b><span class="path">infra/apple-container/relay/relay.sh:109 and 174-176</span></figcaption>
+<pre><code>    container run --detach --name "$id" --label "$label=$service" --label "org.hiveyard.upstream=$expected" --network "$net" --platform linux/arm64 "$@" <span class="c"># launch() adds these flags to every service</span>
+...
+    launch tls "$BUZZ_UPSTREAM" -e HIVEYARD_RELAY_HOST -e BUZZ_UPSTREAM -p 127.0.0.1:8443:8443 \
+        -v "$here/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$(name tls-data):/data" \
+        -v "$(name tls-config):/config" "$BUZZ_CADDY_IMAGE" <span class="c"># -p loopback publish; Caddyfile read-only; two named volumes</span></code></pre>
+</figure>
+<p><code>--detach</code> runs it in the background; the two <code>--label</code>s record which Hiveyard service it is and which peer IPs it was started against; <code>--network hiveyard-buzz</code> joins the host-only network; <code>--platform linux/arm64</code> picks the arm64 image. In the Caddy call, <code>-p 127.0.0.1:8443:8443</code> publishes the container port on the Mac's loopback only, <code>-v &lt;file&gt;:/etc/caddy/Caddyfile:ro</code> bind-mounts the config read-only, and <code>-v NAME:/data</code> attaches a named volume so the CA survives a recreate. <span class="tag v">verified</span></p>
+<p class="src">hiveyard (up); start.command; infra/apple-container/relay/relay.sh (init, init_new, up, check); config/buzz/relay-trust.sh; agents/agent cmd_start_desired</p>
+
+<h3>What <code>./hiveyard down</code> does</h3>
+<ol>
+<li><code>stop.command</code>: refuses if <code>container ls --all</code> fails; then <code>relay.sh down</code> (stops <code>tls relay silo redis pg</code> in that order, <code>--time 60</code>, only containers carrying Hiveyard's label), <code>memory/service stop</code>, <code>jaeger.sh stop</code>. Each tolerates an absent service. Exit 1 if any failed.</li>
+<li><code>agents/agent stop-all</code>, even if step 1 failed: stops each agent container; <code>desired</code> in <code>agent.conf</code> is left unchanged, so the next <code>up</code> recreates them.</li>
+</ol>
+<figure class="snip src" data-src="hiveyard:83-89">
+<figcaption><b>down stops the services first and the container agents second, and the agents are stopped even if the services failed.</b><span class="path">hiveyard:83-89</span></figcaption>
+<pre><code>down() { # agents are stopped even when stop.command fails; either failing fails down
+    local rc=0 agents=0
+    ./stop.command || rc=$? <span class="c"># stop.command: relay.sh down, memory stop, jaeger stop</span>
+    agents/agent stop-all || agents=$? <span class="c"># runs regardless of rc</span>
+    if (( rc != 0 )); then return "$rc"; fi <span class="c"># either failure makes down fail</span>
+    return "$agents"
+}</code></pre>
+</figure>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:208-212">
+<figcaption><b>relay.sh down stops the five relay containers in dependency order and only those that carry Hiveyard's label; nothing is deleted.</b><span class="path">infra/apple-container/relay/relay.sh:208-212</span></figcaption>
+<pre><code>    down)
+        for s in tls relay silo redis pg; do
+            current=$(owned_state "$s")
+            if [[ $current == running ]]; then container stop --time 60 "$(name "$s")"; fi
+        done ;;</code></pre>
+</figure>
+<p>Neither step quits Buzz, deletes a container definition, a volume or a network, touches the keychain, or deletes any file. <span class="tag v">verified</span></p>
+
+<h3>What survives <code>down</code></h3>
+<div class="scroll"><table><thead><tr><th>Survives</th><th>Lost or changed</th></tr></thead><tbody>
+<tr><td>All named volumes (relay data, Caddy CA, GBrain PGLite, Jaeger Badger, OpenClaw state); networks; stopped container definitions; <code>relay.env</code>, <code>owner-key.txt</code>, <code>root.crt</code>; <code>~/.hiveyard</code>; keychain trust; Buzz profile and managed runtimes; agent <code>desired=running</code>.</td><td>Next <code>up</code> <b>deletes and recreates</b> stopped relay containers (so their container logs are gone) and may give them new IPs; every running agent is recreated. GBrain and Jaeger are restarted in place when image and config still match. <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<p class="src">stop.command; relay.sh launch(); memory/service start; observability/jaeger.sh; infra/apple-container/relay/README.md ("Capture any needed service logs before the next up")</p>
+
+<h2>The message path end to end</h2>
+<h3>(a) Native agent managed by Buzz on the Mac</h3>
+<div class="scroll"><table><thead><tr><th>#</th><th>Hop</th><th>How</th><th>Authentication</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>1</td><td>Owner types in a <code>project-smoke</code> thread</td><td>Buzz signs a Nostr event with the owner key held in its profile</td><td>event signature (owner key)</td><td><span class="tag i">inferred</span> (Nostr model)</td></tr>
+<tr><td>2</td><td>Buzz &rarr; Caddy</td><td>WSS to <code>wss://localhost:8443</code>; discovery over HTTPS (NIP-11)</td><td>server TLS: Caddy leaf for <code>localhost</code>, chained to the Caddy root trusted in the login keychain for SSL host <code>localhost</code></td><td><span class="tag v">verified</span> nscurl probe pass; curl with default CA fails 60</td></tr>
+<tr><td>3</td><td>Caddy &rarr; relay</td><td>reverse proxy to relay IP <code>:3000</code></td><td>none on this hop</td><td><span class="tag v">verified</span> Caddyfile</td></tr>
+<tr><td>4</td><td>relay accepts and stores</td><td>Postgres, Redis, Silo behind it</td><td>NIP-42 AUTH required (<code>auth_required: true</code>), relay membership required, auth token required, owner-attested agents allowed (<code>BUZZ_ALLOW_NIP_OA_AUTH=true</code>); writes restricted</td><td><span class="tag v">verified</span> env names + NIP-11; semantics <span class="tag i">inferred</span></td></tr>
+<tr><td>5</td><td>relay &rarr; Buzz (agent subscription)</td><td>Buzz holds the agent identities and receives the mention</td><td>agent's own Nostr key (stored by Buzz)</td><td><span class="tag i">inferred</span>; see <a href="buzz-auth.html">Identity, keys &amp; auth</a></td></tr>
+<tr><td>6</td><td>Buzz &rarr; harness</td><td>spawns managed <code>claude</code> or <code>codex</code> in the agent's workspace; the prompt carries a <code>&lt;context&gt;</code> routing block (thread root, agent); thread-scoped session</td><td>local process; harness runs with <code>bypassPermissions</code> (Claude) or <code>danger-full-access</code> + <code>approvalPolicy: never</code> (Codex)</td><td><span class="tag i">inferred</span> from config/buzz/README.md and transcript-ref.py's parser</td></tr>
+<tr><td>7</td><td>harness &rarr; model</td><td>HTTPS to the provider</td><td>Claude: claude.ai subscription login; Codex: ChatGPT login in <code>~/.codex/auth.json</code> (Buzz's <code>codex-home/auth.json</code> is a symlink to it)</td><td>symlink <span class="tag v">verified</span>; provider hosts <span class="tag i">inferred</span></td></tr>
+<tr><td>8</td><td>harness &rarr; GBrain (optional)</td><td><code>config/gbrain/call</code> from the native shell, loopback only</td><td>bearer role token file</td><td><span class="tag d">design</span></td></tr>
+<tr><td>9</td><td>reply</td><td>harness uses Buzz's message tool; Buzz signs as the agent and publishes through Caddy to the relay; the owner's window shows it</td><td>agent key, same relay checks as step 4</td><td><span class="tag u">unknown</span> on this Mac: README says the Claude turn failed auth and the live handoff is pending</td></tr>
+</tbody></table></div>
+<h3>(b) The contained OpenClaw agent</h3>
+<div class="scroll"><table><thead><tr><th>#</th><th>Hop</th><th>How</th><th>Authentication</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>1</td><td>Owner posts in <code>containment-lab</code></td><td>as in (a) steps 1&ndash;4</td><td>owner key</td><td><span class="tag v">verified</span> (docs/agents.md live run 2026-11-26)</td></tr>
+<tr><td>2</td><td>relay &rarr; OpenClaw plugin</td><td>plugin <code>@openclaw/buzz</code> subscribes over <code>wss://localhost:8443</code>; inside the VM <code>supervisor.mjs</code> forwards <code>127.0.0.1:8443</code> to Caddy <code>192.168.128.8:8443</code> (raw TCP)</td><td>TLS validated against <code>/ca/root.crt</code> (<code>NODE_EXTRA_CA_CERTS</code>); bot key <code>/state/secrets/buzz.key</code>; explicit relay membership (<code>buzz-admin add-member</code>) + room role <code>bot</code>; no <code>authTag</code></td><td><span class="tag v">verified</span> container log lines</td></tr>
+<tr><td>3</td><td>plugin &rarr; Gateway</td><td>accept only from <code>groupAllowFrom</code> = owner pubkey in the one configured room (<code>requireMention: false</code>)</td><td>sender pubkey allow-list</td><td><span class="tag v">verified</span> openclaw.json (redacted read)</td></tr>
+<tr><td>4</td><td>Gateway &rarr; model</td><td>OpenAI provider, out through <code>eth0</code>, gateway 192.168.64.1, NAT</td><td>ChatGPT device-code tokens in <code>/state</code></td><td>route <span class="tag v">verified</span>; reply with model output <span class="tag v">verified</span> in docs; host <code>api.openai.com</code> <span class="tag v">verified</span> (OpenClaw's log records a <code>/v1/responses</code> call); <code>chatgpt.com</code> <span class="tag i">inferred</span></td></tr>
+<tr><td>5</td><td>reply</td><td>plugin signs with the bot key, same forwarder back to Caddy &rarr; relay &rarr; owner's Buzz</td><td>bot key</td><td><span class="tag v">verified</span> in docs/agents.md</td></tr>
+</tbody></table></div>
+<p class="src">agents/openclaw/supervisor.mjs; agents/openclaw/openclaw.seed.json; ~/.hiveyard/agents/openclaw/config/openclaw.json (token deleted with jq); /proc/net/route and /etc/resolv.conf in the agent; agents/admit.sh; config/buzz/README.md; README.md milestone table</p>
+
+<h2>Trust boundaries and identities</h2>
+<h3>Who holds which key (names and locations only)</h3>
+<div class="scroll"><table><thead><tr><th>Secret / identity</th><th>Where</th><th>Mode / shape</th><th>Used by</th><th>Readable by</th></tr></thead><tbody>
+<tr><td>Relay owner private key</td><td><code>~/.local/state/hiveyard/relay/owner-key.txt</code>; also imported into Buzz (login keychain item <code>xyz.block.buzz.desktop.identity</code>, per Buzz source)</td><td>0600, 64 bytes (an nsec plus newline <span class="tag i">inferred</span>)</td><td>Buzz (as owner); <code>agents/admit.sh</code> steps 10&ndash;11</td><td>any process of your macOS user</td></tr>
+<tr><td>Relay secrets: <code>BUZZ_RELAY_PRIVATE_KEY</code>, <code>BUZZ_GIT_HOOK_HMAC_SECRET</code>, <code>POSTGRES_PASSWORD</code>, <code>REDIS_PASSWORD</code>, <code>BUZZ_S3_ACCESS_KEY</code>, <code>BUZZ_S3_SECRET_KEY</code></td><td><code>…/relay/relay.env</code>; also in the relay containers' environment</td><td>0600, 624 bytes (exactly what <code>init</code> writes for host <code>localhost</code> <span class="tag i">inferred</span>)</td><td>relay stack</td><td>your user; <b>anyone who can run <code>container inspect</code></b> (env values are in the container config)</td></tr>
+<tr><td>Caddy local CA private key</td><td>volume <code>hiveyard-buzz-tls-data</code> (<code>/data/caddy/pki/authorities/local/</code>)</td><td>&mdash;</td><td>Caddy</td><td>your user via the volume file <span class="tag i">inferred</span></td></tr>
+<tr><td>Relay CA certificate (public)</td><td><code>…/relay/root.crt</code>; copy in <code>~/.hiveyard/agents/openclaw/ca/</code>; login keychain</td><td>0644; "Caddy Local Authority - 2026 ECC Root", valid to 2036-10-04</td><td>Mac trust, Linux checks, OpenClaw</td><td>public</td></tr>
+<tr><td>Native agent identities (coordinator, builder)</td><td>private keys: login keychain item <code>xyz.block.buzz.desktop.agents</code> (per Buzz source, not inspected); public records: <code>~/Library/Application Support/xyz.block.buzz.desktop/agents/identities.json</code></td><td>secp256k1 keys in one Keychain bundle; JSON records without private keys</td><td>Buzz on the agents' behalf</td><td>see <a href="buzz-auth.html">buzz-auth</a></td></tr>
+<tr><td>Claude subscription login</td><td>Claude Code's credential store (macOS keychain <span class="tag i">inferred</span>)</td><td>&mdash;</td><td>managed and PATH <code>claude</code></td><td>your user</td></tr>
+<tr><td>ChatGPT login for Codex</td><td><code>~/.codex/auth.json</code> (symlinked from <code>…/Buzz/codex-home/auth.json</code>)</td><td>0600, 4008 bytes</td><td>managed and PATH <code>codex</code></td><td>your user</td></tr>
+<tr><td>GBrain role tokens (4)</td><td><code>~/.hiveyard/gbrain/*.token</code></td><td>dir 0700 by design</td><td>agents, curator scripts</td><td>your user (absent on this Mac)</td></tr>
+<tr><td>OpenClaw bot key</td><td><code>/state/secrets/buzz.key</code> in volume <code>hiveyard-openclaw-state</code></td><td>0600 in 0700 dir</td><td>the agent</td><td>the agent; your user via <code>volume.img</code> or <code>container exec</code></td></tr>
+<tr><td>OpenClaw ChatGPT tokens</td><td><code>/state</code> in the same volume</td><td>&mdash;</td><td>the agent</td><td>as above</td></tr>
+<tr><td>OpenClaw Gateway token</td><td><code>~/.hiveyard/agents/openclaw/config/openclaw.json</code> (<code>gateway.auth.token</code>)</td><td>0600, 48 hex</td><td>Control UI via <code>agent view</code></td><td>your user; the agent too, since <code>/config</code> is mounted read-only into it <span class="tag i">inferred</span></td></tr>
+</tbody></table></div>
+<p class="src">ls -la (modes, sizes only); relay.sh init; agents/openclaw/genkey.mjs; agents/openclaw/generate.sh; openssl x509 -subject -dates on root.crt; ls -la ~/Library/Application Support/Buzz/codex-home</p>
+
+<h3>What is hardened and what is not</h3>
+<div class="scroll"><table><thead><tr><th>Piece</th><th>Hardening actually applied</th><th>Not applied</th></tr></thead><tbody>
+<tr><td>Relay stack (5 VMs)</td><td>own VM each; host-only network; only Caddy published, on loopback; images pinned by digest; labels guard against foreign containers <span class="tag v">verified</span></td><td>pg, redis, silo, Caddy run as uid 0; writable root; no <code>--cap-drop</code>; default 4 vCPU / 1 GiB; secrets in env <span class="tag v">verified</span></td></tr>
+<tr><td>Native agents</td><td>role instructions; GBrain grants enforced server-side per token</td><td>run as your macOS user with unrestricted shells; can read every token file, the owner key, <code>relay.env</code>, and can <code>container exec</code> anything (README, config/buzz/README)</td></tr>
+<tr><td>OpenClaw (stage 1)</td><td>read-only root, <code>--cap-drop ALL</code>, uid 1000:1000, <code>--init</code>, 4 GiB / 2 CPU, <code>/tmp</code> tmpfs, exactly 4 mounts (config and CA read-only), no published ports, Gateway on loopback <span class="tag v">verified</span> inspect</td><td>network: open egress, reaches relay internals, the Mac, the LAN, other containers on <code>default</code>; NoNewPrivs 0; tools unrestricted. The nine gaps: <a href="openclaw-containment.html">Container, mounts &amp; network</a></td></tr>
+<tr><td>GBrain / Jaeger</td><td>loopback publish; GBrain bearer grants; image digest checks</td><td>plain HTTP; Jaeger UI and receivers have no login</td></tr>
+</tbody></table></div>
+<h3>Stage plan</h3>
+<p>Stage 1 (exists): hardened OpenClaw container, not network-contained. Stage 2 <span class="tag d">design</span>: an allow-list gateway (DNS + SNI pass-through on an internal network). Stage 3 <span class="tag d">design</span>: Pi through an adapter over the official <code>buzz-acp</code> harness. Later: Hermes, nothing exists. <span class="tag v">verified</span> docs/agents.md</p>
+<h3>Known gaps beyond the nine OpenClaw gaps</h3>
+<ul>
+<li><b>Same-user boundary only.</b> Mode 0600 protects against other macOS users, not against processes of the owner (both native agents included). <span class="tag v">verified</span> README</li>
+<li><b><code>container inspect</code> leaks relay secrets.</b> The relay is started with <code>-e POSTGRES_PASSWORD</code>, <code>DATABASE_URL</code>, <code>BUZZ_RELAY_PRIVATE_KEY</code> and others, so their values sit in the container configuration. <span class="tag v">verified</span> (names only were read)</li>
+<li><b>Subnet assumption.</b> <code>relay.sh</code> creates <code>hiveyard-buzz</code> without <code>--subnet</code>, but <code>runspec.sh</code> refuses any Caddy IP outside <code>192.168.128.0/24</code>. On a Mac that allocates another subnet, <code>agent start</code> would exit 2. <span class="tag i">inferred</span></li>
+<li><b>Shared <code>default</code> network.</b> Unrelated containers (<code>buildkit</code>, the stopped <code>muster-*</code> pair) share it with OpenClaw and GBrain. <span class="tag v">verified</span></li>
+<li><b>No relay backup script</b>; only an upstream checklist. <span class="tag v">verified</span></li>
+<li><b>Port 4318 collision</b> on this Mac (see the note at the top). <span class="tag v">verified</span></li>
+</ul>
+<p class="src">container inspect (filtered); docs/agents.md; agents/openclaw/runspec.sh RUNSPEC_SUBNET_PREFIX; infra/apple-container/relay/relay.sh; README.md "What this does not protect"</p>
+
+<h2>Where all state lives</h2>
+<div class="scroll"><table><thead><tr><th>Path</th><th>Owner (writer)</th><th>Contents</th><th>Survives <code>down</code>?</th><th>Safe to delete?</th></tr></thead><tbody>
+<tr><td><code>~/.local/state/hiveyard/relay/relay.env</code> (0600)</td><td><code>relay.sh init</code></td><td>host, owner pubkey, six relay secrets</td><td>yes</td><td><b>No.</b> Existing volumes were initialised with these passwords and the relay's signing key <span class="tag i">inferred</span></td></tr>
+<tr><td><code>…/relay/owner-key.txt</code> (0600)</td><td><code>relay.sh init-new</code></td><td>owner private key</td><td>yes</td><td><b>No</b> unless backed up: owner identity; <code>agent add</code> needs it</td></tr>
+<tr><td><code>…/relay/root.crt</code> (0644)</td><td><code>relay.sh up</code> (re-exported each time)</td><td>public CA</td><td>yes</td><td>yes; next <code>up</code> writes it again</td></tr>
+<tr><td>Volumes <code>hiveyard-buzz-{pg,redis,silo,git}</code></td><td>relay.sh</td><td>messages and state, cache AOF, media bucket, git data</td><td>yes</td><td><b>No</b>: permanent loss</td></tr>
+<tr><td>Volumes <code>hiveyard-buzz-tls-{data,config}</code></td><td>relay.sh / Caddy</td><td>Caddy CA key, certs, autosave config</td><td>yes</td><td><b>No</b>: a new CA means new keychain trust and new agent CA copies</td></tr>
+<tr><td>Volume <code>hiveyard-openclaw-state</code></td><td>agents/agent</td><td>bot key, ChatGPT tokens, OpenClaw databases, plugin, cron jobs</td><td>yes</td><td>only with <code>agent remove --purge</code></td></tr>
+<tr><td>Volumes <code>hiveyard-gbrain</code>, <code>hiveyard-jaeger-badger</code></td><td>memory/service, jaeger.sh</td><td>PGLite brain; 7 days of spans</td><td>yes</td><td>GBrain no; Jaeger yes if traces are not needed (both absent here)</td></tr>
+<tr><td><code>~/.hiveyard/agents/openclaw/</code> (0700)</td><td>agents/agent</td><td><code>agent.conf</code>, <code>config/</code> (incl. Gateway token), <code>ca/</code>, <code>workspace/</code> (untrusted, a git repo), <code>setup.log</code>, <code>desktop-build.log</code></td><td>yes</td><td>only with <code>agent remove --purge</code></td></tr>
+<tr><td><code>~/.hiveyard/gbrain/</code>, <code>backups/gbrain/</code>, <code>gbrain-COMMIT.arm64.digest</code></td><td>memory/service</td><td>role tokens; archives; image digest record</td><td>yes</td><td>no (absent here)</td></tr>
+<tr><td><code>&lt;repo&gt;/.local/Buzz.app</code></td><td>fetch-desktop.sh</td><td>staged, checksum-verified app</td><td>yes</td><td>yes; re-downloaded by next <code>up</code></td></tr>
+<tr><td><code>&lt;repo&gt;/.local/handoff/</code></td><td>examples/handoff/lab.sh</td><td>builder git worktree, planning folder</td><td>yes</td><td>use <code>git worktree remove</code>, not <code>rm</code> <span class="tag i">inferred</span></td></tr>
+<tr><td><code>~/Library/Application Support/Buzz/</code></td><td>Buzz</td><td>managed <code>claude-code/</code>, <code>codex/</code>, <code>codex-home/</code> (Codex sessions; links into <code>~/.codex</code>)</td><td>yes</td><td>no (Buzz-owned)</td></tr>
+<tr><td><code>~/Library/Application Support/xyz.block.buzz.desktop/</code></td><td>Buzz</td><td><code>profiles/default</code>, <code>agents/</code> (identities, per-agent state)</td><td>yes</td><td>no</td></tr>
+<tr><td><code>~/.claude/</code>, <code>~/.codex/</code></td><td>Claude Code, Codex</td><td>sessions and transcripts, settings; <code>~/.codex/auth.json</code></td><td>yes</td><td>no</td></tr>
+<tr><td>login keychain</td><td>start.command trust step</td><td>relay CA trust (SSL, host <code>localhost</code>)</td><td>yes</td><td>only at teardown, by fingerprint</td></tr>
+<tr><td><code>~/.config/container/config.toml</code> (0600)</td><td>memory/service build fallback</td><td><code>[build] rosetta = false</code></td><td>yes</td><td>then a GBrain build may hit the Rosetta error again</td></tr>
+<tr><td>Container logs</td><td>Apple Container</td><td>stdout/stderr per container</td><td>until the container is deleted (next <code>up</code> deletes stopped relay containers)</td><td>&mdash;</td></tr>
+</tbody></table></div>
+<p>Volume images live at <code>~/Library/Application Support/com.apple.container/volumes/NAME/volume.img</code>. Details and sizes: <a href="infrastructure.html">Relay &amp; infrastructure</a>. Full map with modes: <a href="reference.html">Reference</a>.</p>
+<p class="src">ls/stat of each directory (names, modes, sizes only); container volume ls/inspect; relay.sh; agents/agent; infra/apple-container/memory/service</p>
+
+<h2>Version pinning</h2>
+<p>Two shell-assignment files hold every pin. <code>versions.lock</code> is <em>sourced</em> by most scripts; <code>runspec.sh</code> instead parses <code>OPENCLAW_IMAGE</code> line by line and rejects anything without <code>@sha256:</code>. <span class="tag v">verified</span></p>
+<figure class="snip src" data-src="versions.lock:2-18">
+<figcaption><b>versions.lock is plain shell assignments; the scripts source it, so a pin is just a variable.</b><span class="path">versions.lock (selected lines)</span></figcaption>
+<pre><code>APPLE_CONTAINER_VERSION=1.3.1 <span class="c"># doctor and checks/host.sh compare this to container --version</span>
+BUZZ_VERSION=1.0.6
+...
+BUZZ_APP_ARCHIVE_SHA256=7c9a39494242edda02c4bc1817d3cdbbaf8800fb891a7fc0412c04fd0ac214ec
+...
+GBRAIN_VERSION=0.60.772.0
+GBRAIN_COMMIT=d12c584e087952cf48a170ce36011e0370ab9e27
+...
+BUN_IMAGE=docker.io/oven/bun@sha256:f2b798e7ce1c056cd2149a6be7f014b3fde68a0c7165a3011ce3896e8404a6cd
+JAEGER_IMAGE=docker.io/jaegertracing/jaeger@sha256:c8c9a90a7cd02710a9ba7406ebab7126017da76a7b77724b2725184eab418455
+...
+HOST_CLAUDE_VERSION=2.1.332
+HOST_CODEX_VERSION=0.172.0
+...
+OPENCLAW_IMAGE=ghcr.io/openclaw/openclaw@sha256:7cea6a3dbb9a8175155b55997f3d0c4c1f715f71721374b1e06a20e4e5536095 <span class="c"># the only OpenClaw pin; must contain @sha256:</span></code></pre>
+</figure>
+<figure class="snip src" data-src="agents/openclaw/runspec.sh:34-45">
+<figcaption><b>runspec.sh does not source versions.lock: it reads the OPENCLAW_IMAGE line itself and refuses an image that is not pinned by digest.</b><span class="path">agents/openclaw/runspec.sh:34-45 (selected lines)</span></figcaption>
+<pre><code>    while IFS= read -r line || [[ -n $line ]]; do
+        if [[ $line == OPENCLAW_IMAGE=* ]]; then image=${line#OPENCLAW_IMAGE=}; fi
+    done &lt; "$RUNSPEC_LOCK"
+...
+    if ! (LC_ALL=C; [[ $image =~ $RUNSPEC_IMAGE_PATTERN ]]); then
+        report fail runspec "OPENCLAW_IMAGE in versions.lock is not pinned by a sha256 digest" &gt;&amp;2
+        return 1
+    fi
+    printf '%s\n' "$image"</code></pre>
+</figure>
+<div class="scroll"><table><thead><tr><th>Key</th><th>Value</th><th>How it is enforced</th></tr></thead><tbody>
+<tr><td><code>APPLE_CONTAINER_VERSION</code></td><td>1.3.1</td><td><code>doctor</code> and <code>checks/host.sh</code> compare <code>container --version</code>; failure only reported</td></tr>
+<tr><td><code>BUZZ_VERSION</code>, <code>BUZZ_APP_ARCHIVE_SHA256</code></td><td>1.0.6, <code>7c9a3949…</code></td><td><code>fetch-desktop.sh</code>: download, <code>shasum --check</code>, <code>codesign</code>, plist version; <code>start.command</code>: codesign requirement (Team ID) and a version warning</td></tr>
+<tr><td><code>BUZZ_COMMIT</code>, <code>BUZZ_CLI_COMMIT</code></td><td><code>be9373d0…</code>, <code>630922a9…</code></td><td>record only; no script reads them</td></tr>
+<tr><td><code>GBRAIN_VERSION</code>, <code>GBRAIN_COMMIT</code></td><td>0.60.772.0, <code>d12c584e…</code></td><td>build fetches that commit and checks <code>rev-parse</code>; image tag; the built arm64 digest is recorded in <code>~/.hiveyard</code> and checked before provision/start/backup; health must report that version</td></tr>
+<tr><td><code>BUN_IMAGE</code>, <code>JAEGER_IMAGE</code></td><td>digests (Bun 1.4.4, Jaeger 2.23.0)</td><td>pulled and run by digest; Jaeger container replaced when digest or <code>jaeger.yaml</code> hash changes</td></tr>
+<tr><td><code>HOST_CLAUDE_VERSION</code>, <code>HOST_CODEX_VERSION</code></td><td>2.1.332, 0.172.0</td><td><code>checks/host.sh</code> warns on PATH mismatch; Buzz manages its own copies and updates them</td></tr>
+<tr><td><code>OPENCLAW_IMAGE</code></td><td><code>ghcr.io/openclaw/openclaw@sha256:7cea6a3d…</code> (latest-browser, 2026.11.10)</td><td>only that digest runs; <code>agent status</code> warns on drift. With the desktop on, the agent runs a <b>locally built layer</b> <code>hiveyard-openclaw-desktop:a778910715ed</code> on that base (its Debian packages unpinned) <span class="tag v">verified</span></td></tr>
+<tr><td><code>images.lock</code>: <code>BUZZ_RELAY_IMAGE</code>, <code>BUZZ_POSTGRES_IMAGE</code>, <code>BUZZ_REDIS_IMAGE</code>, <code>BUZZ_SILO_IMAGE</code>, <code>BUZZ_MC_IMAGE</code>, <code>BUZZ_CADDY_IMAGE</code></td><td>arm64 child-manifest digests</td><td><code>relay.sh</code> runs exactly these; <code>container ls</code> shows the same digests <span class="tag v">verified</span></td></tr>
+<tr><td><code>NAK_VERSION</code>, <code>NAK_SHA256</code></td><td>v0.22.3</td><td><code>init-new</code> checks the downloaded (or <code>$HIVEYARD_NAK</code>) binary's SHA-256</td></tr>
+</tbody></table></div>
+<p><b>Not pinned:</b> the <code>@openclaw/buzz</code> plugin (npm, installed at first start), the desktop layer's Debian packages, Buzz's own managed harness updates, and the relay image is the published parent commit (<code>8f3f4e26…</code>) of the CLI commit, argued equivalent in <code>infra/apple-container/relay/README.md</code>. <span class="tag v">verified</span></p>
+<p class="src">versions.lock; infra/apple-container/relay/images.lock; grep of each key across the repo; agents/openclaw/runspec.sh; container ls --all</p>
+
+<h2>How to read this documentation</h2>
+<div class="grid">
+<a class="card" href="index.html"><b>Home &amp; coverage</b><span>What each page covers and how complete it is.</span></a>
+<a class="card" href="infrastructure.html"><b>Relay &amp; infrastructure</b><span>Each container, TLS and trust, Apple Container specifics, backup, logs, troubleshooting.</span></a>
+<a class="card" href="reference.html"><b>Reference: CLI, files, ports</b><span>Every command, file, port, variable, test and term.</span></a>
+<a class="card" href="buzz-auth.html"><b>Identity, keys &amp; auth</b><span>Owner and agent identities, how the relay admits them.</span></a>
+<a class="card" href="buzz-agents.html"><b>Agents, rooms, context &amp; usage</b><span>How Buzz hosts agents, rooms, sessions, context and usage.</span></a>
+<a class="card" href="agent-claude-code.html"><b>Claude Code</b><span>The coordinator's harness.</span></a>
+<a class="card" href="agent-codex.html"><b>Codex</b><span>The builder's harness.</span></a>
+<a class="card" href="agent-goose.html"><b>Goose</b><span>Bundled harness, not used by Hiveyard.</span></a>
+<a class="card" href="agent-pi.html"><b>Pi</b><span>Bundled harness; stage 3 target.</span></a>
+<a class="card" href="openclaw.html"><b>OpenClaw: what it is</b><span>The contained agent's runtime and abilities.</span></a>
+<a class="card" href="openclaw-containment.html"><b>OpenClaw: container, mounts &amp; network</b><span>Stage 1 claims, the check, the nine gaps.</span></a>
+<a class="card" href="openclaw-operations.html"><b>OpenClaw: files, access &amp; lifecycle</b><span>add, login, view, shell, logs, desktop, remove.</span></a>
+<a class="card" href="gbrain.html"><b>GBrain</b><span>Scoped memory, grants, receipts, backup.</span></a>
+<a class="card" href="observability.html"><b>Tracing, tokens &amp; agent-to-agent</b><span>Jaeger, OTLP export, transcripts as evidence.</span></a>
+<a class="card" href="setup-examples.html"><b>Setup &amp; example teams</b><span>First run and the two scenarios.</span></a>
+</div>
+<p>Suggested order for a new owner: this page, then <a href="infrastructure.html">infrastructure</a>, <a href="buzz-auth.html">identity</a>, <a href="openclaw-containment.html">containment</a>; keep <a href="reference.html">reference</a> open while operating.</p>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>GBrain and Jaeger have never run on this Mac; their network, port and health behaviour here is from scripts only. Running <code>./hiveyard up --full</code> (after freeing <code>127.0.0.1:4318</code>) would settle it.</li>
+<li>The running Buzz process was <b>not</b> launched with the Claude trace variables: <code>ps -E</code> (names only) shows no <code>OTEL_*</code> or <code>CLAUDE_CODE_ENABLE_TELEMETRY</code> on Buzz or its claude child <span class="tag v">verified</span>. Quitting Buzz and running <code>./hiveyard up --core</code> would set them.</li>
+<li>Exact relay admission rules for Buzz-managed agents (NIP-OA attestation vs. membership list) and where Buzz stores agent private keys: <span class="tag u">unknown</span> here; see <a href="buzz-auth.html">buzz-auth</a>. The current relay member list needs <code>container exec hiveyard-buzz-relay buzz-admin list-members</code>, which these docs did not run.</li>
+<li>The native message path (a) has not completed end to end on this Mac per the README (Claude turn "Not logged in"; live handoff pending).</li>
+<li>Model hosts used by the managed harnesses (<code>api.anthropic.com</code>, <code>chatgpt.com</code>) were not observed on the wire. For OpenClaw, its own log records <code>auth.openai.com</code> and <code>api.openai.com/v1/responses</code> <span class="tag v">verified</span>.</li>
+<li>The loopback listener on port 40527 inside the OpenClaw VM is Xtigervnc, the managed desktop's VNC server (<code>-localhost yes</code>, port chosen per session) <span class="tag v">verified</span> (process and socket inode). Resolved; see <a href="ports-flows.html">Ports, flows &amp; exports</a>.</li>
+<li>The subnet assumption (<code>192.168.128.0/24</code>) is untested on a second Mac.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

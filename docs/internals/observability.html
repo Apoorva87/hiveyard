@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tracing, tokens &amp; agent-to-agent visibility | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Tracing, tokens &amp; agent-to-agent visibility</h1>
+<p class="lede">What sits between each agent and its model provider, where token use and agent activity are recorded today (and where they are not), how the agents reach each other through Buzz, and exact recipes to see the traffic, the shared data and the totals. State observed on this Mac on 2026-11-27.</p>
+<div class="note ok"><p><strong>Update 2026-11-27: tracing was proven to work, but it is not deployed.</strong> A throwaway Jaeger on spare ports received real traces from one Claude Code turn and one Codex turn, with model, session id and token counts. Nothing is permanent: no config was changed and the container was removed. The recipe, results and what each agent sends are in <a href="jaeger.html#lightest-path">Jaeger, section 0</a>. Still not covered by any tracing: Buzz messages, OpenClaw, and cross-agent totals.</p></div>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note bad"><p><strong>Short version.</strong> There is no LLM proxy and no central meter. Tracing is designed but not running: the Jaeger container, its volume and its network do not exist on this Mac, the running Buzz harnesses were started without any telemetry variables, and the Codex <code>[otel]</code> block was never merged. The OTLP/HTTP port that the design uses (<code>127.0.0.1:4318</code>) is taken by an unrelated Docker container. Token use is still recorded, in each harness's own session files, and every Buzz message is in the relay's Postgres in plaintext. Today you get your visibility by reading those files and that database. <span class="tag v">verified</span></p></div>
+
+<div class="scroll"><table><thead><tr><th>Owner question</th><th>Short answer</th><th>Section</th></tr></thead><tbody>
+<tr><td>Is traffic going through a LiteLLM-style gateway?</td><td>No. Each agent talks straight to its vendor. <span class="tag v">verified</span></td><td><a href="#is-there-an-llm-proxy-no-central-proxy">LLM proxy</a></td></tr>
+<tr><td>Where are tokens and activity monitored?</td><td>Only in per-harness transcripts and OpenClaw's SQLite. The Jaeger stack is absent. <span class="tag v">verified</span></td><td><a href="#where-token-and-agent-activity-is-monitored-today">Monitoring today</a></td></tr>
+<tr><td>Tokens per agent, per room, overall?</td><td>Per-session recipes below. They work on today's data. Joining to a room uses the Buzz context block in each prompt. <span class="tag v">verified</span></td><td><a href="#token-usage-per-agent-per-room-overall">Token usage</a></td></tr>
+<tr><td>How do agents talk?</td><td>Signed Nostr kind-9 messages through the relay. A <code>p</code>-tag mention from an allowed sender starts a turn. <span class="tag v">verified</span></td><td><a href="#how-the-agents-talk-to-each-other">Mechanism</a></td></tr>
+<tr><td>Can I see their communication?</td><td>Yes: the Buzz app, the relay DB (plaintext), relay access logs and the transcripts. GBrain receipts: none exist here. <span class="tag v">verified</span></td><td><a href="#can-i-see-their-communication-and-shared-data">Seeing it</a></td></tr>
+<tr><td>Which A2A patterns are demonstrated?</td><td>Human mention to agent (both native agents and OpenClaw). The coordinator to builder handoff has never happened on the relay. <span class="tag v">verified</span></td><td><a href="#invocation-patterns-demonstrated-vs-designed">Patterns</a></td></tr>
+</tbody></table></div>
+<p>Related: <a href="buzz-agents.html">Buzz agents, rooms, context &amp; usage</a> &middot; <a href="agent-claude-code.html">Claude Code</a> &middot; <a href="agent-codex.html">Codex</a> &middot; <a href="openclaw.html">OpenClaw</a> &middot; <a href="openclaw-operations.html">OpenClaw files &amp; lifecycle</a> &middot; <a href="infrastructure.html">relay &amp; infrastructure</a> &middot; <a href="reference.html">ports and files</a> &middot; <a href="gbrain.html">GBrain</a> &middot; <a href="jaeger.html">Jaeger: what it gives you</a> (how to view traces, what each runtime sends) &middot; <a href="ports-flows.html">ports &amp; flows</a>.</p>
+
+<h2>Is there an LLM proxy? No central proxy</h2>
+<p>Nothing sits between any agent and its model provider. No LiteLLM, no gateway, no HTTP(S) proxy and no base-URL override. Each harness calls its vendor's endpoint itself, with the owner's subscription login. <span class="tag v">verified</span> (configuration and process environments). The live TCP peers were not observed, because both harnesses were idle when checked. <span class="tag i">inferred</span></p>
+<div class="scroll"><table><thead><tr><th>Agent</th><th>Path to the model</th><th>What is in between</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>coordinator: Buzz-managed Claude Code 2.1.332 (Agent SDK, <code>entrypoint: sdk-ts</code>)</td><td>Mac process to Anthropic, using the Claude subscription OAuth login. Model in the transcript: <code>claude-opus-5-5</code>, plus <code>claude-haiku-5-5</code> for auxiliary calls.</td><td>Nothing. The running <code>claude</code> process (pid started 2026-11-26 11:11) has no <code>ANTHROPIC_*</code>, <code>*_PROXY</code>, <code>*BASE_URL</code> or <code>CLAUDE_CODE_USE_*</code> variables. <code>~/.claude/settings.json</code> has no <code>env</code> block. <span class="tag v">verified</span></td><td><code>ps -E</code> (names only); transcript <code>message.model</code></td></tr>
+<tr><td>builder: Buzz-managed Codex 0.172.0 app-server (one process for all Codex agents)</td><td>Mac process to OpenAI, using ChatGPT sign-in. Rollout: <code>model_provider: "openai"</code>, model <code>gpt-6.2-sol</code>, effort <code>low</code>.</td><td>Nothing. <code>~/.codex/config.toml</code> (which Buzz's <code>codex-home/config.toml</code> symlinks to) sets only <code>model</code>. There is no <code>model_provider</code>, <code>[model_providers]</code> or base URL, and no proxy variables in the process. <span class="tag v">verified</span></td><td>rollout <code>session_meta</code>, <code>turn_context</code></td></tr>
+<tr><td>OpenClaw bot: container <code>hiveyard-agent-openclaw</code>, OpenClaw 2026.11.10</td><td>Container to OpenAI over open egress (default network, NAT through the Mac), using the ChatGPT device-code sign-in. Transcript: <code>provider: openai</code>, <code>api: openai-responses</code>, model <code>gpt-6-astra</code>.</td><td>Nothing for model traffic. Hiveyard's own forwarders carry only Buzz traffic (in-container <code>127.0.0.1:8443</code> to Caddy, in <code>supervisor.mjs</code>) and the Control UI (<code>viewer.py</code>). The "Gateway" is OpenClaw's own control plane, not a model proxy. <span class="tag v">verified</span></td><td><code>openclaw.seed.json</code>, <code>supervisor.mjs</code>, OpenClaw SQLite</td></tr>
+<tr><td>Buzz itself</td><td>Buzz makes no model calls of its own. Agent work runs in the harnesses above. <span class="tag i">inferred</span></td><td>n/a</td><td>Buzz <code>docs/agents.md</code> Usage section</td></tr>
+</tbody></table></div>
+<p>The repo works against a proxy: <code>checks/subscription.sh</code> refuses to run while <code>ANTHROPIC_BASE_URL</code>, <code>ANTHROPIC_AUTH_TOKEN</code>, <code>CLAUDE_CODE_USE_GATEWAY</code> and similar overrides are set, and it forces <code>model_provider="openai"</code> for Codex. <span class="tag v">verified</span> The stage-2 "allow-list gateway" in <a href="openclaw-containment.html">containment</a> is a DNS/SNI pass-through. It would see host names and byte counts, not tokens. <span class="tag d">design</span></p>
+<div class="note warn"><p><strong>What "no proxy" means for monitoring.</strong></p>
+<ul>
+<li>No single place records every request, token count or dollar. Each harness's own session store is the only source of truth, and each uses different field names.</li>
+<li>Nothing can enforce a central budget or rate limit. Limits come from the vendors' plans: the Codex rollout reports <code>rate_limits.primary.used_percent</code> over a 10080-minute window, and plan <code>prolite</code> on this account. <span class="tag v">verified</span></li>
+<li>Prompts and responses are not captured centrally. They exist only in the transcripts. Telemetry, when on, redacts content by design.</li>
+<li>Putting LiteLLM in front would generally mean API-key billing instead of the subscription logins. <code>checks/subscription.sh</code> deliberately rejects that setup. <span class="tag i">inferred</span></li>
+</ul></div>
+<p class="src">checks/subscription.sh; agents/openclaw/openclaw.seed.json; agents/openclaw/supervisor.mjs; ~/.codex/config.toml (keys only); ps -E -p &lt;pid&gt; (variable names only); transcripts listed below</p>
+
+<h2>Where token and agent activity is monitored today</h2>
+<h3>Telemetry paths (diagram)</h3>
+<div class="diagram"><pre>
+ legend:  ====&gt; active today     - - -&gt; designed, NOT active     --x--&gt; not wired / no route
+
+ MAC HOST (one macOS user)   Buzz.app pid started 2026-11-26 10:04; its env has no OTEL_* and no CLAUDE_CODE_ENABLE_TELEMETRY
+ +----------------------------------------------------------------------------------------------------+
+ | Buzz desktop 1.0.6                                                                                 |
+ |  |-- coordinator: managed Claude Code 2.1.332 ======== HTTPS, subscription OAuth ========&gt; Anthropic
+ |  |     | writes ~/.claude/projects/&lt;workspace-path&gt;/&lt;session&gt;.jsonl   (usage per request, cost-state)
+ |  |     '- - OTLP traces: claude-traces.env, only if Buzz is launched by ./start.command - - - - -.   |
+ |  |-- builder: managed Codex 0.172.0 app-server ========= HTTPS, ChatGPT sign-in ==========&gt; OpenAI |
+ |  |     | writes Buzz/codex-home/sessions/Y/M/D/rollout-*.jsonl   (token_usage_record, rate_limits)
+ |  |     '- - OTLP traces: codex-traces.toml [otel], NOT merged into ~/.codex/config.toml - - - -.  |
+ |  '-- Usage page (Settings &gt; Plugins, off by default) reads the two transcript stores above   :   |
+ |                                                                                             v   |
+ |  127.0.0.1:4318  &lt;-- HELD BY Docker container narad-api-1 (not Hiveyard)  &lt;- - - - - - - - - '   |
+ |  127.0.0.1:4317 and 127.0.0.1:16686: nothing listening                                            |
+ +----------------------------------------------------------------------------------------------------+
+  network hiveyard-traces (--internal)                                    [ABSENT: never created here]
+    hiveyard-jaeger 2.23.0: OTLP gRPC 4317 / HTTP 4318 -&gt; batch -&gt; Badger volume (TTL 168h) -&gt; UI/API 16686
+    pipeline = traces only (no metrics or logs pipeline)
+
+  networks default + hiveyard-buzz
+    hiveyard-agent-openclaw ======= HTTPS, open egress, ChatGPT sign-in =======&gt; OpenAI
+      writes /state/agents/main/agent/openclaw-agent.sqlite (usage per message), /state/logs/openclaw-DATE.log
+      diagnostics-otel plugin is in the image but NOT enabled --x--&gt; (and no network route to Jaeger)
+
+  network hiveyard-buzz
+    hiveyard-buzz-relay: every message is a signed Nostr event in Postgres `events` (plaintext);
+                         JSON access log ("message":"access") on the container's stdout
+</pre></div>
+
+<h3>The Jaeger / OTLP stack as wired</h3>
+<div class="scroll"><table><thead><tr><th>Item</th><th>Designed value</th><th>Live state on 2026-11-27</th></tr></thead><tbody>
+<tr><td>Container</td><td><code>hiveyard-jaeger</code>, image <code>JAEGER_IMAGE</code> (Jaeger 2.23.0, digest-pinned in <code>versions.lock</code>), started by <code>observability/jaeger.sh start</code> or <code>./start.command --full</code></td><td><b>absent</b> (<code>./hiveyard status</code>, <code>container ls --all</code>) <span class="tag v">verified</span></td></tr>
+<tr><td>Network</td><td><code>hiveyard-traces</code>, created <code>--internal</code></td><td>absent: <code>container network ls</code> shows only <code>default</code> and <code>hiveyard-buzz</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Published ports</td><td><code>127.0.0.1:4317</code> (OTLP gRPC), <code>127.0.0.1:4318</code> (OTLP HTTP), <code>127.0.0.1:16686</code> (UI and query API)</td><td>4318 is held by the Docker Desktop container <code>narad-api-1</code>. 4317 and 16686 are free. Starting Jaeger would fail: Apple Container 1.3.1 binds published ports while booting the container and aborts the run on a failed bind (source read, not run). Any exporter aimed at <code>127.0.0.1:4318</code> today reaches that unrelated service, whose API answers <code>GET /v1/traces</code> with 404, so the spans would be dropped. <span class="tag v">verified</span> (lsof, docker ps, curl) / consequence <span class="tag i">inferred</span>. Details and fixes: <a href="jaeger.html#port-4318">Jaeger: the 4318 conflict</a>.</td></tr>
+<tr><td>Pipeline</td><td><code>receivers: [otlp]</code>, <code>processors: [batch]</code>, <code>exporters: [jaeger_storage_exporter]</code>, <b>traces only</b></td><td>Not running. Even when it runs, metrics and logs (where Claude cost and Codex token events live) have nowhere to go. <span class="tag v">verified</span> (jaeger.yaml)</td></tr>
+<tr><td>Storage and retention</td><td>Badger, <code>ephemeral: false</code>, <code>ttl.spans: 168h</code> (7 days), volume <code>hiveyard-jaeger-badger</code> (chowned to uid 10001)</td><td>The volume does not exist (<code>container volume ls</code>) <span class="tag v">verified</span></td></tr>
+<tr><td>Auth</td><td>None on the UI or the receivers. Loopback-only on the Mac. Any process of any local user, and any container on <code>hiveyard-traces</code>, can read or write.</td><td>n/a</td></tr>
+<tr><td>Smoke check</td><td><code>checks/trace-smoke.py</code> posts one synthetic span (service <code>hiveyard-storage-check</code>) to <code>:4318/v1/traces</code> and finds it again through <code>:16686/api/traces/&lt;id&gt;</code>. Rerun after a restart to test retention.</td><td>Never run live. <code>docs/acceptance.md</code> records only that "the native Jaeger binary validated its configuration". README milestone: "Jaeger span retention: Pending". <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<p class="src">observability/jaeger.sh; observability/jaeger.yaml; checks/trace-smoke.py; infra/apple-container/service-state.sh; versions.lock; README.md (milestone table, deployment diagram); container ls/network ls/volume ls; lsof -iTCP -sTCP:LISTEN; docker ps</p>
+<p>There is no <code>infra/apple-container/**/jaeger*</code> file. The Jaeger launcher is <code>observability/jaeger.sh</code>, and it uses the shared <code>infra/apple-container/service-state.sh</code>. <span class="tag v">verified</span></p>
+
+<h3>What each agent emits</h3>
+<div class="scroll"><table><thead><tr><th>Agent</th><th>Repo telemetry config</th><th>State on this Mac</th><th>Would emit when enabled</th><th>Where tokens are recorded regardless</th></tr></thead><tbody>
+<tr><td>Claude coordinator</td><td><code>observability/claude-traces.env</code>, sourced by <code>start.command</code> and passed with <code>open --env</code> only when Buzz is <b>not</b> already running</td><td>Off. Neither the Buzz process nor the managed <code>claude</code> process carries any of these variables, so Buzz was not launched through <code>start.command</code>'s telemetry branch. <span class="tag v">verified</span></td><td>Traces: span <code>claude_code.interaction</code>, with children <code>claude_code.llm_request</code> (carrying <code>input_tokens</code>, <code>output_tokens</code>, <code>cache_read_tokens</code>, <code>cache_creation_tokens</code>, <code>request_id</code>, <code>model</code>) and <code>claude_code.tool</code>. No cost on spans. Metrics and logs are disabled by this file (per its README). <span class="tag i">inferred</span> from the vendor docs</td><td>Session JSONL: <code>message.usage</code> per request, plus a <code>cost-state</code> record <span class="tag v">verified</span></td></tr>
+<tr><td>Codex builder</td><td><code>observability/codex-traces.toml</code>: <code>[otel] exporter="none"</code>, <code>metrics_exporter="none"</code>, <code>log_user_prompt=false</code>, <code>trace_exporter = otlp-http http://127.0.0.1:4318/v1/traces</code></td><td>Not merged: <code>~/.codex/config.toml</code> has no <code>[otel]</code> section. <span class="tag v">verified</span> Merging it would change every Codex session of this macOS user, because Buzz's codex-home <code>config.toml</code> is a symlink to <code>~/.codex/config.toml</code>. <span class="tag v">verified</span></td><td>Traces only. Codex token counts are on <i>events</i> (<code>codex.sse_event</code> at <code>response.completed</code>) and <i>metrics</i> (<code>turn.token_usage</code>), which this config does not export. The Codex 0.172.0 source also declares token fields (<code>codex.turn.token_usage.*</code>) on its <code>turn</code> span, which would be exported. Not observed. <span class="tag i">inferred</span> (<a href="jaeger.html#sources">details</a>)</td><td>Rollout JSONL: <code>token_usage_record</code> per response, <code>event_msg/token_count</code> with running totals and <code>rate_limits</code> <span class="tag v">verified</span></td></tr>
+<tr><td>OpenClaw bot</td><td>None. The generated <code>openclaw.json</code> has no <code>diagnostics</code> block.</td><td>The <code>diagnostics-otel</code> extension exists in <code>/app/extensions</code> but is not enabled. The container is not on <code>hiveyard-traces</code>, and Jaeger's ports bind to the Mac's loopback, which the container cannot reach. <span class="tag v">verified</span> / route <span class="tag i">inferred</span></td><td>OTLP/HTTP protobuf metrics <code>openclaw.tokens</code>, <code>openclaw.cost.usd</code>, <code>gen_ai.client.token.usage</code>, <code>openclaw.run.duration_ms</code>, spans <code>openclaw.model.call</code>, plus logs (OpenClaw docs <code>gateway/opentelemetry/*</code>)</td><td>SQLite <code>transcript_events</code>, field <code>message.usage</code> (input, output, cacheRead, cacheWrite, totalTokens, cost) <span class="tag v">verified</span></td></tr>
+<tr><td>Buzz relay</td><td>None. The relay environment has no <code>OTEL_*</code> names.</td><td>Writes a JSON access log to stdout (<code>"message":"access"</code>, <code>"event":"write"</code>, <code>kind</code>, <code>event_id</code>, <code>pubkey</code>, <code>conn_id</code>). The DB table <code>audit_log</code> is hash-chained (<code>hash</code>, <code>prev_hash</code>, action <code>event_created</code>, 102 rows). It also serves Prometheus metrics on <code>:9102</code> with no authentication; nothing scrapes them, and any <code>hiveyard-buzz</code> member or Mac process can read them (HTTP 200 from the OpenClaw container). <span class="tag v">verified</span></td><td>OTLP <b>gRPC</b> traces (service <code>buzz-relay</code>) when <code>OTEL_EXPORTER_OTLP_ENDPOINT</code> is set, per the upstream relay source at the pinned image commit. Not set here, and the relay is not on <code>hiveyard-traces</code>. <span class="tag v">verified</span> (source)</td><td>No tokens</td></tr>
+<tr><td>Buzz desktop</td><td>n/a</td><td>Live Agent Activity frames (kind 24200, NIP-44 encrypted to the owner, ephemeral) and kind-20002 typing. None are stored: the relay holds 0 events of kinds 20000-29999. The relay holds no kind-44200 turn metrics either. <span class="tag v">verified</span></td><td>n/a</td><td>Usage page reads the harness transcripts (see below)</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="observability/codex-traces.toml:1-6">
+<figcaption><b>The Codex [otel] block the repo ships for trace export; it has not been merged into ~/.codex/config.toml on this Mac, so Codex exports nothing.</b><span class="path">observability/codex-traces.toml:1-6</span></figcaption>
+<pre><code># Merge into the dedicated team's *user-level* Codex config.toml.
+[otel]
+log_user_prompt = false
+exporter = "none"           <span class="c"># log events (where Codex token events live): off</span>
+metrics_exporter = "none"   <span class="c"># metrics: off</span>
+trace_exporter = { otlp-http = { endpoint = "http://127.0.0.1:4318/v1/traces", protocol = "binary" } }   <span class="c"># traces only, to the port Narad holds today</span></code></pre>
+</figure>
+
+<h3>What the Claude telemetry file enables</h3>
+<p>The file holds no secrets. Its values were read later for <a href="jaeger.html#sources">the Jaeger page</a>: traces go as <code>http/protobuf</code> to <code>http://127.0.0.1:4318/v1/traces</code>, and metrics and logs are set to <code>none</code>. The vendor meanings come from Anthropic's Monitoring reference. <span class="tag v">verified</span></p>
+<div class="scroll"><table><thead><tr><th>Variable (as named in <code>claude-traces.env</code>)</th><th>Vendor meaning</th><th>README says this file</th></tr></thead><tbody>
+<tr><td><code>CLAUDE_CODE_ENABLE_TELEMETRY</code></td><td>Master switch, required</td><td rowspan="2">enables traces</td></tr>
+<tr><td><code>CLAUDE_CODE_ENHANCED_TELEMETRY_BETA</code></td><td>Enables span tracing (beta)</td></tr>
+<tr><td><code>OTEL_TRACES_EXPORTER</code>, <code>OTEL_EXPORTER_OTLP_TRACES_PROTOCOL</code>, <code>OTEL_EXPORTER_OTLP_TRACES_ENDPOINT</code></td><td>Trace exporter, protocol and endpoint</td><td><code>otlp</code>, <code>http/protobuf</code>, <code>http://127.0.0.1:4318/v1/traces</code> (Jaeger)</td></tr>
+<tr><td><code>OTEL_METRICS_EXPORTER</code>, <code>OTEL_LOGS_EXPORTER</code></td><td>Metrics (where <code>claude_code.token.usage</code> and <code>claude_code.cost.usage</code> live) and events (where <code>claude_code.api_request</code> with <code>cost_usd</code> lives)</td><td>disabled</td></tr>
+<tr><td><code>OTEL_EXPORTER_OTLP_PROTOCOL</code>, <code>OTEL_EXPORTER_OTLP_ENDPOINT</code></td><td>Generic OTLP fallbacks</td><td>same collector</td></tr>
+<tr><td><code>unset OTEL_LOG_USER_PROMPTS OTEL_LOG_TOOL_DETAILS OTEL_LOG_TOOL_CONTENT OTEL_LOG_RAW_API_BODIES</code></td><td>Content capture (prompt text, tool arguments, tool output, raw API bodies)</td><td>disables content. <code>start.command</code> also passes each as empty.</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="observability/claude-traces.env:1-11">
+<figcaption><b>The environment that switches on Claude Code trace export to local Jaeger with metrics, events and content capture off; the file holds no secrets.</b><span class="path">observability/claude-traces.env:1-11</span></figcaption>
+<pre><code># Source before launching Buzz in the dedicated team login.
+export CLAUDE_CODE_ENABLE_TELEMETRY=1
+export CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1   <span class="c"># span tracing is a beta feature</span>
+export OTEL_TRACES_EXPORTER=otlp
+export OTEL_METRICS_EXPORTER=none   <span class="c"># token and cost metrics: not sent</span>
+export OTEL_LOGS_EXPORTER=none      <span class="c"># api_request events with cost_usd: not sent</span>
+export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+unset OTEL_LOG_USER_PROMPTS OTEL_LOG_TOOL_DETAILS OTEL_LOG_TOOL_CONTENT OTEL_LOG_RAW_API_BODIES   <span class="c"># no content in spans</span></code></pre>
+</figure>
+<figure class="snip src" data-src="start.command:69-86">
+<figcaption><b>How those variables reach Claude: start.command hands them to Buzz only when it launches Buzz itself, so an already-open Buzz keeps running without telemetry.</b><span class="path">start.command:69-86</span></figcaption>
+<pre><code>if pgrep -u "$(id -u)" -x Buzz &gt;/dev/null; then
+    open "$app"   <span class="c"># already open: the variables never reach it</span>
+    report warn buzz 'Buzz is already open with its existing environment. For native Claude traces, quit when idle and rerun --core.'
+else
+    . observability/claude-traces.env
+    # LaunchServices needs explicit values on the first launch of this app.
+    launch=()
+    for key in CLAUDE_CODE_ENABLE_TELEMETRY CLAUDE_CODE_ENHANCED_TELEMETRY_BETA \
+        OTEL_TRACES_EXPORTER OTEL_METRICS_EXPORTER OTEL_LOGS_EXPORTER \
+        OTEL_EXPORTER_OTLP_TRACES_PROTOCOL OTEL_EXPORTER_OTLP_TRACES_ENDPOINT \
+        OTEL_EXPORTER_OTLP_PROTOCOL OTEL_EXPORTER_OTLP_ENDPOINT; do
+        launch+=(--env "$key=${!key}")
+    done
+    for key in OTEL_LOG_USER_PROMPTS OTEL_LOG_TOOL_DETAILS OTEL_LOG_TOOL_CONTENT OTEL_LOG_RAW_API_BODIES; do
+        launch+=(--env "$key=")   <span class="c"># content flags passed explicitly empty</span>
+    done
+    open "${launch[@]}" "$app"   <span class="c"># the managed claude inherits Buzz's environment (inferred from Buzz source)</span>
+fi</code></pre>
+</figure>
+<p>Net effect when active: per-request token counts as span attributes in Jaeger, with no dollar figures and no content. Every span still carries the signed-in account (<code>user.email</code>, <code>user.account_uuid</code>, <code>organization.id</code>), tool names and <code>bash_argv0</code>. Per-request cost remains available only in the transcript. <span class="tag i">inferred</span></p>
+<p class="src">observability/claude-traces.env (names); observability/codex-traces.toml; observability/README.md; start.command lines 69-86; https://code.claude.com/docs/en/monitoring-usage; https://learn.chatgpt.com/docs/config-file/config-advanced; /app/docs/gateway/opentelemetry/*.md in the OpenClaw image</p>
+
+<h3>What is NOT captured</h3>
+<ul>
+<li><b>Any trace or metric at all, today.</b> No collector runs, no agent exports, and the designed port is occupied. <span class="tag v">verified</span></li>
+<li><b>Cost in Jaeger.</b> Traces only. Claude cost is on events and metrics, which are disabled, and Jaeger has no pipeline for them. <span class="tag v">verified</span> (config)</li>
+<li><b>Codex tokens in Jaeger</b>, even after merging: the token events and metrics are set to <code>none</code>. <span class="tag v">verified</span> (config)</li>
+<li><b>OpenClaw anything</b> in the trace store. <span class="tag v">verified</span></li>
+<li><b>Real subscription billing.</b> Every dollar figure on this Mac is an API-list-price estimate made by a harness. Plan consumption lives on the vendors' account pages (not checked). <span class="tag u">unknown</span></li>
+<li><b>Shell-level side channels.</b> When a native agent reads another agent's files, uses <code>owner-key.txt</code>, runs <code>container exec</code> into OpenClaw or reads GBrain token files, nothing records it except that agent's own transcript, if the action went through its tool calls. <span class="tag i">inferred</span></li>
+<li><b>Buzz activity frames and typing.</b> Ephemeral, never stored. <span class="tag v">verified</span></li>
+<li><b>Relay access log history.</b> The container log keeps only what this container instance wrote, and part of it at that: it showed 6 kind-9 writes against 20 stored. It is lost when the container is recreated. <span class="tag v">verified</span> (counts) / loss <span class="tag i">inferred</span></li>
+</ul>
+
+<h2>Token usage per agent, per room, overall</h2>
+<h3>Snapshot today</h3>
+<p>Computed with the recipes below. All three runtimes are on subscriptions, so the dollar columns are estimates, not bills. <span class="tag v">verified</span></p>
+<div class="scroll"><table><thead><tr><th>Agent (room)</th><th>Model</th><th>Sessions / requests</th><th>Input (uncached)</th><th>Cache read</th><th>Cache write</th><th>Output</th><th>Recorded cost</th></tr></thead><tbody>
+<tr><td>coordinator (project-smoke)</td><td><code>claude-opus-5-5</code> (+ <code>claude-haiku-5-5</code> auxiliary)</td><td>1 / 14 API requests (deduplicated by <code>requestId</code>)</td><td>30 (+3,212 haiku)</td><td>843,945</td><td>65,712</td><td>7,160 (+19 haiku)</td><td><code>cost-state.totalCostUSD</code> 0.838 (Claude Code's own list-price estimate)</td></tr>
+<tr><td>builder (project-smoke)</td><td><code>gpt-6.2-sol</code>, effort low</td><td>1 / 2 responses</td><td>23,730 (<code>input_tokens</code> 47,154 includes 23,424 cached)</td><td>23,424</td><td>0</td><td>102</td><td>none. Codex records no cost. Weekly window 6% used.</td></tr>
+<tr><td>OpenClaw (containment-lab)</td><td><code>gpt-6-astra</code> (<code>openai-responses</code>)</td><td>1 of 2 sessions / 15 assistant messages</td><td>56,406</td><td>354,688</td><td>0</td><td>817</td><td>0 in the transcript. <code>openclaw gateway usage-cost</code> estimates $0.96.</td></tr>
+<tr><td><b>All agents</b></td><td></td><td></td><td colspan="5">about 1.38 M tokens, about 89% of them cache reads. Do not add the dollar estimates: they come from different price tables, and none of them is what the subscriptions bill.</td></tr>
+</tbody></table></div>
+<div class="note warn"><p><strong>Field semantics differ.</strong> Claude <code>input_tokens</code> and OpenClaw <code>input</code> exclude cache. Codex <code>input_tokens</code> includes <code>cached_input_tokens</code> (47,154 + 102 = 47,256 = <code>total_tokens</code>). Claude Code writes several transcript lines per API response, each repeating the same <code>usage</code>, so you must deduplicate by <code>requestId</code>. Without that the coordinator's total roughly doubles: 30 assistant lines against 14 requests. <span class="tag v">verified</span></p></div>
+
+<h3>Claude Code (coordinator)</h3>
+<ul>
+<li><b>Where:</b> <code>~/.claude/projects/&lt;workspace path with / replaced by -&gt;/&lt;session-uuid&gt;.jsonl</code>, mode 0600. The coordinator's workspace is <code>.local/handoff/planning</code>, so the directory is <code>-Users-example-experiments-hiveyard--local-handoff-planning</code>. Subagent transcripts go in <code>&lt;session&gt;/subagents/*.jsonl</code> (none here). <span class="tag v">verified</span></li>
+<li><b>Fields:</b> <code>type:"assistant"</code> records carry <code>message.model</code>, <code>message.usage.{input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens, output_tokens_details.thinking_tokens}</code>, <code>requestId</code>, <code>sessionId</code>, <code>timestamp</code>. A <code>type:"cost-state"</code> record carries <code>totalCostUSD</code> and <code>modelUsage</code> per model (tokens and <code>costUSD</code>). <span class="tag v">verified</span></li>
+<li><b>Room join:</b> each Buzz-routed prompt has a <code>&lt;context&gt;</code> block with <code>Channel: project-smoke (#&lt;uuid&gt;)</code>, <code>Thread root: &lt;event id&gt;</code> and <code>Agent: &lt;pubkey&gt;</code>. <span class="tag v">verified</span></li>
+<li><b>Retention:</b> Claude Code keeps about 30 days by default, as Buzz's Usage page notes. <span class="tag i">inferred</span></li>
+</ul>
+<pre><code># per session: tokens deduplicated by requestId, with the room from the Buzz context  (verified on today's transcript)
+for f in ~/.claude/projects/-Users-example-experiments-hiveyard--local-handoff-planning/*.jsonl; do
+  room=$(grep -m1 -oE 'Channel: [^ ]+' "$f" | cut -d' ' -f2)
+  jq -s -c --arg room "$room" --arg s "$(basename "$f" .jsonl)" '
+    [.[]|select(.type=="assistant")] | unique_by(.requestId) | map(.message.usage)
+    | {session:$s, room:$room, requests:length, input:(map(.input_tokens)|add),
+       cache_write:(map(.cache_creation_input_tokens)|add), cache_read:(map(.cache_read_input_tokens)|add),
+       output:(map(.output_tokens)|add)}' "$f"
+  jq -c 'select(.type=="cost-state") | {totalCostUSD, modelUsage}' "$f" | tail -1
+done</code></pre>
+<figure class="snip live" data-src="live">
+<figcaption><b>Totals for the coordinator's one session, and why deduplication matters: its 30 assistant lines are only 14 API requests.</b><span class="path">run on the Mac on 2026-11-27; counts and IDs only, no message text</span></figcaption>
+<pre><code>cd ~; f=~/.claude/projects/-Users-example-experiments-hiveyard--local-handoff-planning/56979a28-c57d-4d74-aa48-f10b32dd8d3a.jsonl
+jq -s -c '[.[]|select(.type=="assistant")] | {lines:length, requests:(unique_by(.requestId)|length)}' "$f"
+{"lines":30,"requests":14}
+jq -s -c '[.[]|select(.type=="assistant")] | unique_by(.requestId) | map(.message.usage) | {requests:length, input:(map(.input_tokens)|add), cache_write:(map(.cache_creation_input_tokens)|add), cache_read:(map(.cache_read_input_tokens)|add), output:(map(.output_tokens)|add)}' "$f"
+{"requests":14,"input":30,"cache_write":65712,"cache_read":843945,"output":7160}
+jq -c 'select(.type=="cost-state") | {totalCostUSD, models:(.modelUsage|keys)}' "$f" | tail -1
+{"totalCostUSD":0.8381357,"models":["claude-haiku-5-5","claude-opus-5-5"]}</code></pre>
+</figure>
+
+<h3>Codex (builder)</h3>
+<ul>
+<li><b>Where:</b> <code>~/Library/Application Support/Buzz/codex-home/sessions/YYYY/MM/DD/rollout-&lt;ts&gt;-&lt;thread-uuid&gt;.jsonl</code> (file 0644 in a 0700 directory) and <code>session_index.jsonl</code>. Line 1 is <code>session_meta</code>, with <code>originator: "buzz_codex_plugin"</code>, <code>cli_version</code> and <code>model_provider</code>. <span class="tag v">verified</span></li>
+<li><b>Fields:</b> <code>token_usage_record</code> rows carry <code>response_id</code>, <code>turn_id</code>, <code>usage</code>, <code>turn_token_usage</code> and <code>thread_token_usage</code>. <code>event_msg/token_count</code> rows carry <code>info.total_token_usage</code>, <code>last_token_usage</code>, <code>model_context_window</code> and <code>rate_limits</code> (<code>primary.used_percent</code>, <code>window_minutes</code>, <code>plan_type</code>). <code>turn_context.model</code>. <span class="tag v">verified</span></li>
+<li><b>Room join:</b> the user prompt's <code>&lt;context&gt;</code> block is JSON with <code>agent</code>, <code>channel_id</code>, <code>channel_name</code>, <code>reply_to</code>, <code>session_scope</code> and <code>session_thread</code>. <span class="tag v">verified</span></li>
+<li><b>Gaps:</b> Codex records no cost. A standalone (watch or timer) turn runs on an ephemeral thread with no rollout, so its usage is not recorded. Rollout retention: <span class="tag u">unknown</span></li>
+</ul>
+<pre><code>H="$HOME/Library/Application Support/Buzz/codex-home"          # verified on today's rollout
+for f in "$H"/sessions/*/*/*/rollout-*.jsonl; do
+  jq -s -c '{session:.[0].payload.id, originator:.[0].payload.originator,
+    room:([.[]|select(.type=="response_item" and .payload.role=="user")|.payload.content[]?
+           |select(.type=="input_text")|.text|capture("\"channel_name\": ?\"(?&lt;n&gt;[^\"]+)\"")?|.n]|first),
+    model:([.[]|select(.type=="turn_context")|.payload.model]|last),
+    usage:([.[]|select(.type=="event_msg" and .payload.type=="token_count")|.payload.info.total_token_usage]|last),
+    limits:([.[]|select(.type=="event_msg" and .payload.type=="token_count")|.payload.rate_limits.primary]|last)}' "$f"
+done</code></pre>
+<figure class="snip live" data-src="live">
+<figcaption><b>The builder's whole recorded usage from its one rollout: Codex's input_tokens already includes the cached part, and the weekly plan window is 6% used.</b><span class="path">run on the Mac on 2026-11-27; counts only</span></figcaption>
+<pre><code>H="$HOME/Library/Application Support/Buzz/codex-home"
+for f in "$H"/sessions/*/*/*/rollout-*.jsonl; do
+  jq -s -c '{originator:.[0].payload.originator,
+    model:([.[]|select(.type=="turn_context")|.payload.model]|last),
+    usage:([.[]|select(.type=="event_msg" and .payload.type=="token_count")|.payload.info.total_token_usage]|last),
+    window:([.[]|select(.type=="event_msg" and .payload.type=="token_count")|.payload.rate_limits.primary|{used_percent, window_minutes}]|last)}' "$f"
+done
+{"originator":"buzz_codex_plugin","model":"gpt-6.2-sol","usage":{"input_tokens":47154,"cached_input_tokens":23424,"cache_write_input_tokens":0,"output_tokens":102,"reasoning_output_tokens":0,"total_tokens":47256},"window":{"used_percent":6.0,"window_minutes":10080}}</code></pre>
+</figure>
+
+<h3>OpenClaw (bot)</h3>
+<ul>
+<li><b>Where:</b> state volume <code>hiveyard-openclaw-state</code>, file <code>/state/agents/main/agent/openclaw-agent.sqlite</code>, table <code>transcript_events</code>. Assistant rows carry <code>message.usage.{input, output, cacheRead, cacheWrite, reasoningTokens, totalTokens, cost.total}</code>, <code>model</code>, <code>provider</code> and <code>api</code>. Sessions are in <code>session_windows</code> (scope <code>group</code>; one per Buzz thread root, per the OpenClaw docs). Daily log: <code>/state/logs/openclaw-YYYY-MM-DD.log</code>. <span class="tag v">verified</span></li>
+<li><b>Built-in totals:</b> <code>openclaw gateway usage-cost</code> returns daily and total tokens with an estimated cost. It printed exactly the 411,911 tokens summed from SQLite. <span class="tag v">verified</span></li>
+<li><b>Other surfaces (from OpenClaw's docs, not exercised here):</b> <code>/status</code>, <code>/usage tokens|full|cost</code> sent as chat commands in the room, <code>openclaw status --usage</code> (calls the provider's quota endpoint with the agent's credential), and the Control UI <b>Usage</b> page (session-derived tokens and estimated cost, "Started by" grouping) through <code>./hiveyard agent view openclaw</code>. <span class="tag d">design</span></li>
+<li><b>Room:</b> the bot is in exactly one active room (<code>containment-lab</code>), so its totals are the room's totals for this agent. <span class="tag v">verified</span></li>
+</ul>
+<pre><code># verified: read-only summary from session logs (the CLI picks up the Gateway token from /config itself; nothing is printed)
+container exec --user 1000:1000 hiveyard-agent-openclaw sh -c 'cd /app &amp;&amp; node openclaw.mjs gateway usage-cost --json --days 30' \
+  | jq '{totals, days:[.daily[]|select(.totalTokens&gt;0)]}'
+
+# verified: the same from SQLite, opened read-only with node's built-in sqlite
+container exec --user 1000:1000 hiveyard-agent-openclaw node -e '
+const {DatabaseSync}=require("node:sqlite");
+const db=new DatabaseSync("/state/agents/main/agent/openclaw-agent.sqlite",{readOnly:true});
+const t={};for(const r of db.prepare("select session_id,event_json from transcript_events where message_role=\x27assistant\x27").all()){
+ const u=(JSON.parse(r.event_json).message||{}).usage||{};const s=t[r.session_id]??={n:0,input:0,output:0,cacheRead:0,total:0};
+ s.n++;s.input+=u.input||0;s.output+=u.output||0;s.cacheRead+=u.cacheRead||0;s.total+=u.totalTokens||0}
+console.log(JSON.stringify(t))'</code></pre>
+<figure class="snip live" data-src="live">
+<figcaption><b>OpenClaw's own read-only usage summary, trimmed to the token totals and the one active day.</b><span class="path">run on the Mac on 2026-11-27; the CLI reads its Gateway token from /config itself and prints none</span></figcaption>
+<pre><code>container exec --user 1000:1000 hiveyard-agent-openclaw sh -c 'cd /app &amp;&amp; node openclaw.mjs gateway usage-cost --json --days 30' 2&gt;/dev/null \
+  | jq -c '{totals:(.totals|{input, output, cacheRead, cacheWrite, totalTokens, totalCost}), days:[.daily[]|select(.totalTokens&gt;0)|{date, totalTokens}]}'
+{"totals":{"input":56406,"output":817,"cacheRead":354688,"cacheWrite":0,"totalTokens":411911,"totalCost":0.9595980000000001},"days":[{"date":"2026-11-27","totalTokens":411911}]}</code></pre>
+</figure>
+
+<h3>Buzz itself</h3>
+<ul>
+<li><b>Usage page</b> (Settings, under Plugins, <b>off by default</b>): shows 7 or 30 days of estimated cost, tokens, cache hit rate, daily cost by agent type and the costliest sessions. It reads only the harness session files. Claude sessions are found by "first prompt names the agent" and carry no <code>channelId</code>, so there is no per-room view for Claude. Codex threads are found by the agent's name and priced at list prices (<code>@pydantic/genai-prices</code>). The page marks its costs as a best-effort estimate from local session files, not a bill. Whether it is enabled on this Mac: <span class="tag u">unknown</span> (it lives in local app settings, not checked).</li>
+<li><b>Relay message tags:</b> a Codex reply carries <code>["model", &lt;agent&gt;, "gpt-6.2-sol"]</code> and <code>["effort", &lt;agent&gt;, "low"]</code>. The Claude replies carry no model tag. No token counts appear in message tags. <span class="tag v">verified</span></li>
+</ul>
+<p class="src">Buzz v1.0.6 docs/agents.md "Usage" and "Transcript" sections; relay Postgres (read-only, counts and tag names only)</p>
+
+<h3>Per room or project, and overall</h3>
+<ol>
+<li>Run the three per-session recipes above. Each Claude and Codex row already carries the room name from the Buzz context block. OpenClaw's room is <code>containment-lab</code>.</li>
+<li>Sum per room and per agent with <code>jq -s 'group_by(.room)|map({room:.[0].room, ...})'</code>. Keep the semantics apart: subtract cached tokens from Codex input before adding it to Claude and OpenClaw input.</li>
+<li>For "overall", add the token columns. Report dollars per harness and say which ones are estimates. On subscriptions the bill is the plan fee, and the only consumption signals are the plan windows: Codex <code>rate_limits</code> in the rollout, and the vendors' account pages. <span class="tag i">inferred</span></li>
+<li>A "project" in the repo's sense is a room plus a workspace: <code>project-smoke</code> = planning folder + builder worktree. Sessions in other rooms, DMs or Solo chats show their own channel in the context block. A watch or timer turn without an address has no channel: <span class="tag u">unknown</span> how often that happens here.</li>
+</ol>
+
+<h2>How the agents talk to each other</h2>
+<h3>Mechanism</h3>
+<ul>
+<li><b>Transport:</b> every message is a signed Nostr event, kind 9 for chat, published to the self-hosted relay over <code>wss://localhost:8443</code> (Caddy), then to relay port 3000, then stored in Postgres <code>events</code>. Tags: <code>h</code> = room, <code>e</code> = thread root/reply, <code>p</code> = mention (a notification and wake), <code>auth</code> = NIP-OA owner attestation (on native agents' events), <code>audience</code> = <code>agents</code> for agent-only coordination, <code>buzz:request</code> = the triggering message, <code>client-id</code>, <code>ms</code>. All of these tag names occur in this relay's kind-9 events. <span class="tag v">verified</span></li>
+<li><b>Wake:</b> the Buzz desktop's <code>buzz-acp</code> layer watches for mentions of the agents it runs. A message triggers a turn only if it mentions the agent (<code>p</code>-tag) <i>and</i> passes admission: both native agents are registered with <code>respond_to: "owner-only"</code> (kind 30177). Owner-only admits the owner, an "attested sibling" (an event whose NIP-OA <code>auth</code> tag names the same owner), and verified owner workflows (<code>mentionAuthority</code> in <code>owner-attestation.ts</code>). <span class="tag v">verified</span> (registration rows and source)</li>
+<li><b>Sessions:</b> thread scope. One native session per Buzz thread root per agent, and the prompt carries the routing block. A thread reply without a mention did not wake anyone: the owner's message at 19:09:19 got no agent reply. <span class="tag v">verified</span> (one observation)</li>
+<li><b>Agent tools:</b> a native agent posts with the Buzz MCP tools: <code>mcp__buzz__send</code> (<code>text</code>, <code>mentions[]</code>, <code>audience</code> "everyone"|"agents", <code>request</code>, <code>final</code>), <code>reply_in_subthread</code>, <code>self_handoff</code> and <code>agent_read</code>. In a shell it can use <code>buzz</code> through <code>BUZZ_CREDENTIAL_PROVIDER</code>, which acts only as that agent. The coordinator's transcript shows 3 <code>send</code> calls (2 audience <code>everyone</code>, 1 <code>agents</code>), and none of them passed <code>mentions</code>. <span class="tag v">verified</span></li>
+<li><b>OpenClaw:</b> the official <code>@openclaw/buzz</code> channel plugin with its own Nostr key. Group rooms only: the plugin does not support DMs. <code>groupPolicy: "allowlist"</code>, <code>groupAllowFrom: [owner pubkey]</code>, <code>requireMention: false</code> in <code>containment-lab</code>, so every owner message there starts a turn. Its events carry no <code>auth</code> tag. <span class="tag v">verified</span> (generate.sh, relay tags)</li>
+<li><b>Direct invocation:</b> Hiveyard wires no API, socket or subagent call between agents. Inside one harness, subagents (Claude Task, Codex subagent threads) are the harness's own and are not cross-agent. <span class="tag v">verified</span> (repo) / none observed</li>
+</ul>
+<div class="diagram"><pre>
+ owner (Buzz desktop)                 relay (Caddy 8443 TLS -&gt; relay :3000 -&gt; Postgres events)       Buzz desktop buzz-acp
+ kind 9 in project-smoke     ------&gt;  stored + fanned out to subscribers  -----------------------&gt;  sees p=&lt;builder&gt;
+   h=&lt;room&gt; e=&lt;root&gt; p=&lt;builder&gt;                                                                  admission (owner-only):
+                                                                                                author == owner, or NIP-OA auth names owner?
+                                                                                                  yes -&gt; Codex turn in the thread's session
+ &lt;------  builder reply: kind 9, e=&lt;root&gt;, auth=&lt;NIP-OA&gt;, model, effort, buzz:request=&lt;trigger&gt;  &lt;---------------'
+
+ coordinator -&gt; builder (DESIGNED): send{mentions:[builder], audience:"agents"} -&gt; kind 9 + p + auth -&gt; admitted as sibling
+ OpenClaw (containment-lab only): owner message (mention optional) -&gt; Gateway allowlist [owner] -&gt; turn -&gt; reply (no auth tag)
+</pre></div>
+
+<h3>Who can trigger whom</h3>
+<div class="scroll"><table><thead><tr><th>Sender (row) can start a turn of</th><th>coordinator (Claude)</th><th>builder (Codex)</th><th>OpenClaw bot</th></tr></thead><tbody>
+<tr><td>Owner</td><td>Yes: @mention in project-smoke (done twice) <span class="tag v">verified</span></td><td>Yes (done once) <span class="tag v">verified</span></td><td>Yes: any message in containment-lab, mention optional (5 owner messages, 6 bot replies) <span class="tag v">verified</span></td></tr>
+<tr><td>coordinator</td><td>No. Self-mentions are refused (<code>self_handoff</code> instead).</td><td>Yes by design: a mention from an attested sibling. Never happened. <span class="tag d">design</span></td><td>No. The coordinator is not in containment-lab, and OpenClaw admits only the owner. <span class="tag i">inferred</span></td></tr>
+<tr><td>builder</td><td>Yes by design, same rule. Never happened. <span class="tag d">design</span></td><td>No</td><td>No <span class="tag i">inferred</span></td></tr>
+<tr><td>OpenClaw bot</td><td>No. Its events have no NIP-OA tag, so owner-only admission rejects them. It is also not in project-smoke, and its Buzz plugin cannot open DMs. Buzz also lets each agent restrict who may add it to channels (<code>channel_add_policy</code>); the setting for these agents is <span class="tag u">unknown</span>. Admission: <span class="tag i">inferred</span> (source)</td><td>No <span class="tag i">inferred</span></td><td>No (bot-loop protection is irrelevant: it is the only bot)</td></tr>
+<tr><td>Any other relay member</td><td>No (owner-only)</td><td>No</td><td>No (allowlist)</td></tr>
+<tr><td>Any process of your macOS user, including both native agents' shells</td><td colspan="3">Effectively yes, outside Buzz's rules. It can read <code>~/.local/state/hiveyard/relay/owner-key.txt</code> (0600, same user) and sign as the owner, read the OpenClaw Gateway token in <code>~/.hiveyard/agents/openclaw/config/openclaw.json</code>, and <code>container exec</code> into OpenClaw. None of this appears in the relay as anything but the owner. <span class="tag i">inferred</span> (docs/agents.md "one-way" gap, config/buzz/README.md)</td></tr>
+</tbody></table></div>
+<p>Identity detail: the relay's <code>relay_members</code> table has 2 rows while the community has 5 users. The native agents appear to be admitted through NIP-OA (relay env <code>BUZZ_ALLOW_NIP_OA_AUTH</code> is set), and the OpenClaw bot through explicit membership (setup step 9). <span class="tag i">inferred</span> See <a href="buzz-auth.html">identity &amp; auth</a>.</p>
+<p class="src">relay Postgres events kind 30177 (fields name, respond_to, parallelism only); github.com/block/buzz-app v1.0.6 src/features/agents/owner-attestation.ts, src/buzz-mcp/tools.ts, src/features/relay/audience.ts, docs/agents.md; agents/openclaw/generate.sh; /app/docs/channels/buzz.md in the OpenClaw image</p>
+
+<h2>Can I see their communication and shared data?</h2>
+<h3>Recipes</h3>
+<div class="scroll"><table><thead><tr><th>Source</th><th>What you see</th><th>How</th><th>Status</th></tr></thead><tbody>
+<tr><td>Buzz desktop</td><td>Every room you are in, including agent-only (<code>audience: agents</code>) messages, which show as collapsed history. The agent profile's Activity tab and the transcript panel read the harness session files.</td><td>Open the room. Click an agent's working bubble, or <b>View activity</b>.</td><td><span class="tag v">verified</span> (room membership); panels from upstream docs</td></tr>
+<tr><td><code>buzz</code> CLI</td><td>Messages, threads, search, the activity feed</td><td><code>buzz messages get --channel &lt;UUID&gt; --limit 50</code> &middot; <code>buzz messages thread --channel &lt;UUID&gt; --event &lt;ROOT&gt;</code> &middot; <code>buzz messages search --query X [--author npub]</code> &middot; <code>buzz feed get --types mentions,agent_activity</code>. You need an identity: <code>buzz auth desktop pair</code> (approve in Buzz; the token goes to the Keychain) or <code>BUZZ_PRIVATE_KEY</code>.</td><td>Help <span class="tag v">verified</span>. Not run: <code>buzz auth desktop list</code> returns <code>[]</code> (no pairing), and pairing would change state.</td></tr>
+<tr><td>Relay Postgres</td><td>Everything, every room, in plaintext: <code>events(id, pubkey, created_at, kind, tags jsonb, content text, channel_id, search_tsv)</code>, plus <code>channels</code>, <code>channel_members</code>, <code>event_mentions</code>, <code>thread_metadata</code>, <code>audit_log</code></td><td>Read-only, no password: the local socket inside the container (see below)</td><td>Schema and counts <span class="tag v">verified</span>. Content was deliberately not read.</td></tr>
+<tr><td>Relay access log</td><td>Who wrote which event kind, and when (no content)</td><td><code>container logs hiveyard-buzz-relay | jq -c 'select(.message=="access" and .event=="write") | {timestamp, kind, event_id}'</code></td><td><span class="tag v">verified</span>. Partial history.</td></tr>
+<tr><td>Claude transcript</td><td>The full prompt including Buzz routing, thinking, tool calls (<code>mcp__buzz__send</code>, Bash), tool results, usage</td><td>The <code>~/.claude/projects/...</code> JSONL above</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Codex rollout</td><td>The same for Codex: <code>response_item</code> messages, <code>custom_tool_call</code> (<code>exec</code>) and outputs</td><td>The <code>codex-home/sessions/...</code> JSONL above</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>OpenClaw</td><td>Transcripts (SQLite, partly zstd-compressed), <code>audit_events</code> (20 rows) in <code>/state/state/openclaw.sqlite</code>, Gateway console</td><td><code>./hiveyard agent logs openclaw -f</code> (escape sequences stripped) &middot; <code>./hiveyard agent view openclaw</code> (Control UI) &middot; read-only node:sqlite as above</td><td><span class="tag v">verified</span> (tables and logs). The UI views were not exercised.</td></tr>
+<tr><td>GBrain receipts</td><td>Shared-memory writes: source, slug, revision, request UUID and status (<code>get_write_request</code>)</td><td><code>config/gbrain/call get_write_request</code> with the writer's token &middot; <code>checks/memory.py --verify RUN_ID</code></td><td><b>Nothing to see here.</b> <code>hiveyard-gbrain</code> is absent, with no volume and no <code>~/.hiveyard/gbrain</code>. The run IDs in acceptance.md belong to a disposable in-process test brain. <span class="tag v">verified</span> See <a href="gbrain.html">GBrain</a>.</td></tr>
+<tr><td>Workspace files</td><td>Artifacts the agents exchange by path and SHA-256</td><td>coordinator: <code>.local/handoff/planning</code> &middot; builder: <code>.local/handoff/builder</code> (git worktree) &middot; OpenClaw: <code>~/.hiveyard/agents/openclaw/workspace</code> (untrusted; never run git in it) &middot; attachments: Silo (Blossom) behind the relay</td><td>Directories exist <span class="tag v">verified</span>. No file-access audit exists.</td></tr>
+</tbody></table></div>
+<pre><code># Relay DB, read-only, no credentials from the repo (uses the container's local-socket trust). Verified on 2026-11-27.
+psql() { container exec --user postgres hiveyard-buzz-pg psql -U buzz -d buzz -At -F ' | ' \
+           -c "SET default_transaction_read_only = on;" -c "$1"; }
+# messages per room and author role          -&gt; today: containment-lab bot 6 / owner 5; project-smoke bot 4 / owner 5
+psql "SELECT c.name, coalesce(m.role::text,'non-member'), count(*) FROM events e JOIN channels c ON c.id=e.channel_id
+  LEFT JOIN channel_members m ON m.channel_id=e.channel_id AND m.pubkey=e.pubkey AND m.removed_at IS NULL
+  WHERE e.kind=9 GROUP BY 1,2 ORDER BY 1,2;"
+# who mentioned whom, role to role: the agent-to-agent evidence   -&gt; today: only owner|bot rows (2 and 3)
+psql "SELECT c.name, am.role::text AS author, mm.role::text AS mentioned, count(*) FROM events e
+  JOIN channels c ON c.id=e.channel_id CROSS JOIN LATERAL jsonb_array_elements(e.tags) t
+  LEFT JOIN channel_members am ON am.channel_id=e.channel_id AND am.pubkey=e.pubkey
+  LEFT JOIN channel_members mm ON mm.channel_id=e.channel_id AND mm.pubkey=decode(t-&gt;&gt;1,'hex')
+  WHERE e.kind=9 AND t-&gt;&gt;0='p' GROUP BY 1,2,3;"
+# message text: NOT run for this page; it returns plaintext of private rooms
+#   SELECT created_at, encode(pubkey,'hex'), left(content,200) FROM events WHERE kind=9 AND channel_id='&lt;uuid&gt;' ORDER BY created_at;</code></pre>
+<p>If you prefer not to exec into Postgres, the same data is available through the Buzz app or the <code>buzz</code> CLI as the owner. Relay-side reads with <code>buzz-admin</code> inside <code>hiveyard-buzz-relay</code> cover membership, not messages. <span class="tag i">inferred</span></p>
+
+<h3>What is encrypted, on the wire and at rest</h3>
+<div class="scroll"><table><thead><tr><th>Hop or store</th><th>Protection</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Buzz desktop and CLI to the relay</td><td>TLS on <code>127.0.0.1:8443</code> (Caddy), with a private CA trusted for <code>localhost</code> in the login keychain</td><td>start.command <span class="tag v">verified</span></td></tr>
+<tr><td>Caddy to relay to Postgres, Redis and Silo (<code>hiveyard-buzz</code> network)</td><td>Plain HTTP/WS to relay port 3000. The DB URL is <code>postgres://</code> with no TLS option.</td><td>relay.sh, agents.md relay-net gap <span class="tag i">inferred</span></td></tr>
+<tr><td>OpenClaw to the relay</td><td>TLS end to end to Caddy (an in-container TCP forwarder, then <code>wss://localhost:8443</code>, verified against <code>/ca/root.crt</code>)</td><td>supervisor.mjs, seed <span class="tag v">verified</span></td></tr>
+<tr><td>Agents to the model vendors</td><td>HTTPS to the vendor, with no interception</td><td><span class="tag i">inferred</span></td></tr>
+<tr><td>Native agents to Jaeger or GBrain</td><td>Plain HTTP on loopback (OTLP has no auth; GBrain uses a bearer token)</td><td>config <span class="tag v">verified</span> (design; neither runs)</td></tr>
+<tr><td>Message content in the relay DB</td><td><b>Plaintext</b>, with a full-text index (<code>search_tsv</code>). 19 of the 20 kind-9 rows contain spaces. "Private room" means relay-enforced membership, not end-to-end encryption.</td><td>DB shape <span class="tag v">verified</span></td></tr>
+<tr><td>Agent Activity frames (kind 24200)</td><td>NIP-44 encrypted to the owner, ephemeral, not stored</td><td>Buzz docs, 0 stored <span class="tag v">verified</span></td></tr>
+<tr><td>Sidebar and read-state records</td><td>Self-encrypted by the owner's client</td><td>Buzz docs <span class="tag i">inferred</span></td></tr>
+<tr><td>Claude and Codex transcripts</td><td>Plaintext JSONL. Claude files are 0600. Codex files are 0644 inside a 0700 <code>codex-home</code>.</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>OpenClaw state and logs</td><td>Plaintext inside the ext4 image <code>.../volumes/hiveyard-openclaw-state/volume.img</code> (0644 on the Mac). Logs can contain your account identifier.</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Postgres volume</td><td>Plaintext, in <code>.../volumes/hiveyard-buzz-pg/volume.img</code> (0644)</td><td><span class="tag v">verified</span> (mode)</td></tr>
+<tr><td>Silo media (attachments)</td><td>Encryption at rest unknown</td><td><span class="tag u">unknown</span>. Would be settled by reading the Silo container config.</td></tr>
+</tbody></table></div>
+
+<h3>Who can read what</h3>
+<div class="scroll"><table><thead><tr><th>Reader</th><th>Can read</th></tr></thead><tbody>
+<tr><td>Owner, through Buzz</td><td>Every room the owner is in: the owner is in all six rooms here (general, project-smoke, containment-lab, the two agent "config" system rooms, and the deleted containment-lab-spike, which had a 1-hour TTL and a different spike bot) <span class="tag v">verified</span></td></tr>
+<tr><td>coordinator and builder, through Buzz tools</td><td>Rooms where they are members (project-smoke plus each one's own config room); the relay enforces this <span class="tag v">verified</span> (membership)</td></tr>
+<tr><td>coordinator and builder, through their unrestricted shells</td><td>Everything your macOS user can read: each other's transcripts and workspaces, the relay DB (via <code>container exec</code>), the owner key, the OpenClaw state volume and Gateway token, any GBrain token files <span class="tag i">inferred</span> (config/buzz/README.md, docs/agents.md)</td></tr>
+<tr><td>OpenClaw bot</td><td>containment-lab through the relay (a general relay member; it can query any room it is a member of). Only its own mounts: no native transcripts, no host workspaces. It can reach the Postgres, Redis and Silo ports on <code>hiveyard-buzz</code> but has no passwords. <span class="tag v">verified</span> (mounts, relay-net gap)</td></tr>
+<tr><td>Any local process or user</td><td>The Jaeger UI and receivers once they run (no auth, loopback) <span class="tag v">verified</span> (config)</td></tr>
+</tbody></table></div>
+
+<h2>Invocation patterns: demonstrated vs designed</h2>
+<div class="scroll"><table><thead><tr><th>Pattern</th><th>Mechanism</th><th>Status</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Human @mention starts a native agent's turn</td><td>Owner's kind 9 with <code>p</code>, owner-only admission, thread session</td><td><b>Demonstrated.</b> 2026-11-26 18:34:40 owner to builder, reply at 18:34:46. 19:11:09 and 19:12:02 owner to coordinator, three coordinator posts. <span class="tag v">verified</span></td><td>Relay rows, joined to both transcripts by <code>transcript-ref.py</code>. Both sessions share the same thread root.</td></tr>
+<tr><td>Coordinator hands off to builder (acceptance step 2)</td><td><code>send</code> with <code>mentions:[builder]</code>; admitted as an attested sibling</td><td><b>Designed, not demonstrated.</b> The relay has no agent-to-agent <code>p</code>-tag at all. The coordinator's <code>audience: agents</code> post at 19:12:27 had no mention, and the builder never answered it. <span class="tag v">verified</span></td><td>Mention query above: only owner-to-bot rows (3 in project-smoke, 2 in containment-lab)</td></tr>
+<tr><td>Builder returns the revision and mentions the coordinator (step 3)</td><td>Same</td><td>Designed, not demonstrated <span class="tag d">design</span></td><td>acceptance.md table: all rows "Pending" / "unlinked"</td></tr>
+<tr><td>Human intervention in the same thread</td><td>Owner mentions the builder in the thread</td><td>Not demonstrated (the builder replied only once) <span class="tag v">verified</span></td><td>Relay timeline</td></tr>
+<tr><td>Model-issued memory promotion (step 5)</td><td>Shell <code>config/gbrain/call put_page</code> with a curator token</td><td>Not possible here: GBrain absent <span class="tag v">verified</span></td><td><code>./hiveyard status</code></td></tr>
+<tr><td>OpenClaw answers in its room</td><td>Buzz channel plugin; allowlist [owner]; mention optional</td><td><b>Demonstrated</b> 2026-11-27: replies to owner messages with and without a mention, and one session's model turns (15 assistant messages) <span class="tag v">verified</span></td><td>Relay timeline; OpenClaw SQLite; docs/agents.md "Not proven yet"</td></tr>
+<tr><td>OpenClaw to native agents, or back</td><td>none</td><td>Blocked by design: separate rooms, no NIP-OA, owner-only and allowlists. The bot <i>could</i> post to any room it joins. <span class="tag i">inferred</span></td><td>openclaw-containment "identity" gap</td></tr>
+<tr><td>Workflow-triggered mention</td><td>Buzz workflows (owner-authored)</td><td>None exist (<code>workflows</code> = 0 rows) <span class="tag v">verified</span></td><td>Relay DB</td></tr>
+<tr><td>Watches, timers, <code>self_handoff</code></td><td>Buzz Attention (local) and the MCP tool</td><td>Not observed. Whether any watch exists: <span class="tag u">unknown</span> (local app storage). The repo says to leave them off.</td><td>config/buzz/README.md step 4</td></tr>
+<tr><td>Shell-level invocation (an agent runs <code>claude -p</code>, <code>codex exec</code> or <code>container exec</code>)</td><td>Unrestricted shell</td><td>Possible, not designed, not observed <span class="tag i">inferred</span></td><td>Buzz launch modes in config/buzz/README.md</td></tr>
+</tbody></table></div>
+
+<h2>Overall visibility: question, where to look, how complete</h2>
+<div class="scroll"><table><thead><tr><th>Question you may ask</th><th>Where to look</th><th>How complete</th></tr></thead><tbody>
+<tr><td>Who said what to whom, when?</td><td>Buzz app; relay <code>events</code></td><td><b>Complete</b> for Buzz traffic: every kind 9 is stored, signed and in plaintext. Ephemeral typing and activity are not.</td></tr>
+<tr><td>Did agent A trigger agent B?</td><td>Relay <code>p</code>, <code>auth</code> and <code>buzz:request</code> tags, then the receiver's transcript (its prompt's <code>Thread root</code> and <code>reply_to</code>)</td><td><b>Complete</b> for Buzz-mediated triggers. <b>Invisible</b> for shell-level ones.</td></tr>
+<tr><td>Why did an agent do X (prompt, reasoning, tools)?</td><td>Harness transcript</td><td><b>Complete</b> while the file exists (Claude about 30 days; Codex and OpenClaw retention unknown). Telemetry would hold no content anyway.</td></tr>
+<tr><td>Tokens per agent</td><td>Transcripts and OpenClaw SQLite; recipes above</td><td><b>Complete per session</b>, manual. Codex standalone (ephemeral) turns are missing.</td></tr>
+<tr><td>Tokens per room or project</td><td>Context block join</td><td><b>Good</b> for Claude and Codex; trivial for OpenClaw (one room). The Buzz Usage page cannot split Claude by room.</td></tr>
+<tr><td>Cost</td><td>Claude <code>cost-state</code>; <code>openclaw gateway usage-cost</code>; Buzz Usage page</td><td><b>Estimates only.</b> Codex has none. The real bill is the plan fee; plan windows appear in the Codex rollout and on the vendor pages.</td></tr>
+<tr><td>What is an agent doing right now?</td><td>Buzz activity bubble and transcript panel; <code>./hiveyard agent logs -f</code>; Control UI</td><td><b>Live only</b>, not durable.</td></tr>
+<tr><td>Latency and errors per model call</td><td>Jaeger (designed); transcripts carry timestamps</td><td><b>None</b> today (no trace store).</td></tr>
+<tr><td>What did agents put in shared memory?</td><td>GBrain receipts</td><td><b>None</b> (GBrain not deployed).</td></tr>
+<tr><td>Which files did they exchange or touch?</td><td>Workspaces; artifact SHA-256s in messages; Silo media</td><td><b>Partial.</b> No file-access audit.</td></tr>
+<tr><td>Did an agent read secrets or another agent's files?</td><td>Only that agent's own transcript</td><td><b>Gap.</b> Same-user processes leave no other trace.</td></tr>
+</tbody></table></div>
+
+<h3>Gaps</h3>
+<ol>
+<li>No trace store exists, and the designed OTLP/HTTP port <code>127.0.0.1:4318</code> is taken by another project's Docker container.</li>
+<li>Even when deployed, the stack keeps traces only, so token metrics and cost (Claude metrics and events, Codex events and metrics, OpenClaw metrics) have no destination.</li>
+<li>No OpenClaw telemetry at all, and no network route from its container to the trace store.</li>
+<li>No central token or cost ledger across the three runtimes. Field semantics differ.</li>
+<li>The acceptance handoff (coordinator to builder) was never exercised, so no agent-to-agent evidence record exists yet.</li>
+<li>Same-user shells can act as the owner or enter OpenClaw without any record.</li>
+<li>Relay access logs are not persisted beyond the container's lifetime.</li>
+</ol>
+<h3>Ways to close them (prioritized)</h3>
+<ol>
+<li><b>Free or move the OTLP port</b>, then bring tracing up: stop <code>narad-api-1</code>'s 4318 binding, or move Hiveyard to another host port (for example 14318) in <code>jaeger.sh</code>, <code>claude-traces.env</code>, <code>codex-traces.toml</code> and <code>checks/trace-smoke.py</code>. <code>jaeger.sh</code> reuses an existing container without comparing ports, so delete any <code>hiveyard-jaeger</code> record first (<a href="jaeger.html#port-4318">options</a>). Then run <code>./start.command --full</code>. Quit Buzz and relaunch it with <code>./start.command --core</code> so the Claude variables reach the harness, merge the Codex <code>[otel]</code> block (it affects all of this user's Codex sessions), and run <code>checks/trace-smoke.py</code> twice across a restart. <span class="tag d">design</span></li>
+<li><b>Write a token ledger script</b> (cheapest, and it uses only the verified recipes): nightly <code>jq</code> over the Claude and Codex transcripts, plus <code>openclaw gateway usage-cost --json</code>, normalized (uncached input, cache read, cache write, output), keyed by agent, room and day, with the vendor estimate as a separate column. <span class="tag d">design</span></li>
+<li><b>Add an OpenTelemetry Collector</b> in front of Jaeger with metrics and logs pipelines (Prometheus or a file exporter), then set <code>OTEL_METRICS_EXPORTER=otlp</code> for Claude (metrics carry no content) and Codex <code>metrics_exporter</code>. Use <code>OTEL_RESOURCE_ATTRIBUTES</code> for a fixed team label. Per-agent attribution still comes from <code>session.id</code>, because Buzz launches every Claude agent from one environment. <span class="tag d">design</span></li>
+<li><b>Turn on the Buzz Usage page</b> (Settings, Plugins) for a quick per-agent-type 7/30-day view. <span class="tag d">design</span></li>
+<li><b>Run the acceptance handoff</b> (docs/acceptance.md) and record the events, transcript refs and traces with the evidence tooling below. <span class="tag d">design</span></li>
+<li><b>Persist relay logs</b>: periodically <code>container logs hiveyard-buzz-relay &gt;&gt; private file</code>, and back up Postgres. <span class="tag d">design</span></li>
+<li><b>OpenClaw telemetry</b>, only if worth the extra network path: enable <code>diagnostics-otel</code> (OTLP/HTTP) toward a collector the container can reach. Weigh this against containment, and note that <code>usage-cost</code> already covers tokens. <span class="tag d">design</span></li>
+<li><b>Real isolation</b> to make "who triggered whom" trustworthy: a separate macOS user or containers for the native agents (see <a href="openclaw-containment.html">containment</a>). <span class="tag d">design</span></li>
+</ol>
+
+<h2>Evidence tooling: linking a Buzz event, a transcript line and a trace</h2>
+<p>The repo's evidence model (observability/README.md, docs/acceptance.md) records each step of a run as a chain of IDs, never the content itself. <span class="tag v">verified</span></p>
+<div class="diagram"><pre>
+ signed Buzz event (relay)            native transcript line (private snapshot)            trace (Jaeger)
+ root event id, reply event id  &lt;-&gt;   transcript-ref.py: runtime, session, line,     &lt;-&gt;   trace/span id copied by hand when the
+ author pubkey, auth tag              record_sha256, buzz_root, buzz_agent, tool_ids        span carries the session or request id;
+                                      (+ artifact path and SHA-256, GBrain receipt)         otherwise recorded as "unlinked"
+</pre></div>
+<ul>
+<li><b>Transcript reference:</b> <code>observability/transcript-ref.py TRANSCRIPT LINE</code> reads one JSONL line, hashes the raw bytes including LF (<code>record_sha256</code>) and prints only IDs. It detects Codex (line 1 is <code>session_meta</code>, session = <code>payload.id</code>, tool IDs = <code>call_id</code> on <code>function_call</code>/<code>custom_tool_call</code> rows and their outputs) or Claude (session = <code>sessionId</code>, tool IDs = <code>tool_use.id</code>/<code>tool_result.tool_use_id</code>). For a user prompt with exactly one <code>&lt;context&gt;</code> block it adds <code>buzz_root</code> and <code>buzz_agent</code>: Codex's JSON <code>session_thread</code> (only when <code>session_scope</code> is <code>thread</code>), or Claude's <code>Thread root:</code>/<code>Agent:</code> lines. <span class="tag v">verified</span></li>
+<li><b>Run on today's data:</b> Codex line 14 gave <code>{runtime, session, line, record_sha256, buzz_root, buzz_agent}</code>, and line 19 gave <code>tool_ids:["call_…"]</code>. Claude line 7 gave the same keys, and line 30 gave <code>tool_ids:["toolu_…"]</code>. Both <code>buzz_root</code> values match the owner's kind-9 event of 2026-11-26 18:34:40 in project-smoke. That joins a Buzz event to a transcript line. <span class="tag v">verified</span></li>
+<li><b>Trace link:</b> no tool automates it. The natural join keys exist: the Claude transcript's <code>requestId</code> (<code>req_…</code>) and the vendor-documented <code>request_id</code> attribute on <code>claude_code.llm_request</code> spans; the Codex <code>response_id</code>/<code>turn_id</code>. Per the 0.172.0 source, Codex spans carry <code>thread.id</code> and <code>turn.id</code> (turn span) and <code>call_id</code> (tool-dispatch spans). Not observed. <span class="tag i">inferred</span> Today every trace column is <code>unlinked</code>, because no trace store runs. <span class="tag i">inferred</span></li>
+<li><b><code>checks/trace-smoke.py [TRACE_ID]</code></b> proves Jaeger ingest, query and retention with a synthetic span. It never touches agent traffic.</li>
+</ul>
+<figure class="snip src" data-src="observability/transcript-ref.py:37-74">
+<figcaption><b>How transcript-ref.py indexes one transcript line: tell Codex from Claude, hash the raw record bytes, and print native IDs only, never content.</b><span class="path">observability/transcript-ref.py:37-74</span></figcaption>
+<pre><code>def reference(file, line):
+    with open(file, "rb") as stream:
+        first = json.loads(stream.readline())
+        stream.seek(0)
+        raw = next(islice(stream, line - 1, line), b"")
+    if not raw.endswith(b"\n"):
+        raise ValueError("absent or incomplete line")
+    row = json.loads(raw)
+    if first.get("type") == "session_meta":   <span class="c"># line 1 tells the runtime</span>
+        runtime, session = "codex", native_uuid(first["payload"]["id"])
+...
+    else:
+        runtime, session = "claude", native_uuid(row["sessionId"])
+...
+    ref = {"runtime": runtime, "session": session, "line": line,
+           "record_sha256": hashlib.sha256(raw).hexdigest()}   <span class="c"># raw bytes, LF included</span>
+    # Only emit native IDs. Tool names, arguments, paths and results stay in the file.
+...
+    if message.get("role") == "user":
+...
+        ref.update(event_context(text))   <span class="c"># buzz_root, buzz_agent from the single &lt;context&gt; block</span>
+    return ref</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>The join in practice: a Codex prompt line and a Claude prompt line name the same Buzz thread root, and tool lines yield call IDs.</b><span class="path">run from the repo root on 2026-11-27; IDs cut to 12 characters by the jq filter</span></figcaption>
+<pre><code>cd /Users/example/experiments/hiveyard
+H="$HOME/Library/Application Support/Buzz/codex-home"
+r=$(ls "$H"/sessions/*/*/*/rollout-*.jsonl)
+short='map_values(if type=="string" and length&gt;12 then .[0:12]+"…" elif type=="array" then map(.[0:10]+"…") else . end)'
+observability/transcript-ref.py "$r" 14 | jq -c "$short"
+observability/transcript-ref.py "$r" 19 | jq -c "$short"
+f=$(ls ~/.claude/projects/-Users-example-experiments-hiveyard--local-handoff-planning/*.jsonl)
+observability/transcript-ref.py "$f" 7 | jq -c "$short"
+observability/transcript-ref.py "$f" 30 | jq -c "$short"
+{"runtime":"codex","session":"01a21923-696…","line":14,"record_sha256":"d0240cefb5c1…","buzz_root":"301bd256995b…","buzz_agent":"b6caa5afd353…"}
+{"runtime":"codex","session":"01a21923-696…","line":19,"record_sha256":"f38006d7daa2…","tool_ids":["call_9fc6a…"]}
+{"runtime":"claude","session":"56979a28-c57…","line":7,"record_sha256":"e4f258764474…","buzz_root":"301bd256995b…","buzz_agent":"fddab80432e7…"}
+{"runtime":"claude","session":"56979a28-c57…","line":30,"record_sha256":"32dbdb672b6a…","tool_ids":["toolu_011H…"]}</code></pre>
+</figure>
+<pre><code>umask 077; evidence=$(mktemp -d "${TMPDIR:-/tmp}/hiveyard-evidence.XXXXXX")
+observability/transcript-ref.py "$transcript" "$prompt_line" &gt;  "$evidence/refs.jsonl"   # prompt: buzz_root, buzz_agent
+observability/transcript-ref.py "$transcript" "$result_line" &gt;&gt; "$evidence/refs.jsonl"   # tool call/result: tool_ids
+# then: check buzz_root against the relay (Buzz app link, buzz messages thread, or the DB query above),
+# add the artifact SHA-256, the GBrain receipt, and the Jaeger trace id (or "unlinked") to the private record</code></pre>
+<p class="src">observability/transcript-ref.py; observability/README.md "Collect the first handoff"; docs/acceptance.md "Completion record"; checks/trace-smoke.py</p>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>Resolved: the <code>observability/claude-traces.env</code> values have now been read (see <a href="jaeger.html#sources">Jaeger</a>).</li>
+<li>Whether <code>jaeger.sh start</code> fails on the 4318 conflict: the Apple Container source says it would. Not tried, because it would create resources. See <a href="jaeger.html#port-4318">the 4318 conflict</a>.</li>
+<li>Live TCP peers of the harnesses were not captured (idle). To settle: <code>lsof -nP -a -p &lt;claude pid&gt; -iTCP</code> during a turn.</li>
+<li>Codex trace span names and attributes, and whether they carry tokens: read from the 0.172.0 source (see <a href="jaeger.html#sources">Jaeger</a>). Not observed until a trace is exported.</li>
+<li>Buzz Usage page enablement, and any Attention watches or timers on this Mac: in local app storage, not inspected.</li>
+<li>Retention of Codex rollouts and OpenClaw transcripts and logs: unknown. Claude's 30 days is from Buzz's docs, not checked against this Mac's settings.</li>
+<li>The OpenClaw Control UI Usage page, <code>/usage</code> chat commands and <code>openclaw status --usage</code>: documented, not exercised.</li>
+<li>Vendor-side dashboards (Claude account usage, ChatGPT Codex usage) and what the subscriptions actually charged: not checked.</li>
+<li>The relay's use of NIP-OA versus <code>relay_members</code> for native-agent admission is inferred from counts and env names. Settle it with <code>buzz-admin list-members</code> plus the relay docs.</li>
+<li>Encryption of Silo media at rest: unknown.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

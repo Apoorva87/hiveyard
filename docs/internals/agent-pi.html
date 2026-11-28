@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pi agent type | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Pi agent type</h1>
+<p class="lede">How Buzz v1.0.6 would run a Pi agent: not the <code>pi</code> coding-agent CLI but the Pi durable SDK inside a Node host Buzz installs, spoken to over Buzz's own JSON-lines protocol. Hiveyard does not use Pi today (its "stage 3" plan mentions Pi); nothing here was installed or exercised. Same structure as the <a href="agent-claude-code.html">Claude Code</a>, <a href="agent-codex.html">Codex</a> and <a href="agent-goose.html">Goose</a> pages.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note warn"><p><strong>Status and a plan mismatch.</strong> The Pi plugin is <b>off by default</b> (<code>enabledByDefault: false</code>) and is not installed here: no <code>~/Library/Application Support/Buzz/pi</code>, no <code>~/.pi</code> <span class="tag v">verified</span>. Hiveyard's <code>docs/agents.md</code> plans "Pi, through an adapter we write over the official <code>buzz-acp</code> harness" (stage 3). In buzz-app v1.0.6 there is no <code>buzz-acp</code>; it is a crate of the older <code>block/buzz</code> repo, and v1.0.6's Pi harness does not use ACP at all <span class="tag v">verified</span>. Read "verified" below as "verified in source".</p></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>Confirm Pi is not installed on this Mac and that a Node new enough for it is present.</b><span class="path">run on the Mac (2026-11-27)</span></figcaption>
+<pre><code>$ ls -d "$HOME/Library/Application Support/Buzz/pi" ~/.pi 2&gt;&amp;1 | sed "s#$HOME#~#g"
+ls: ~/.pi: No such file or directory
+ls: ~/Library/Application Support/Buzz/pi: No such file or directory
+$ command -v node &amp;&amp; node --version
+/opt/homebrew/bin/node
+v25.8.1</code></pre>
+</figure>
+
+<h2>1. What it is</h2>
+<p>The bundled plugin <code>buzz.pi</code> runs agents on <b>Pi durable</b> (<code>@earendil-works/pi-durable</code>, from github.com/earendil-works/pi). Its own doc: Buzz's Pi agents "run on Pi durable, not on the <code>pi</code> coding agent, so extensions written for <code>pi</code> … don't load in Buzz" <span class="tag v">verified</span> (<code>EXTENSIONS.md:3-5</code>).</p>
+<div class="scroll"><table><thead><tr><th>Item</th><th>Value</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Packages (pinned)</td><td><code>buzz-pi-host</code>: <code>@earendil-works/chord</code>, <code>pi-ai</code>, <code>pi-durable</code>, <code>pi-schema</code> all <b>1.5.0</b>, <code>proper-lockfile</code> 4.1.2; lockfile adds <code>pi-codemode</code>, <code>pi-telemetry</code> 1.5.0</td><td><code>src/bundled/pi/deps/package.json</code>, <code>package-lock.json</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Runtime</td><td>No Node is bundled. <code>pi.sh</code> finds <code>node</code> on PATH or via the login shell; needs Node <b>22.19+</b> (for <code>node:sqlite</code>). This Mac: <code>/opt/homebrew/bin/node</code> v25.8.1</td><td><code>pi.sh:15-25</code>, <code>launch.mjs:28-34</code>; ran <code>node --version</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Install</td><td><code>npm ci --ignore-scripts --omit=dev</code> into a folder named by a hash of package.json + lockfile; old dep folders removed after 30 days</td><td><code>launch.mjs:115-189</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Location (macOS)</td><td><code>~/Library/Application Support/Buzz/pi/</code>: <code>deps/&lt;sha16&gt;/</code> (packages and <code>host-&lt;sha16&gt;.mjs</code>), <code>agents/&lt;pubkey&gt;[@host].sqlite</code>, <code>protected-v1/…</code></td><td><code>launch.mjs:80-96, 196</code>; <code>host.mjs:1087-1112</code> <span class="tag v">verified</span>; absent here <span class="tag v">verified</span></td></tr>
+<tr><td>Updates</td><td>Only when a Buzz release changes the pinned package set</td><td><span class="tag i">inferred</span> from hash-named installs</td></tr>
+<tr><td>Difference from a PATH <code>pi</code></td><td>No <code>pi</code> binary is run. Shared only: Pi's agent folder <code>~/.pi/agent</code> (or <code>$PI_CODING_AGENT_DIR</code>): <code>auth.json</code> keys (under a file lock) and <code>settings.json</code> (defaults, local packages). Sessions are not Pi CLI sessions</td><td><code>host.mjs:633-725</code> <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<p class="src">https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/pi/deps/package.json; .../pi/launch.mjs; .../pi/EXTENSIONS.md; .../pi/README.md; src/bundled/index.ts:236-238</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/pi/deps/package.json#L1-L12">
+<figcaption><b>The exact Pi packages Buzz pins and installs on first use.</b><span class="path">block/buzz-app v1.0.6 src/bundled/pi/deps/package.json:1-12</span></figcaption>
+<pre><code>{
+  "name": "buzz-pi-host",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@earendil-works/chord": "1.5.0",
+    "@earendil-works/pi-ai": "1.5.0",
+    "@earendil-works/pi-durable": "1.5.0",  <span class="c"># the durable agent runtime</span>
+    "@earendil-works/pi-schema": "1.5.0",
+    "proper-lockfile": "4.1.2"
+  }
+}</code></pre>
+</figure>
+
+<h2>2. How Buzz invokes it</h2>
+<h3>Process model</h3>
+<ul>
+<li><b>One Node host process for every Pi agent</b> on the computer ("The Pi host (host.mjs): one process for every Pi agent here, started when something needs it, spoken to over stdio, one JSON message a line") <span class="tag v">verified</span> (<code>pi.ts:1-5</code>).</li>
+<li>Per agent: one SQLite file, locked so only one host opens it; each Buzz thread or channel is one durable Pi conversation <span class="tag v">verified</span> (README, <code>host.mjs:1087-1112</code>).</li>
+<li>Watches and timers run in one-off conversations <span class="tag v">verified</span> (<code>host.mjs:2542</code>).</li>
+</ul>
+<h3>Command line</h3>
+<pre><code>bash -c &lt;pi.sh&gt; pi.sh &lt;launch.mjs&gt;      # macOS/Linux; host cwd = ~
+# first stdin line: {"host":…,"package":…,"lock":…}
+# launch.mjs installs deps, sets BUZZ_PI_HOST=1, cd's into deps/&lt;sha16&gt;, imports host-&lt;sha16&gt;.mjs
+# protected agents: via buzz-agent-command --shell; Windows: node --input-type=module -e &lt;launch&gt;</code></pre>
+<p class="src">manifest.json:11-38; pi.ts:333-434; launch.mjs:196-209 <span class="tag v">verified</span></p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/pi/manifest.json#L11-L38">
+<figcaption><b>The processes the Pi plugin may start to run its host: the launcher via bash, node on Windows, and the protected-agent wrapper.</b><span class="path">block/buzz-app v1.0.6 src/bundled/pi/manifest.json:11-38</span></figcaption>
+<pre><code>    "processes": [
+...
+      {
+        "id": "pi-sh",
+        "program": "bash",
+        "args": ["-c"]  <span class="c"># pi.sh is passed as the script</span>
+      },
+      {
+        "id": "node",
+        "program": "node",
+        "args": ["--input-type=module", "-e"]  <span class="c"># Windows</span>
+      },
+      {
+        "id": "pi-protected-sh",
+        "program": "buzz-agent-command",  <span class="c"># protected agents</span>
+        "bundled": true,
+        "args": ["--shell"]
+      }
+    ],</code></pre>
+</figure>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/pi/pi.sh#L10-L25">
+<figcaption><b>Find a Node 22.19 or later, first on PATH and then through your login shell, and run the launcher on it.</b><span class="path">block/buzz-app v1.0.6 src/bundled/pi/pi.sh:10-25</span></figcaption>
+<pre><code>usable() {
+  [ -n "$1" ] &amp;&amp; [ -x "$1" ] &amp;&amp; "$1" -e '
+    const [major, minor] = process.versions.node.split(".").map(Number);
+    process.exit(major &gt; 22 || (major === 22 &amp;&amp; minor &gt;= 19) ? 0 : 1)' 2&gt;/dev/null
+}
+node=$(command -v node || true)
+usable "$node" ||
+  # Rc files may print, so the path comes after a marker.
+  node=$("${SHELL:-/bin/sh}" -lic 'printf "\n@buzz-node@%s\n" "$(command -v node)"' \
+    &lt;/dev/null 2&gt;/dev/null | sed -n 's/^@buzz-node@//p' | tail -n 1 || true)  <span class="c"># interactive login shell, for nvm/fnm setups</span>
+usable "$node" || {
+  echo "Pi needs Node.js 22.19 or later. Install it from nodejs.org or with Homebrew, then try again." &gt;&amp;2
+  exit 127
+}
+
+exec "$node" --input-type=module -e "$1"  <span class="c"># launch.mjs source arrives as $1</span></code></pre>
+</figure>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/pi/launch.mjs#L143-L209">
+<figcaption><b>First use installs exactly the locked packages with install scripts off, then the host runs from inside that folder.</b><span class="path">block/buzz-app v1.0.6 src/bundled/pi/launch.mjs:143-209</span></figcaption>
+<pre><code>  // Exactly what the lock pins, each package checked against its hash, from
+  // the registry npm is set up for. Their install scripts do not run.
+  const { command, args, shell } = npm();
+  const installed = spawnSync(
+    command,
+    [
+      ...args,
+      "ci",  <span class="c"># lockfile only, hashes checked</span>
+      "--ignore-scripts",  <span class="c"># package install scripts never run</span>
+      "--omit=dev",
+      "--no-audit",
+      "--no-fund",
+      "--loglevel=error",
+    ],
+...
+const file = join(deps, `host-${sha16(host)}.mjs`);
+...
+process.chdir(deps);
+process.env.BUZZ_PI_HOST = "1";  <span class="c"># marks the process as the Pi host</span>
+process.argv[1] = dir;
+await import(pathToFileURL(file).href);</code></pre>
+</figure>
+<h3>Protocol</h3>
+<p>Buzz's own request/response messages as JSON lines on stdio, both directions. <b>Not ACP and not Pi's RPC mode</b> <span class="tag v">verified</span>.</p>
+<div class="scroll"><table><thead><tr><th>Direction</th><th>Messages</th></tr></thead><tbody>
+<tr><td>Buzz &rarr; host (setup)</td><td><code>runtime</code>, <code>providers</code>, <code>defaults</code>, <code>models</code>, <code>login</code>, <code>test</code>, <code>review</code>, <code>cancel-review</code></td></tr>
+<tr><td>Buzz &rarr; host (storage/reading)</td><td><code>open</code>, <code>places</code>, <code>entries</code>, <code>protectionContext</code>, <code>recorded</code>, <code>place</code></td></tr>
+<tr><td>Buzz &rarr; host (turns/control)</td><td><code>deliver</code>, <code>once</code>, <code>unfinished</code>, <code>drop</code>, <code>wait</code>, <code>abort</code>, <code>session</code> (interrupt / compact / new), <code>cancel</code>, <code>close</code></td></tr>
+<tr><td>host &rarr; Buzz</td><td>notices <code>ready</code>, <code>event</code> (<code>placed</code>/<code>step</code>); requests <code>tool</code> (run a Buzz tool), <code>hook</code>, <code>gateway</code>, <code>prompt</code></td></tr>
+</tbody></table></div>
+<p><code>gateway.ts</code> is the plugin half of an optional model-gateway mode (Anthropic and OpenAI routes only) <span class="tag v">verified</span>.</p>
+<p class="src">host.mjs:2065-2750; pi.ts:289-332; gateway.ts:27-36</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/pi/host.mjs#L2776-L2818">
+<figcaption><b>The host's whole protocol loop: one JSON object per line, a method looked up by name, the id echoed back.</b><span class="path">block/buzz-app v1.0.6 src/bundled/pi/host.mjs:2776-2818</span></figcaption>
+<pre><code>  async function handle({ id, method, params }) {
+    try {
+      const run = methods[method];  <span class="c"># deliver, session, open, ... from the methods table</span>
+      if (!run) throw new Error(`Unknown method ${method}`);
+      write({ id, result: (await run(params ?? {})) ?? {} });
+...
+  const lines = createInterface({ input });
+  lines.on("line", (line) =&gt; {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (message.method) void handle(message);  <span class="c"># a request from Buzz</span>
+    else {
+      const pending = calls.get(message.id);  <span class="c"># Buzz's answer to a tool/hook/prompt request</span>
+      calls.delete(message.id);
+      if (message.error) pending?.reject(new Error(message.error));
+      else pending?.resolve(message.result);
+    }
+...
+  notify("ready", {});  <span class="c"># first line Buzz waits for</span></code></pre>
+</figure>
+<h3>Working directory and environment</h3>
+<ul>
+<li>Host cwd <code>~</code>; each turn's tools run with <code>cwd</code> = the agent's Workspace (default <code>~/.buzz</code>) <span class="tag v">verified</span>.</li>
+<li>Env names: <code>BUZZ_PI_HOST</code> (launcher), <code>PI_CODING_AGENT_DIR</code> (read if set), <code>BUZZ_CREDENTIAL_PROVIDER</code> injected <b>only into the agent's tool shell</b>; protected mode clears <code>NODE_OPTIONS</code>, <code>DYLD_*</code>, <code>LD_*</code> and reads <code>BUZZ_SECURITY_*</code> <span class="tag v">verified</span> (<code>host.mjs:1323-1331</code>, <code>pi.ts:377-390</code>).</li>
+<li>Plus Buzz's own environment and the login-shell forwarding common to all harness processes <span class="tag v">verified</span> (<code>host_process.rs</code>).</li>
+</ul>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/pi/host.mjs#L1322-L1330">
+<figcaption><b>Only the agent's tool commands get its Buzz credential; the shared host process never holds it.</b><span class="path">block/buzz-app v1.0.6 src/bundled/pi/host.mjs:1322-1330</span></figcaption>
+<pre><code>          // Its tools' commands, and only theirs, act as this agent.
+          env: ({ cwd }) =&gt; {
+            const credential = credentials.get(agent);
+            return new NodeExecutionEnv({
+              cwd: cwd ?? homedir(),
+              ...(credential &amp;&amp; {
+                shellEnv: { BUZZ_CREDENTIAL_PROVIDER: credential },  <span class="c"># per-agent token, tool shells only</span>
+              }),
+            });</code></pre>
+</figure>
+<h3>Lifecycle</h3>
+<div class="scroll"><table><thead><tr><th>Event</th><th>Behaviour</th></tr></thead><tbody>
+<tr><td>Start</td><td>Lazily on the first request <span class="tag v">verified</span></td></tr>
+<tr><td>Idle</td><td>No idle shutdown found <span class="tag i">inferred</span></td></tr>
+<tr><td>Stop</td><td><code>dispose</code> closes stdin; host closes each agent's storage; killed after 2 s if still alive <span class="tag v">verified</span></td></tr>
+<tr><td>Crash</td><td><code>PiStopped</code>; the next request starts a new host; a delivery is reopened and retried once <span class="tag v">verified</span> (<code>runtime.ts:1271-1290</code>)</td></tr>
+<tr><td>Interrupt</td><td><code>session{action:"interrupt"}</code> &rarr; <code>conversation.abort</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Buzz quit mid-run</td><td>Unfinished runs continue at the next turn; if the host stopped during a Buzz tool call, Pi tells the model the call may have run, so a repeated <code>send</code> may post twice <span class="tag v">verified</span> (README)</td></tr>
+</tbody></table></div>
+<div class="diagram"><pre>
+ Buzz.app                                          ONE node host (Pi durable 1.5.0), cwd ~
+ ┌──────────────────────────┐  JSON lines (both    ┌──────────────────────────────────────────┐
+ │ pi plugin (page)         │  ways) ────────────▶ │ agent A: agents/&lt;pubA&gt;.sqlite             │
+ │  deliver / session / …   │ ◀── tool, hook,      │   conversation per thread/channel         │
+ │  runs Buzz tools for the │     prompt requests  │ agent B: agents/&lt;pubB&gt;.sqlite             │
+ │  host (callSessionTool)  │                      │ tools: read/write/edit/bash (no sandbox)  │
+ │ native: agent keys, sign │                      │ extension "buzz": buzz_&lt;name&gt; tools       │
+ └────────────┬─────────────┘                      └───────────────┬──────────────────────────┘
+              ▼ relay (signed as each agent)                       ▼ ~/.pi/agent/{auth,settings}.json
+</pre></div>
+
+<h2>3. What it shares with Buzz</h2>
+<div class="scroll"><table><thead><tr><th>Shared thing</th><th>How</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Messages in/out</td><td><code>deliver</code> carries the turn; replies go out only via Buzz tools; a mention's run posts only what the agent sends, plus a report if it fails</td><td>README "Limits" <span class="tag v">verified</span></td></tr>
+<tr><td>Buzz tools</td><td>A Pi durable <b>extension</b> named <code>buzz</code>, tools <code>buzz_&lt;name&gt;</code>; each call goes back to Buzz over the pipe and runs in the app. Some are deferred until found with <code>tool_search</code>. Not MCP</td><td><code>host.mjs:1449-1545</code>; <code>runtime.ts:1135-1197</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Native tools</td><td>Pi's <code>read</code>, <code>write</code>, <code>edit</code>, <code>bash</code> in the workspace, "with no sandbox or approvals"</td><td>README <span class="tag v">verified</span></td></tr>
+<tr><td>Hooks</td><td><code>beforeTool</code> / <code>afterTool</code> into Buzz's agent-tool hooks</td><td><code>index.ts:101</code>; docs/agent-tool-hooks.md <span class="tag v">verified</span></td></tr>
+<tr><td>Your extensions</td><td>Local packages listed under <code>packages</code> in <code>~/.pi/agent/settings.json</code>; only their <code>pi.durable</code> parts load, for <b>every</b> Pi agent, inside the shared host, at host start</td><td>EXTENSIONS.md <span class="tag v">verified</span></td></tr>
+<tr><td>Identity</td><td>Own Nostr keypair per agent (Keychain service <code>xyz.block.buzz.desktop.agents</code>); the host holds no Buzz key; tool shells get a per-agent <code>BUZZ_CREDENTIAL_PROVIDER</code> token</td><td><code>pi.ts:2-5</code>; docs/agents.md <span class="tag v">verified</span></td></tr>
+<tr><td>Provider / auth</td><td>Any pi-ai built-in provider or a package-added one. Keys go to <code>~/.pi/agent/auth.json</code>, never into Buzz; must be literal (no <code>!command</code>, no <code>$NAME</code>); OAuth sign-in must be done with <code>pi /login</code> (the separate CLI)</td><td><code>setup.ts:1-3</code>; <code>host.mjs:695-703, 2168-2184</code>; README <span class="tag v">verified</span></td></tr>
+<tr><td>Whose account</td><td>Whatever keys are in your <code>~/.pi/agent/auth.json</code>; shared by all Pi agents and any Pi CLI you use</td><td><span class="tag i">inferred</span></td></tr>
+<tr><td>Permissions</td><td>None enforced by Buzz or Pi for native tools</td><td>README <span class="tag v">verified</span></td></tr>
+<tr><td>Model</td><td>Agent <code>provider</code>, <code>model</code>, <code>effort</code> (thinking off..max), <code>compactAt</code>; blank falls back to Pi's <code>settings.json</code> defaults; a turn may pick another model/thinking level</td><td><code>runtime.ts:96-117</code>; <code>host.mjs:738-756, 2017-2035</code> <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+
+<h2>4. What Buzz controls from within Buzz</h2>
+<div class="scroll"><table><thead><tr><th>Control</th><th>Mechanism</th></tr></thead><tbody>
+<tr><td>Turn the plugin on</td><td>Settings &rarr; Plugins &rarr; Pi (off by default)</td></tr>
+<tr><td>Provider, Model, API key + Test connection, Thinking, Auto-compact, Instructions, Workspace, Conversations (per thread / channel / community)</td><td>Agent settings tab (<code>tabs.tsx:73-80, 975-1035</code>)</td></tr>
+<tr><td>Interrupt</td><td><code>session{interrupt}</code> &rarr; <code>conversation.abort</code></td></tr>
+<tr><td>Compact, New session</td><td>Only when idle; New = <code>conversation.reset</code> and <code>seen</code> = 0 so the next turn is shown the whole Buzz conversation again</td></tr>
+<tr><td>Per-turn model / thinking</td><td>Composer pick; steering a running turn changes only these</td></tr>
+</tbody></table></div>
+<h3>What Buzz cannot control</h3>
+<ul>
+<li>Sandboxing or approvals for Pi's tools <span class="tag v">verified</span>.</li>
+<li>Per-agent extension opt-out (every extension loads for every Pi agent); package changes need a Buzz restart <span class="tag v">verified</span> (EXTENSIONS.md).</li>
+<li>OAuth logins (use <code>pi /login</code>), non-literal key sources <span class="tag v">verified</span>.</li>
+</ul>
+<p class="src">runtime.ts:549-601; host.mjs:2660-2737; tabs.tsx; README.md; EXTENSIONS.md:155-218</p>
+
+<h2>5. Session and context</h2>
+<div class="scroll"><table><thead><tr><th>What</th><th>Where</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Conversation state</td><td><code>~/Library/Application Support/Buzz/pi/agents/&lt;pubkey&gt;[@host].sqlite</code> (Pi durable storage)</td><td><span class="tag v">verified</span> (source); absent here</td></tr>
+<tr><td>Buzz key &rarr; Pi conversation</td><td>A <code>buzz.places</code> document inside that SQLite file; keys <code>&lt;channel&gt;/&lt;root&gt;</code>, <code>&lt;channel&gt;</code> or <code>@community</code></td><td><code>host.mjs:507-513</code>; session-scope.ts <span class="tag v">verified</span></td></tr>
+<tr><td>Protected agents</td><td><code>pi/protected-v1/&lt;sha256(stateKey)&gt;/agents/…</code></td><td><code>pi.ts:358-359</code> <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/pi/host.mjs#L1085-L1092">
+<figcaption><b>Where an agent's durable conversations are stored, and who may read them.</b><span class="path">block/buzz-app v1.0.6 src/bundled/pi/host.mjs:1085-1092</span></figcaption>
+<pre><code>  async function open(agent, lost) {
+    if (!AGENT_KEY.test(agent)) throw new Error("Not an agent key");
+    if (protectedAgent &amp;&amp; agent !== protectedAgent)
+      throw new Error("This protected host belongs to another agent");
+    const path = join(data, "agents", `${agent}.sqlite`);  <span class="c"># agents/&lt;pubkey&gt;.sqlite under Buzz/pi</span>
+    // An agent's storage holds its conversations: only its owner may read
+    // it, however an earlier build made it.
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });  <span class="c"># folder kept owner-only</span></code></pre>
+</figure>
+<ul>
+<li><b>Resume</b>: automatic; state is durable SQLite and unfinished runs continue at the next turn <span class="tag v">verified</span>.</li>
+<li><b>Lost on restart</b>: only an in-flight Buzz tool call (the model is told it may have run) <span class="tag v">verified</span> (README).</li>
+<li><b>Reset</b>: New session. Deleting the agent's <code>.sqlite</code> with Buzz quit resets all its conversations <span class="tag i">inferred</span>.</li>
+<li>A conversation keeps the <code>core</code> memory it was first shown until Pi compacts it <span class="tag v">verified</span> (README).</li>
+</ul>
+
+<h2>6. Looking at the session from outside Buzz</h2>
+<ul>
+<li>There is <b>no</b> <code>docs/view-pi-session.md</code>, and the live viewer (<code>scripts/session-debug.mjs</code>) covers only Claude and Codex JSONL <span class="tag v">verified</span>.</li>
+<li>Inside Buzz: the transcript view pages through the host's <code>entries</code> (200 per page, last 50 turns); Usage reads Pi's <code>UsageDoc</code> via <code>recorded</code> plus per-entry token counts; compaction usage is dated at the newest compaction <span class="tag v">verified</span> (<code>transcript.ts:18</code>, <code>usage.ts:178-200</code>).</li>
+<li>From a terminal the only route is the SQLite file, read-only, ideally with Buzz quit (the host holds a lock). The schema is Pi durable's and not documented by Buzz <span class="tag u">unknown</span>; reading pi-durable's storage code would settle it.</li>
+</ul>
+<pre><code># Not exercised (Pi is not installed here): inspect structure only, read-only
+f="$HOME/Library/Application Support/Buzz/pi/agents/&lt;agent-pubkey&gt;.sqlite"
+sqlite3 -readonly "$f" ".tables"
+sqlite3 -readonly "$f" ".schema"</code></pre>
+<ul>
+<li>Resume in a terminal: <code>pi --resume</code> uses the Pi CLI's own session store, not this file, so it cannot open a Buzz conversation <span class="tag i">inferred</span>.</li>
+</ul>
+
+<h2>7. How Hiveyard configures and uses it today</h2>
+<p><b>Not used.</b> No repo file configures Buzz's Pi harness <span class="tag v">verified</span> (grep). Pi appears only as future <b>stage 3</b> of contained agents: "A contained Pi agent through an adapter we write, over the official <code>buzz-acp</code> harness" (<code>docs/agents.md</code>; <code>docs/superpowers/specs/2026-11-26-contained-openclaw-agent-design.md</code>), with an owner rule of "official routes only … no <code>pi-acp</code>, no community <code>buzz-acp.py</code>" <span class="tag d">design</span>.</p>
+<div class="note warn"><p><strong>What the plan should account for.</strong> (1) <code>buzz-acp</code> is not part of buzz-app v1.0.6; v1.0.6 only mentions it as a string in shared-agent catalog heads (<code>acp_command: "buzz-acp"</code>) and in an archived doc describing the old relay-to-ACP router <span class="tag v">verified</span>. (2) <code>crates/agent-controller/src/port/connection.rs</code> maps legacy command names <code>pi</code>, <code>pi-acp</code>, <code>buzz-pi-acp</code> to the <code>pi</code> type, so an ACP adapter existed in old Buzz <span class="tag v">verified</span>. (3) The official v1.0.6 Pi harness runs <b>on the Mac, uncontained</b>, in one host shared by all Pi agents with no sandbox; it is not a containment route by itself <span class="tag v">verified</span>/<span class="tag i">inferred</span>.</p></div>
+<ul>
+<li>If you enabled it as a native agent anyway: Node 22.19+ is present (v25.8.1); provider keys would go into <code>~/.pi/agent/auth.json</code>; memory and tracing would follow Hiveyard's shell-call model and have no repo support <span class="tag d">design</span>.</li>
+</ul>
+
+<h2>8. How to add a Pi agent</h2>
+<ol>
+<li>Turn on <b>Pi</b> in <b>Settings &rarr; Plugins</b> (first use installs the pinned packages into <code>Buzz/pi/deps/</code>; needs network to the npm registry) <span class="tag v">verified</span> (README; npm install code).</li>
+<li><b>New agent &rarr; Create a new agent</b>, Harness <b>Pi</b>, choose provider and model (type key <code>buzz.pi/pi</code>); unique name, Workspace, Instructions <span class="tag v">verified</span>.</li>
+<li>Buzz creates the keypair (Keychain), identity row and a new <code>agents/&lt;pubkey&gt;.sqlite</code>; the agent joins the one shared host and shares <code>~/.pi/agent</code> keys and every extension with other Pi agents <span class="tag v">verified</span>.</li>
+<li>Add it to the room; relay-side membership on the closed Hiveyard relay <span class="tag u">unknown</span> (see <a href="agent-claude-code.html">Claude page</a> section 8).</li>
+</ol>
+
+<h2>Compare with the other three</h2>
+<div class="scroll"><table><thead><tr><th>Aspect</th><th><a href="agent-claude-code.html">Claude Code</a></th><th><a href="agent-codex.html">Codex</a></th><th><a href="agent-goose.html">Goose</a></th><th>Pi (this page)</th></tr></thead><tbody>
+<tr><td>Engine</td><td>Claude Code CLI</td><td>Codex CLI <code>app-server</code></td><td><code>goose-acp</code></td><td>Pi durable SDK in a Node host (not the <code>pi</code> CLI)</td></tr>
+<tr><td>Copy / version here</td><td>Downloaded, 2.1.332, auto-updates</td><td>Downloaded, 0.172.0, auto-updates</td><td>Bundled in Buzz.app, 1.60.1</td><td>npm-installed on first use, 1.5.0 pins; not installed</td></tr>
+<tr><td>Processes</td><td>One per conversation + one spare; 15 min idle stop</td><td>One app-server shared by all local agents</td><td>One per agent; sessions close after 15 min idle</td><td>One host for all Pi agents</td></tr>
+<tr><td>Protocol</td><td>stream-json control protocol</td><td>app-server JSON-RPC (JSONL)</td><td>ACP JSON-RPC 2.0</td><td>Buzz's own JSON-lines RPC</td></tr>
+<tr><td>Buzz tools as</td><td>SDK MCP server <code>buzz</code> on the same pipe</td><td>Dynamic tools <code>buzz__*</code></td><td>Loopback HTTP MCP <code>buzz</code> per session</td><td>Pi extension, <code>buzz_&lt;name&gt;</code></td></tr>
+<tr><td>Default permissions</td><td><code>bypassPermissions</code></td><td><code>danger-full-access</code>, approval <code>never</code></td><td><code>GOOSE_MODE=auto</code>, requests auto-allowed</td><td>No sandbox, no approvals</td></tr>
+<tr><td>Model sign-in</td><td>Own <code>~/.claude</code> login, else Buzz-stored API key</td><td>Shared <code>~/.codex/auth.json</code> (ChatGPT)</td><td>Goose config and secret store</td><td><code>~/.pi/agent/auth.json</code> (API keys)</td></tr>
+<tr><td>Transcript</td><td><code>~/.claude/projects/…/&lt;id&gt;.jsonl</code></td><td><code>Buzz/codex-home/sessions/…/rollout-*.jsonl</code></td><td><code>~/.local/share/goose/sessions/sessions.db</code></td><td><code>Buzz/pi/agents/&lt;pubkey&gt;.sqlite</code></td></tr>
+<tr><td>After Buzz restart</td><td>Resumes saved session</td><td>Resumes saved thread</td><td>New session, re-shown the thread</td><td>Durable; continues</td></tr>
+<tr><td>Holds a Buzz key</td><td>No</td><td>No</td><td>No</td><td>No (all four)</td></tr>
+<tr><td>Used by Hiveyard</td><td>Yes: coordinator</td><td>Yes: builder</td><td>No</td><td>No (stage-3 idea)</td></tr>
+</tbody></table></div>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>Nothing was installed or run: no Pi deps, host, SQLite file or agent exist on this Mac <span class="tag v">verified</span>. All behaviour is from v1.0.6 source.</li>
+<li>Pi durable's SQLite schema and how to read a conversation from it outside Buzz <span class="tag u">unknown</span>.</li>
+<li>Whether the host ever stops on idle <span class="tag i">inferred</span> no; not confirmed by a test run.</li>
+<li>Upstream inconsistency: <code>docs/plugin-architecture.md</code> says Pi ignores plugin wakes, while <code>docs/agents.md</code> and <code>index.ts</code> (<code>supportsGuardedWake: true</code>) say it accepts them (code wins) <span class="tag v">verified</span>.</li>
+<li>How Hiveyard's stage 3 would get from the official v1.0.6 Pi harness (native, uncontained, no ACP) to "a contained Pi agent over <code>buzz-acp</code>" <span class="tag u">unknown</span>: the named component does not exist in this Buzz release.</li>
+<li>Linux and Windows not validated upstream (README) <span class="tag v">verified</span>.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

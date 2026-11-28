@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reference: CLI, files, ports | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Reference: CLI, files, ports</h1>
+<p class="lede">Lookup tables: every command and script in the repo with its arguments and exit codes, every host file and directory Hiveyard or its components use, every port, every environment variable the scripts read, the pin keys, the test suite and CI, and a glossary.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+<p>Everything in the command tables was read from the scripts themselves (<span class="tag v">verified</span> unless tagged otherwise). Output convention for all Hiveyard scripts: status lines go to <b>stderr</b> as <code>STATUS  AREA  message</code> with STATUS one of <code>pass fail gap step wait ask warn</code> (<code>info</code> also appears in <code>subscription.sh</code>); data and IDs go to <b>stdout</b>. <code>gap</code> never fails a command.</p>
+<figure class="snip src" data-src="checks/output.sh:3-4">
+<figcaption><b>Every Hiveyard script reports through this one function, which writes to stderr only, so stdout stays clean for data and IDs.</b><span class="path">checks/output.sh:3-4</span></figcaption>
+<pre><code># Statuses: pass fail gap step wait ask warn. gap is informational and never fails a command.
+report() { printf '%-4s  %-9s %s\n' "$1" "$2" "$3" &gt;&amp;2; } <span class="c"># STATUS (4 wide), AREA (9 wide), message; the &gt;&amp;2 is the whole convention</span></code></pre>
+</figure>
+
+<h2>Front door: <code>./hiveyard</code></h2>
+<div class="scroll"><table><thead><tr><th>Command</th><th>What it does</th><th>Exit</th></tr></thead><tbody>
+<tr><td><code>./hiveyard doctor</code></td><td>Read-only: arm64 macOS; Apple Container = <code>APPLE_CONTAINER_VERSION</code> and running; <code>git jq python3 openssl curl uuidgen</code> on PATH (required); <code>claude</code>, <code>codex</code>, staged Buzz.app (warnings only).</td><td>0 ready; 1 a required check failed; 2 extra args</td></tr>
+<tr><td><code>./hiveyard up [--core|--full]</code></td><td><code>./start.command</code> with the flag (default <code>--core</code>), then <code>agents/agent start-desired</code> if that succeeded.</td><td>start.command's status, else start-desired's (1 if any agent failed)</td></tr>
+<tr><td><code>./hiveyard status</code></td><td><code>checks/status.sh</code>, then "Agent containers" and <code>agents/agent status</code>.</td><td>status.sh's status if non-zero, else the agents section's</td></tr>
+<tr><td><code>./hiveyard down</code></td><td><code>./stop.command</code>, then <code>agents/agent stop-all</code> even if the first failed.</td><td>stop.command's status if non-zero, else stop-all's</td></tr>
+<tr><td><code>./hiveyard agent …</code></td><td><code>exec agents/agent …</code> (below).</td><td>agents/agent's</td></tr>
+<tr><td><code>./hiveyard demo handoff</code></td><td><code>exec examples/handoff/rehearse.sh</code>.</td><td>its status</td></tr>
+<tr><td><code>./hiveyard demo memory [--smoke]</code></td><td><code>exec examples/memory/preflight.sh</code>.</td><td>its status</td></tr>
+<tr><td><code>./hiveyard help|-h|--help</code> (or no args)</td><td>Usage to stderr.</td><td>0; unknown command 2</td></tr>
+</tbody></table></div>
+<p>The script sources <code>versions.lock</code> and <code>checks/output.sh</code>, <code>cd</code>s to the repo and appends <code>/opt/homebrew/bin</code> to PATH. Flow details: <a href="overview.html">Architecture overview</a>.</p>
+<figure class="snip src" data-src="hiveyard:16-34">
+<figcaption><b>The complete usage text of ./hiveyard, as the script prints it.</b><span class="path">hiveyard:16-34</span></figcaption>
+<pre><code>Usage: ./hiveyard COMMAND
+
+  doctor              Check this Mac for everything Hiveyard needs. Changes nothing.
+  up [--core|--full]  Start Hiveyard. --core is the relay and Buzz (default for a
+                      first run). --full adds GBrain memory and Jaeger tracing.
+                      Then restarts the container agents recorded as running.
+  status              Show containers, Buzz, the managed agents, the endpoints and
+                      the container agents.
+  down                Stop the Linux services, then the container agents (even if
+                      the services did not all stop). Volumes and owner keys are kept.
+  agent COMMAND       Set up and manage agents in hardened containers (stage 1:
+                      OpenClaw, NOT network-contained: open egress, and the relay
+                      stack and this Mac's network are reachable).
+                      ./hiveyard agent help lists the commands.
+  demo handoff        Rehearse the two-agent handoff check without any agents.
+  demo memory [--smoke]
+                      Check each agent's memory grant against a running GBrain.
+                      --smoke also runs the full grant and promotion exercise.
+  help                Show this text.</code></pre>
+</figure>
+<figure class="snip src" data-src="hiveyard:91-105">
+<figcaption><b>How the front door dispatches: a fixed list of commands, anything else prints usage and exits 2, and agent hands over to agents/agent.</b><span class="path">hiveyard:91-105 (selected lines)</span></figcaption>
+<pre><code>case "${1:-help}" in
+    doctor) [[ $# == 1 ]] || { usage; exit 2; }; doctor ;; <span class="c"># extra arguments also exit 2</span>
+    up)     shift; up "$@" ;;
+    status) [[ $# == 1 ]] || { usage; exit 2; }; status ;;
+    down)   [[ $# == 1 ]] || { usage; exit 2; }; down ;;
+    agent)  shift; exec agents/agent "$@" ;; <span class="c"># exec: agents/agent's exit status becomes this script's</span>
+...
+    help|-h|--help) usage ;;
+    *) usage; exit 2 ;; <span class="c"># unknown command: usage, exit 2</span>
+esac</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>Run the read-only preflight and confirm the exit-status convention for a bad command.</b><span class="path">run from the repo root, 2026-11-27 (doctor writes its status lines to stderr)</span></figcaption>
+<pre><code>$ ./hiveyard doctor
+step  doctor    Checking this Mac against versions.lock
+pass  system    macOS on Apple Silicon (arm64)
+pass  container Apple Container 1.3.1 is installed
+pass  container Apple Container system is running (run: container system start)
+pass  tools     git is on PATH
+pass  tools     jq is on PATH
+pass  tools     python3 is on PATH
+pass  tools     openssl is on PATH
+pass  tools     curl is on PATH
+pass  tools     uuidgen is on PATH
+pass  agents    Claude Code CLI is on PATH (sign in with: claude auth login --claudeai)
+pass  agents    Codex CLI is on PATH (sign in with: codex login)
+pass  buzz      Buzz desktop is staged (./hiveyard up stages it)
+pass  doctor    Ready. Next: ./hiveyard up --core
+$ ./hiveyard bogus 2&gt;/dev/null; echo "exit=$?"
+exit=2</code></pre>
+</figure>
+
+<h2><code>start.command</code> and <code>stop.command</code></h2>
+<div class="scroll"><table><thead><tr><th>Command</th><th>What it does</th><th>Exit</th></tr></thead><tbody>
+<tr><td><code>./start.command [--core|--full]</code></td><td>No argument (or double-click) = <code>--full</code> (6 steps); <code>--core</code> = 3 steps: relay (init prompt on first run, <code>relay.sh up</code>), macOS trust (prompt), Buzz (stage, codesign, open with trace env). <code>--full</code> adds GBrain build/provision/start + reachability, Jaeger start + trace smoke. Ends with <code>checks/status.sh</code>. <code>umask 077</code>.</td><td>2 bad usage; 1 trust declined or not verifiable; otherwise the failing sub-step's status (<code>set -e</code>), with "Startup stopped … after N of M steps"</td></tr>
+<tr><td><code>./stop.command</code></td><td><code>relay.sh down</code>, <code>memory/service stop</code>, <code>jaeger.sh stop</code>. Does not quit Buzz or stop agents.</td><td>0; 1 if the container list failed or any stop failed; 2 with arguments</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="start.command:10-14">
+<figcaption><b>start.command's argument handling: no argument means --full, --core means the three-step start, anything else is a usage error (exit 2).</b><span class="path">start.command:10-14</span></figcaption>
+<pre><code>case "$#:${1:-}" in
+    0:|1:--full) mode=full; total=6 ;; <span class="c"># no argument or --full: 6 steps</span>
+    1:--core) mode=core; total=3 ;; <span class="c"># --core: 3 steps</span>
+    *) echo "Usage: $0 [--core|--full]" &gt;&amp;2; exit 2 ;; <span class="c"># bad usage: exit 2</span>
+esac</code></pre>
+</figure>
+<figure class="snip src" data-src="stop.command:12-22">
+<figcaption><b>stop.command tries every component even if one fails, and exits 1 if any did.</b><span class="path">stop.command:12-22</span></figcaption>
+<pre><code>failed=0
+# Each component checks ownership and tolerates an absent or stopped service.
+infra/apple-container/relay/relay.sh down || failed=1 <span class="c"># stops tls relay silo redis pg</span>
+infra/apple-container/memory/service stop || failed=1
+observability/jaeger.sh stop || failed=1
+if [[ $failed == 0 ]]; then <span class="c"># all three stopped: say so</span>
+    echo 'pass  services  Hiveyard services stopped. Persistent data and owner keys retained.'
+else
+    echo 'fail  services  Some services could not be stopped. Run checks/status.sh.' &gt;&amp;2
+fi
+exit "$failed"</code></pre>
+</figure>
+
+<h2><code>agents/agent</code> (via <code>./hiveyard agent</code>)</h2>
+<p>Exit status for all subcommands: <b>0</b> done; <b>1</b> failed or refused; <b>2</b> bad usage or input; <b>3</b> not implemented (<code>--auth apikey|local</code>); <b>4</b> (<code>login</code> only) a sign-in is already pending. Names must match <code>^[a-z][a-z0-9-]{1,30}$</code>. Container <code>hiveyard-agent-NAME</code>, volume <code>hiveyard-NAME-state</code>, room <code>containment-lab</code>.</p>
+<div class="scroll"><table><thead><tr><th>Subcommand</th><th>Arguments</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>add</code></td><td><code>openclaw [--auth subscription|apikey|local] [--name NAME] [--quiet]</code></td><td>13 narrated steps: mode; agent dir and workspace; pull pinned image (or build desktop layer); remove old container; create state volume; root one-shot <code>chown</code>; install <code>genkey.mjs</code>/<code>supervisor.mjs</code>; one-shot bot key; relay membership (<code>buzz-admin</code>); find/create room (owner key); room Bot role (owner key); <code>generate.sh</code>; start. Idempotent. Prints <code>agent=… container=… room=… bot_pubkey=…</code> on stdout. Refuses unless <code>HIVEYARD_RELAY_HOST=localhost</code>.</td></tr>
+<tr><td><code>login</code></td><td><code>NAME</code></td><td>Runs <code>openclaw models auth login --provider openai --device-code</code> in the running container; only URLs on <code>auth.openai.com</code> are shown, others withheld (then exit 1).</td></tr>
+<tr><td><code>start</code></td><td><code>NAME</code></td><td>Validate workspace, read Caddy's IP, build the run vector (<code>runspec.sh</code>), remove the old container, <code>container run --detach</code>, record <code>desired=running</code>.</td></tr>
+<tr><td><code>stop</code></td><td><code>NAME</code></td><td>Stop the container; record <code>desired=stopped</code>.</td></tr>
+<tr><td><code>status</code></td><td><code>[NAME]</code></td><td>Table: AGENT, CONTAINER, STATE, DESIRED, TARGET (<code>current|stale|unknown</code>), IMAGE digest, NETWORKS; warns on stale target or image drift.</td></tr>
+<tr><td><code>remove</code></td><td><code>NAME [--purge]</code></td><td>Remove the container, <code>desired=stopped</code>. <code>--purge</code> also deletes the state volume and the agent directory. Never removes relay membership or the room (prints the <code>buzz-admin</code> commands).</td></tr>
+<tr><td><code>check</code></td><td><code>NAME</code></td><td><code>exec agents/check.sh NAME</code>: containment rows pass/fail/gap/warn; exit 0 unless a claim fails, 2 usage.</td></tr>
+<tr><td><code>shell</code></td><td><code>NAME</code></td><td><code>container exec -it --user 1000:1000 --workdir /workspace … bash</code>. Needs a TTY.</td></tr>
+<tr><td><code>logs</code></td><td><code>NAME [-f|--follow] [-n N]</code></td><td><code>container logs</code>, escapes and control characters stripped. Works on a stopped container.</td></tr>
+<tr><td><code>view</code></td><td><code>NAME [--port N] [--no-copy]</code></td><td>Copy the Gateway token to the clipboard (unless <code>--no-copy</code>), run <code>viewer.py</code> on <code>127.0.0.1:PORT</code> (default 18789, 1024&ndash;65535), one <code>container exec -i … node -e</code> per connection to the Gateway. Ctrl-C closes.</td></tr>
+<tr><td><code>desktop</code></td><td><code>NAME enable|disable</code></td><td>enable: build <code>hiveyard-openclaw-desktop:&lt;12 hex&gt;</code> from <code>agents/openclaw/desktop/Dockerfile</code>; record <code>desktop=yes|no</code>; rewrite config; recreate if running.</td></tr>
+<tr><td><code>start-desired</code></td><td>&mdash;</td><td>Used by <code>up</code>: start every agent with <code>desired=running</code>; others left alone; one failure does not stop the rest.</td></tr>
+<tr><td><code>stop-all</code></td><td>&mdash;</td><td>Used by <code>down</code>: stop every agent container; <code>desired</code> unchanged.</td></tr>
+<tr><td><code>help</code></td><td>&mdash;</td><td>Usage.</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="agents/agent:47-80">
+<figcaption><b>The usage text of ./hiveyard agent, as the script prints it (description lines of add, view and desktop shortened by the gaps).</b><span class="path">agents/agent:47-80 (selected lines)</span></figcaption>
+<pre><code>Usage: ./hiveyard agent COMMAND
+...
+  add openclaw [--auth subscription|apikey|local] [--name NAME] [--quiet]
+...
+  login NAME            Sign the agent in to its model (subscription: a device code).
+  start NAME            Recreate the container against the relay's current address.
+  stop NAME             Stop the container and record the agent as stopped.
+  status [NAME]         Container state, image, networks, and whether the relay target is stale.
+  remove NAME [--purge] Remove the container. --purge also deletes the state volume (bot key,
+                        login tokens) and the agent directory, workspace included.
+  check NAME            Report each containment claim: pass, fail or known gap.
+  shell NAME            Open a shell inside the agent's container (as the agent's own user;
+                        the root filesystem is read-only).
+...
+  view NAME [--port N] [--no-copy]
+...
+  desktop NAME enable|disable
+...
+Used by ./hiveyard up and down:
+  start-desired         Start every agent recorded as running.
+  stop-all              Stop every agent's container; what is recorded is kept.
+
+Stage 1 is NOT network-contained: the agent has open egress and reaches the relay stack.</code></pre>
+</figure>
+<figure class="snip src" data-src="agents/agent:84-595">
+<figcaption><b>Two of the exit statuses in practice: 2 for bad usage everywhere, and 4 only when a sign-in is already pending.</b><span class="path">agents/agent:84 and 593-595 (selected lines)</span></figcaption>
+<pre><code>die_usage() { usage; exit 2; } <span class="c"># every bad-argument path ends here</span>
+...
+    if [[ -e $AGENT_TMP/pending ]]; then
+...
+        exit 4 <span class="c"># login only: a device code was already shown</span></code></pre>
+</figure>
+<h3>Agent internals (not called directly)</h3>
+<div class="scroll"><table><thead><tr><th>File</th><th>Role</th><th>Exit / interface</th></tr></thead><tbody>
+<tr><td><code>agents/admit.sh</code></td><td><code>admit_bot ROOM PUBKEY [NAME]</code>: steps 9&ndash;11; owner key read from file per <code>buzz</code> call, output redacted (24-char window)</td><td>0; 2 bad input/key/call; 3 refused room</td></tr>
+<tr><td><code>agents/check.sh</code></td><td>containment check; host <code>container inspect</code> authoritative, <code>probe.mjs</code> secondary; refuses a stale probe copy</td><td>0 / 1 / 2</td></tr>
+<tr><td><code>agents/openclaw/runspec.sh</code></td><td><code>openclaw_run_args NAME CADDY_IP</code>: prints the run vector; parses <code>OPENCLAW_IMAGE</code></td><td>2 bad name/IP; 1 config</td></tr>
+<tr><td><code>agents/openclaw/generate.sh</code></td><td><code>generate.sh NAME ROOM_UUID</code>: writes <code>config/openclaw.json</code>, <code>supervisor.mjs</code>, <code>probe.mjs</code>, <code>ca/root.crt</code>; keeps the Gateway token</td><td>2 args; 1 refusal</td></tr>
+<tr><td><code>agents/openclaw/genkey.mjs</code></td><td><code>node genkey.mjs STATE_DIR</code>: creates <code>secrets/buzz.key</code> once, prints the x-only public key</td><td>2 usage; 1 refusal</td></tr>
+<tr><td><code>agents/openclaw/supervisor.mjs</code></td><td>container entrypoint: forwarder <code>127.0.0.1:8443 &rarr; CADDY_IP:8443</code>, then the Gateway</td><td>64 bad env; 1 cannot listen; 127 cannot spawn; else the Gateway's code</td></tr>
+<tr><td><code>agents/openclaw/probe.mjs</code></td><td>in-container facts as <code>key=value</code></td><td>0; 2 bad target</td></tr>
+<tr><td><code>agents/openclaw/viewer.py</code></td><td><code>viewer.py PORT -- COMMAND…</code>: loopback forwarder, max 32 connections, idle and first-byte timeouts</td><td>0 interrupt; 2 args; 1 bind failed</td></tr>
+<tr><td><code>agents/openclaw/openclaw.seed.json</code>, <code>desktop/Dockerfile</code></td><td>config template; desktop layer recipe</td><td>&mdash;</td></tr>
+<tr><td><code>agents/lib/conf.sh</code>, <code>narrate.sh</code>, <code>auth.sh</code>; <code>agents/auth/{subscription,apikey,local}.sh</code></td><td>agent.conf parser (keys <code>runtime auth container room_uuid desired desktop</code>), narration, model-access modules</td><td>&mdash;</td></tr>
+</tbody></table></div>
+
+<h2><code>checks/</code></h2>
+<div class="scroll"><table><thead><tr><th>Script</th><th>Arguments</th><th>What it does</th><th>Exit</th></tr></thead><tbody>
+<tr><td><code>checks/status.sh</code></td><td>none</td><td>Read-only inventory of the 7 service containers (state, network, published ports), Buzz process, managed Claude/Codex versions, endpoints.</td><td>0; 1 inventory unreadable; 2 args</td></tr>
+<tr><td><code>checks/host.sh</code></td><td>none</td><td>arm64, Apple Container version and API, PATH CLI versions vs lock, PATH logins, Buzz app version/signature, managed binaries and their logins. No account identifiers printed.</td><td>0; 1 any fail</td></tr>
+<tr><td><code>checks/subscription.sh</code></td><td><code>[--managed] claude|codex</code></td><td>One synthetic model turn ("1,3,4 8") on PATH or Buzz-managed CLI; refuses Claude credential/provider overrides; classifies auth/limit/network errors. <b>Spends one turn.</b></td><td>0; 1 fail; 2 usage</td></tr>
+<tr><td><code>checks/memory.py</code></td><td><code>[--verify RUN_ID]</code></td><td>GBrain grants: private writes, peer denials, builder shared-write denial, curator promotion with revision, keyword search. <code>--verify</code> rereads after restart.</td><td>0; 1 fail; 2 argparse</td></tr>
+<tr><td><code>checks/trace-smoke.py</code></td><td><code>[TRACE_ID]</code></td><td>Send one synthetic span to <code>127.0.0.1:4318</code> and find it via <code>16686</code>; with an ID, only look it up.</td><td>0 prints the ID; 1 fail</td></tr>
+<tr><td><code>checks/worker-reachability.sh</code></td><td>none</td><td>GBrain <code>/health?deep=1</code> from the Mac and from a uid-1000 Bun container on <code>default</code>.</td><td>0; non-zero on fail</td></tr>
+<tr><td><code>checks/handoff/verify.py</code></td><td><code>ARTIFACT</code></td><td>Byte-exact check of <code>summary.tsv</code> against <code>checks/handoff/events.txt</code>; prints SHA-256.</td><td>0 PASS; 1 FAIL</td></tr>
+<tr><td><code>checks/output.sh</code>, <code>output.py</code></td><td>sourced / imported</td><td><code>report STATUS AREA MESSAGE</code> to stderr.</td><td>&mdash;</td></tr>
+<tr><td><code>checks/test_*</code></td><td>none</td><td>Tests; see <a href="#test-suite">Test suite</a>.</td><td>0 pass</td></tr>
+</tbody></table></div>
+
+<h2><code>config/</code></h2>
+<div class="scroll"><table><thead><tr><th>Script</th><th>Arguments</th><th>What it does</th><th>Exit</th></tr></thead><tbody>
+<tr><td><code>config/buzz/fetch-desktop.sh</code></td><td><code>[DEST] [ARCHIVE]</code></td><td>Stage <code>Buzz.app</code> into <code>DEST</code> (default <code>.local</code>) from the GitHub release or a local archive; SHA-256, codesign, version checks; never replaces an existing app.</td><td>0; 1 if exists or any check fails</td></tr>
+<tr><td><code>config/buzz/relay-trust.sh</code></td><td>sourced</td><td><code>relay_trust_probe ORIGIN</code> (0 trusted, 60 untrusted issuer, 1 other); <code>relay_trust_install_needed ORIGIN CERT KEYCHAIN</code>.</td><td>see left</td></tr>
+<tr><td><code>config/buzz/runtime.sh</code></td><td>sourced</td><td><code>managed_binary claude|codex</code>, <code>claude_plan</code>, <code>codex_plan</code> (login checks).</td><td>&mdash;</td></tr>
+<tr><td><code>config/buzz/README.md</code></td><td>&mdash;</td><td>Native pair setup, trust test, Claude login diagnosis, memory via shell.</td><td>&mdash;</td></tr>
+<tr><td><code>config/gbrain/call</code></td><td><code>TOOL</code>, JSON object on stdin, <code>ROLE_TOKEN_FILE</code> set</td><td>One MCP <code>tools/call</code> to <code>GBRAIN_URL</code> (loopback only, default <code>http://127.0.0.1:3131/mcp</code>), bearer from the file via curl <code>--variable</code> (never on argv).</td><td>2 usage/bad URL; 1 unreadable token; curl's codes</td></tr>
+<tr><td><code>config/gbrain/provision.sh</code></td><td><code>CREDENTIAL_DIR</code> (in-container)</td><td>Run by <code>service provision</code> inside a one-shot: init PGLite (no embeddings), keyword-only MCP search, sources, members, four grants, <code>ready</code> marker.</td><td>non-zero on refusal</td></tr>
+</tbody></table></div>
+
+<h2><code>infra/apple-container/</code></h2>
+<div class="scroll"><table><thead><tr><th>Script</th><th>Subcommands</th><th>What it does</th><th>Exit</th></tr></thead><tbody>
+<tr><td><code>relay/relay.sh</code></td><td><code>init-new</code> &middot; <code>init HEX</code> &middot; <code>up</code> &middot; <code>down</code> &middot; <code>check</code> &middot; <code>status</code> &middot; <code>logs pg|redis|silo|relay|tls</code></td><td>Owner bootstrap, the five-container stack, TLS checks. Details: <a href="infrastructure.html">infrastructure</a>.</td><td>0; 1 any refusal or bad usage</td></tr>
+<tr><td><code>relay/test-init.sh</code></td><td>none</td><td>Regression test: a failed install leaves no private draft and keeps the winning <code>relay.env</code>; result mode 0600.</td><td>0 pass</td></tr>
+<tr><td><code>relay/Caddyfile</code>, <code>relay/images.lock</code>, <code>relay/README.md</code></td><td>&mdash;</td><td>Caddy config; relay-stack image digests and nak pin; relay runbook incl. teardown.</td><td>&mdash;</td></tr>
+<tr><td><code>memory/service</code></td><td><code>build</code> &middot; <code>provision</code> &middot; <code>start</code> &middot; <code>stop</code> &middot; <code>status</code> &middot; <code>logs</code> &middot; <code>backup</code> &middot; <code>restore-check ARCHIVE RUN_ID</code></td><td>GBrain image build (pinned commit, Rosetta fallback), provisioning, lifecycle, backup, isolated restore check. <code>provision</code>/<code>backup</code> require the service stopped.</td><td>2 usage or bad <code>HIVEYARD_PRIVATE_DIR</code>; 1 refusal</td></tr>
+<tr><td><code>service-state.sh</code></td><td>sourced</td><td><code>read_service</code> (ownership and exclusive volume check), <code>replace_service</code>.</td><td>&mdash;</td></tr>
+</tbody></table></div>
+
+<h2><code>examples/</code></h2>
+<div class="scroll"><table><thead><tr><th>Script</th><th>Arguments</th><th>What it does</th><th>Exit</th></tr></thead><tbody>
+<tr><td><code>examples/handoff/rehearse.sh</code></td><td>none</td><td>Offline: plays a headerless draft (must be rejected) and the revision (accepted) through <code>verify.py</code>.</td><td>0; 1</td></tr>
+<tr><td><code>examples/handoff/lab.sh</code></td><td>none</td><td>Create <code>.local/handoff/planning</code> and a detached git worktree <code>.local/handoff/builder</code> (writes to the repo's git metadata).</td><td>0</td></tr>
+<tr><td><code>examples/memory/preflight.sh</code></td><td><code>[--smoke]</code></td><td>GBrain health, <code>whoami</code> for coordinator, builder, shared-curator; <code>--smoke</code> then runs <code>checks/memory.py</code>.</td><td>0; 1; 2 usage</td></tr>
+<tr><td><code>examples/memory/promote.sh</code></td><td><code>--slug notes/NAME --fact TEXT --evidence TEXT [--expected-revision REV]</code></td><td>Curator write to <code>shared-core</code> with a fresh request ID, waits for a committed receipt, reads back with the builder's grant, prints lines to post.</td><td>0; 1; 2 usage</td></tr>
+<tr><td><code>examples/memory/selftest.sh</code></td><td>none</td><td>Runs preflight/promote/call against <code>test/mock_gbrain.py</code>; no containers or credentials.</td><td>0; 1</td></tr>
+<tr><td><code>examples/memory/lib.sh</code>, <code>test/mock_gbrain.py</code>; <code>prompts.md</code>, <code>README.md</code> in both</td><td>&mdash;</td><td>helpers (<code>decode</code>, <code>rpc</code>, <code>receipt</code>); stand-in server; messages to post; walkthroughs.</td><td>&mdash;</td></tr>
+</tbody></table></div>
+
+<h2><code>observability/</code></h2>
+<div class="scroll"><table><thead><tr><th>File</th><th>Arguments</th><th>What it does</th><th>Exit</th></tr></thead><tbody>
+<tr><td><code>observability/jaeger.sh</code></td><td><code>start|stop|logs|inspect</code></td><td>Lifecycle of <code>hiveyard-jaeger</code>; creates <code>hiveyard-traces</code> and the Badger volume; replaces the container on digest or config change.</td><td>2 usage; else container's</td></tr>
+<tr><td><code>observability/jaeger.yaml</code></td><td>&mdash;</td><td>Jaeger 2.23 config: Badger at <code>/var/lib/jaeger</code>, span TTL 168 h, OTLP gRPC 4317 / HTTP 4318, query 16686.</td><td>&mdash;</td></tr>
+<tr><td><code>observability/claude-traces.env</code></td><td>sourced by start.command</td><td>Claude Code OTLP trace export to <code>127.0.0.1:4318</code>; metrics/logs off; prompt/tool content logging unset.</td><td>&mdash;</td></tr>
+<tr><td><code>observability/codex-traces.toml</code></td><td>merge by hand</td><td><code>[otel]</code> block for the user-level Codex config. <b>Not merged on this Mac</b> (<code>~/.codex/config.toml</code> has no <code>[otel]</code>). <span class="tag v">verified</span></td><td>&mdash;</td></tr>
+<tr><td><code>observability/transcript-ref.py</code></td><td><code>TRANSCRIPT LINE</code></td><td>Index one JSONL record (session, line, SHA-256, routing) without copying content.</td><td>0; 1 no complete record</td></tr>
+</tbody></table></div>
+<p>Also in the repo: <code>roles/{coordinator,builder,curator,reviewer}.md</code> (agent instructions), <code>docs/</code> (acceptance, memory, agents, design/spike/plan), <code>site/</code> (GitHub Pages copy), <code>versions.lock</code>, <code>LICENSE</code>. <code>INSTRUCT_CODEX.md</code> is an untracked review note, not part of the repo.</p>
+<p class="src">hiveyard; start.command; stop.command; agents/agent; agents/*.sh; agents/openclaw/*; checks/*; config/**; infra/apple-container/**; examples/**; observability/*; git status</p>
+
+<h2>Host files and directories</h2>
+<div class="scroll"><table><thead><tr><th>Path</th><th>Mode here</th><th>Owner (writer)</th><th>Contents</th></tr></thead><tbody>
+<tr><td><code>&lt;repo&gt;</code> (<code>~/experiments/hiveyard</code> here)</td><td>0755</td><td>you / git</td><td>scripts, docs; <code>.gitignore</code> excludes <code>.local/ .private/ .env* relay.env *.token *.pem *.key *.jsonl *.gbrain-backup auth.json</code></td></tr>
+<tr><td><code>&lt;repo&gt;/.local/Buzz.app</code></td><td>0755</td><td>fetch-desktop.sh</td><td>Buzz 1.0.6 (<code>xyz.block.buzz.desktop</code>); CLIs in <code>Contents/Resources/bin/</code>: <code>buzz</code>, <code>buzz-agent-command</code>, <code>goose-acp</code></td></tr>
+<tr><td><code>&lt;repo&gt;/.local/handoff/</code></td><td>0755</td><td>lab.sh</td><td><code>builder/</code> worktree, <code>planning/</code></td></tr>
+<tr><td><code>~/.local/state/hiveyard/</code>, <code>…/relay/</code></td><td>0700, 0700</td><td>relay.sh</td><td><code>relay.env</code> 0600, <code>owner-key.txt</code> 0600, <code>root.crt</code> 0644</td></tr>
+<tr><td><code>~/.hiveyard/</code>, <code>agents/</code>, <code>agents/openclaw/</code></td><td>0700</td><td>agents/agent, memory/service</td><td><code>agent.conf</code> 0600; <code>config/</code> 0700 (<code>openclaw.json</code>, <code>genkey.mjs</code>, <code>supervisor.mjs</code>, <code>probe.mjs</code>, all 0600); <code>ca/root.crt</code> 0600; <code>workspace/</code> 0700; <code>setup.log</code>, <code>desktop-build.log</code> 0600. Absent here: <code>gbrain/</code>, <code>backups/gbrain/</code>, <code>gbrain-*.digest</code>, <code>gbrain-build.*</code></td></tr>
+<tr><td><code>~/Library/Application Support/com.apple.container/</code></td><td>0755</td><td>Apple Container</td><td><code>volumes/NAME/volume.img</code>, <code>containers/</code>, <code>networks/</code>, <code>content/</code> (images), <code>kernels/</code>, <code>state.json</code></td></tr>
+<tr><td><code>~/.config/container/config.toml</code></td><td>0600</td><td>memory/service build</td><td><code>[build] rosetta = false</code></td></tr>
+<tr><td><code>~/Library/Application Support/Buzz/</code></td><td>0755</td><td>Buzz</td><td><code>claude-code/{current,2.1.332/}</code>, <code>codex/{current,0.172.0/}</code>, <code>codex-home/</code> (0700; sessions, sqlite state; symlinks <code>auth.json</code>, <code>config.toml</code>, <code>AGENTS.md</code>, <code>rules</code>, <code>skills</code> &rarr; <code>~/.codex/</code>)</td></tr>
+<tr><td><code>~/Library/Application Support/xyz.block.buzz.desktop/</code></td><td>0755</td><td>Buzz</td><td><code>profiles/default/registry.json</code>, <code>agents/identities.json</code>, <code>agents/state/*</code>, <code>agents/hosts/*</code>; WebKit data in <code>~/Library/WebKit/xyz.block.buzz.desktop</code></td></tr>
+<tr><td><code>~/.claude/</code></td><td>0755 (<code>projects/</code> 0700)</td><td>Claude Code</td><td>session transcripts (<code>projects/</code>), settings</td></tr>
+<tr><td><code>~/.codex/</code></td><td>0755</td><td>Codex</td><td><code>auth.json</code> 0600 (ChatGPT login), <code>config.toml</code> 0600, sessions</td></tr>
+<tr><td><code>~/Library/Keychains/login.keychain-db</code></td><td>&mdash;</td><td>start.command</td><td>relay CA trust (SSL, <code>localhost</code>); likely Claude Code's login <span class="tag i">inferred</span></td></tr>
+</tbody></table></div>
+<div class="note"><p>The repo's site and README say the Buzz profile is in <code>~/Library/Application Support/Buzz</code>. On this Mac that folder holds the managed runtimes and Codex home; the desktop profile itself is <code>~/Library/Application Support/xyz.block.buzz.desktop</code>. <span class="tag v">verified</span> listing; roles of files inside <span class="tag i">inferred</span></p></div>
+<p class="src">stat -f %Sp of each path; ls -la (names only); site/reference.html "Where state lives"</p>
+
+<h2>Ports</h2>
+<h3>Host side (all on 127.0.0.1)</h3>
+<div class="scroll"><table><thead><tr><th>Port</th><th>Target</th><th>Held by</th><th>State here</th></tr></thead><tbody>
+<tr><td>8443/tcp</td><td>Caddy <code>hiveyard-buzz-tls:8443</code></td><td>Apple Container (<code>container-runtime-linux</code>)</td><td>listening <span class="tag v">verified</span></td></tr>
+<tr><td>3131/tcp</td><td>GBrain <code>hiveyard-gbrain:3131</code> (<code>/mcp</code>, <code>/health</code>)</td><td>Apple Container</td><td>not listening (absent)</td></tr>
+<tr><td>4317/tcp</td><td>Jaeger OTLP gRPC</td><td>Apple Container</td><td>not listening (absent)</td></tr>
+<tr><td>4318/tcp</td><td>Jaeger OTLP HTTP</td><td>Apple Container</td><td><b>held by Docker Desktop (<code>narad-api-1</code>)</b> <span class="tag v">verified</span></td></tr>
+<tr><td>16686/tcp</td><td>Jaeger UI and query API</td><td>Apple Container</td><td>not listening (absent)</td></tr>
+<tr><td>18789/tcp (or <code>--port N</code>)</td><td>OpenClaw Gateway via <code>container exec</code></td><td><code>viewer.py</code> during <code>agent view</code></td><td>not listening now</td></tr>
+<tr><td>64874/tcp (OS-chosen, new at every Buzz launch)</td><td>Buzz local credential provider <code>/v1</code> (the harness <code>buzz</code> CLI acts as its agent with the per-process token in <code>BUZZ_CREDENTIAL_PROVIDER</code>)</td><td>Buzz desktop</td><td>listening <span class="tag v">verified</span> (lsof; <code>~/.buzz-foundation/credential-providers/xyz.block.buzz.desktop.json</code>)</td></tr>
+<tr><td>64873/tcp (OS-chosen, new at every Buzz launch)</td><td>Buzz plugin host MCP server (Streamable HTTP, bearer) <span class="tag i">inferred</span></td><td>Buzz desktop</td><td>listening <span class="tag v">verified</span>; role inferred. See <a href="ports-flows.html">Ports, flows &amp; exports</a></td></tr>
+</tbody></table></div>
+<h3>Container side</h3>
+<div class="scroll"><table><thead><tr><th>Container</th><th>Port</th><th>Purpose</th><th>Reachable from</th></tr></thead><tbody>
+<tr><td>hiveyard-buzz-pg</td><td>5432</td><td>Postgres</td><td><code>hiveyard-buzz</code> members, the Mac (gateway) <span class="tag v">verified</span> (<code>nc -z</code> from the Mac to every relay-stack port below)</td></tr>
+<tr><td>hiveyard-buzz-redis</td><td>6379</td><td>Redis (password)</td><td>same</td></tr>
+<tr><td>hiveyard-buzz-silo</td><td>9000, 9001</td><td>S3 API; web console (listening: log and HTTP 200)</td><td>same</td></tr>
+<tr><td>hiveyard-buzz-relay</td><td>3000, 8080, 9102</td><td>relay WS/HTTP (plain); readiness; Prometheus <code>/metrics</code> (no auth, nothing scrapes it)</td><td>same (OpenClaw check measured 3000 reachable; 8080 and 9102 answered HTTP 200 to the agent)</td></tr>
+<tr><td>hiveyard-buzz-tls</td><td>8443/tcp, 8443/udp; <code>localhost:2019</code></td><td>TLS front door (HTTP/3 enabled on UDP, not published); Caddy admin API on the VM loopback only</td><td>same + Mac loopback publish (tcp only); 2019 refused from outside the VM</td></tr>
+<tr><td>hiveyard-gbrain</td><td>3131</td><td>GBrain HTTP</td><td><code>default</code> network members (incl. OpenClaw) + loopback publish</td></tr>
+<tr><td>hiveyard-jaeger</td><td>4317, 4318, 16686</td><td>OTLP, UI</td><td><code>hiveyard-traces</code> members + loopback publish</td></tr>
+<tr><td>hiveyard-agent-openclaw</td><td>127.0.0.1:8443, 127.0.0.1:18789, 127.0.0.1:40527 (+ ::1)</td><td>forwarder to Caddy; Gateway; Xtigervnc (VNC of the managed desktop; port chosen per session) <span class="tag v">verified</span> (process and socket inode)</td><td>inside the VM only <span class="tag v">verified</span> <code>/proc/net/tcp</code></td></tr>
+</tbody></table></div>
+
+<h2>Environment variables the scripts read</h2>
+<div class="scroll"><table><thead><tr><th>Variable</th><th>Default</th><th>Read by</th><th>Effect</th></tr></thead><tbody>
+<tr><td><code>HIVEYARD_RELAY_STATE</code></td><td><code>${XDG_STATE_HOME:-~/.local/state}/hiveyard/relay</code></td><td>relay.sh, start.command, status.sh, admit.sh, generate.sh, agents/agent</td><td>relay state dir; must be outside the checkout</td></tr>
+<tr><td><code>XDG_STATE_HOME</code></td><td><code>~/.local/state</code></td><td>same</td><td>base of the above</td></tr>
+<tr><td><code>HIVEYARD_PRIVATE_DIR</code></td><td><code>~/.hiveyard</code></td><td>memory/service, memory.py, examples/memory, agents/*</td><td>GBrain credentials/backups, agent dirs; absolute, outside (and not above) the checkout, no <code>, = . ..</code></td></tr>
+<tr><td><code>HIVEYARD_RELAY_HOST</code></td><td><code>localhost</code></td><td>relay.sh <code>init</code> only</td><td>certificate name and public URLs; fixed in <code>relay.env</code> afterwards; agents require <code>localhost</code></td></tr>
+<tr><td><code>HIVEYARD_NAK</code></td><td>download</td><td>relay.sh <code>init-new</code></td><td>use a local <code>nak</code> binary (same checksum)</td></tr>
+<tr><td><code>BUZZ_APP</code></td><td><code>&lt;repo&gt;/.local/Buzz.app</code></td><td>start.command, hiveyard doctor, host.sh, admit.sh</td><td>which Buzz bundle to open/check</td></tr>
+<tr><td><code>BUZZ_BIN</code></td><td><code>$BUZZ_APP/Contents/Resources/bin/buzz</code></td><td>admit.sh</td><td>Buzz CLI used for owner-signed steps</td></tr>
+<tr><td><code>BUZZ_PRIVATE_KEY</code>, <code>BUZZ_RELAY_URL</code></td><td>unset</td><td>buzz CLI</td><td><code>agents/agent</code> unsets the key at start; <code>admit.sh</code> sets both only as a prefix to one <code>buzz</code> call (URL fixed <code>https://localhost:8443</code>)</td></tr>
+<tr><td><code>ROLE_TOKEN_FILE</code></td><td>required</td><td>config/gbrain/call</td><td>bearer file of the calling role</td></tr>
+<tr><td><code>GBRAIN_URL</code></td><td><code>http://127.0.0.1:3131/mcp</code></td><td>call, examples/memory</td><td>tests only; loopback enforced</td></tr>
+<tr><td><code>XDG_CONFIG_HOME</code></td><td><code>~/.config</code></td><td>memory/service build</td><td>where the Rosetta fix is written</td></tr>
+<tr><td><code>TMPDIR</code></td><td>system</td><td>subscription.sh, rehearse.sh, selftest.sh</td><td>private scratch dirs</td></tr>
+<tr><td><code>CODEX_HOME</code></td><td>set by subscription.sh/host.sh to <code>…/Buzz/codex-home</code></td><td>managed codex</td><td>use Buzz's Codex home</td></tr>
+<tr><td><code>CLAUDE_CODE_ENABLE_TELEMETRY</code>, <code>CLAUDE_CODE_ENHANCED_TELEMETRY_BETA</code>, <code>OTEL_*</code></td><td>from <code>observability/claude-traces.env</code></td><td>start.command &rarr; <code>open --env</code></td><td>Claude traces to 4318; prompt/tool logging variables passed empty</td></tr>
+<tr><td><code>ANTHROPIC_*</code>, <code>CLAUDE_CODE_OAUTH_TOKEN</code>, <code>CLAUDE_CONFIG_DIR</code>, <code>CLAUDE_CODE_USE_*</code>, <code>CLAUDE_CODE_API_BASE_URL</code></td><td>&mdash;</td><td>subscription.sh</td><td>names reported; credential/provider overrides make the check refuse</td></tr>
+<tr><td><code>SUPERVISOR_*</code></td><td>&mdash;</td><td>supervisor.mjs tests</td><td>stripped by <code>agents/agent</code> so none reaches a container</td></tr>
+<tr><td><code>CONTAINER_DEBUG</code></td><td>&mdash;</td><td><code>container</code> CLI</td><td>debug output</td></tr>
+<tr><td>Inside OpenClaw: <code>HOME=/state</code>, <code>OPENCLAW_STATE_DIR</code>, <code>OPENCLAW_WORKSPACE_DIR</code>, <code>XDG_CACHE_HOME</code>, <code>NODE_EXTRA_CA_CERTS=/ca/root.crt</code>, <code>OPENCLAW_CONFIG_PATH</code>, <code>OPENCLAW_CONFIG_READONLY=1</code>, <code>CADDY_IP</code></td><td>runspec.sh</td><td>the agent VM</td><td>no secret is passed by env</td></tr>
+</tbody></table></div>
+<p class="src">grep of each variable across the repo; runspec.sh; claude-traces.env; container inspect env names</p>
+<figure class="snip src" data-src="start.command:17-19">
+<figcaption><b>Where the state-directory variables are read: each has an override and a default.</b><span class="path">start.command:17-19</span></figcaption>
+<pre><code>state=${HIVEYARD_RELAY_STATE:-${XDG_STATE_HOME:-"$HOME/.local/state"}/hiveyard/relay} <span class="c"># HIVEYARD_RELAY_STATE, else XDG_STATE_HOME, else ~/.local/state</span>
+private=${HIVEYARD_PRIVATE_DIR:-"$HOME/.hiveyard"} <span class="c"># HIVEYARD_PRIVATE_DIR, else ~/.hiveyard</span>
+app=${BUZZ_APP:-"$root/.local/Buzz.app"} <span class="c"># BUZZ_APP, else the checkout's .local/Buzz.app</span></code></pre>
+</figure>
+
+<h2>Pin keys</h2>
+<p><code>versions.lock</code>: <code>APPLE_CONTAINER_VERSION</code>, <code>BUZZ_VERSION</code>, <code>BUZZ_COMMIT</code>*, <code>BUZZ_APP_ARCHIVE_SHA256</code>, <code>BUZZ_CLI_COMMIT</code>*, <code>GBRAIN_VERSION</code>, <code>GBRAIN_COMMIT</code>, <code>BUN_IMAGE</code>, <code>JAEGER_IMAGE</code>, <code>HOST_CLAUDE_VERSION</code>, <code>HOST_CODEX_VERSION</code>, <code>OPENCLAW_IMAGE</code>.<br>
+<code>infra/apple-container/relay/images.lock</code>: <code>BUZZ_DESKTOP_CLI_COMMIT</code>*, <code>BUZZ_RELAY_IMAGE_COMMIT</code>*, <code>BUZZ_RELAY_IMAGE</code>, <code>BUZZ_POSTGRES_IMAGE</code>, <code>BUZZ_REDIS_IMAGE</code>, <code>BUZZ_SILO_IMAGE</code>, <code>BUZZ_MC_IMAGE</code>, <code>BUZZ_CADDY_IMAGE</code>, <code>NAK_VERSION</code>, <code>NAK_SHA256</code>.<br>
+* recorded only; no script reads it. Values and enforcement: <a href="overview.html#version-pinning">overview, Version pinning</a>. <span class="tag v">verified</span></p>
+<figure class="snip src" data-src="infra/apple-container/relay/images.lock:3-13">
+<figcaption><b>The relay stack's image pins: each is a registry reference plus the digest of the arm64 child manifest.</b><span class="path">infra/apple-container/relay/images.lock (selected lines)</span></figcaption>
+<pre><code>BUZZ_RELAY_IMAGE_COMMIT=8f3f4e266a25d8112d687cfbc1d41feeeebcaf59 <span class="c"># recorded only</span>
+BUZZ_RELAY_IMAGE=ghcr.io/block/buzz@sha256:38a4f6d0179ef31731803972a39dead17997744701577f2ec945d0133a70be1c
+BUZZ_POSTGRES_IMAGE=docker.io/library/postgres@sha256:e5f8ac607c7d44a0da3a42712a3e978b75fb1757e9f3e1488cd0cca4dbec76e9
+BUZZ_REDIS_IMAGE=docker.io/library/redis@sha256:52d1ea8a654b10f06af3ecda4e9dbcd035c7868b5c49ee7975de917f81de13db
+BUZZ_SILO_IMAGE=docker.io/pgsty/silo@sha256:1ff329e4507f742a8437f1773d43cf6adb0131477074dd45c770d1a1db19e99c
+BUZZ_MC_IMAGE=docker.io/pgsty/mc@sha256:c44abbbd8f1b31ecfcc3aa71c210645a104c4f6f515baf85be37ab7ca4fb520d
+BUZZ_CADDY_IMAGE=docker.io/library/caddy@sha256:9ee998103a2bc0d4392bbe9738b4069da1562d6920b3cd8088cfd098a8270120
+...
+NAK_VERSION=v0.22.3
+NAK_SHA256=f80e2a219177336a3fa5e676e0448941b8f27ecc1c37dcb732bba5502b3a1358 <span class="c"># checked after download by init-new</span></code></pre>
+</figure>
+
+<h2>Test suite</h2>
+<p>No test was run while writing these docs (read-only brief). Commands are from the files; all run without containers, network or real credentials unless noted. The <code>agents/test</code> suites need macOS (BSD <code>stat -f</code>, <code>nc -G</code>, Bash 3.2) and Node where noted.</p>
+<div class="scroll"><table><thead><tr><th>Run</th><th>Covers</th></tr></thead><tbody>
+<tr><td><code>bash agents/test/test_agent.sh [t_NAME]</code> (file mode is 0644 in git, so it is not directly executable)</td><td>Dispatcher and front door (<code>up</code>, <code>status</code>, <code>down</code>, <code>agent …</code>) with stub <code>container</code>/<code>buzz</code> and recorded fixtures; planted secrets (owner key, <code>SUPERVISOR_*</code>) must not leak. 28 named cases.</td></tr>
+<tr><td><code>agents/test/test_admit.sh</code></td><td>Bot admission: three steps, resume, refusals (<code>project-smoke</code>, foreign room, wrong role), owner-key redaction and withholding. 23 named cases plus more.</td></tr>
+<tr><td><code>agents/test/test_check_eval.sh [t_NAME]</code></td><td>Containment check evaluation, host facts vs the real hardened <code>container inspect</code> fixture and mutations, probe parsers vs <code>/proc</code> fixtures, check.sh end to end with stubs. 36 named cases.</td></tr>
+<tr><td><code>agents/test/test_conf.sh</code></td><td>Agent names, private-dir safety, <code>agent.conf</code> read/write, workspace validation, auth modules.</td></tr>
+<tr><td><code>agents/test/test_generate.sh</code></td><td><code>genkey.mjs</code> (needs <code>node</code>) and <code>generate.sh</code>.</td></tr>
+<tr><td><code>agents/test/test_narrate.sh</code></td><td>Narration numbering, log mirroring, key never printed.</td></tr>
+<tr><td><code>agents/test/test_runspec.sh</code></td><td>The <code>container run</code> vector, IP and name validation, image pin parsing.</td></tr>
+<tr><td><code>agents/test/test_supervisor.sh</code></td><td><code>supervisor.mjs</code> with host <code>node</code>, loopback only.</td></tr>
+<tr><td><code>agents/test/test_viewer.sh</code></td><td><code>viewer.py</code> with <code>cat</code> as the exec command.</td></tr>
+<tr><td><code>agents/test/test_privacy.sh</code></td><td>No tracked file reveals the home path, user name, a virtiofs path hash or a Mac-specific IPv6 ULA (self-test first, then <code>git ls-files</code>).</td></tr>
+<tr><td><code>checks/test_output.sh</code></td><td><code>report</code> prints only to stderr (sh and Python).</td></tr>
+<tr><td><code>checks/test_relay_trust.sh</code></td><td><code>relay_trust_probe</code> outcomes (0/1/60) and when trust is offered, without a keychain.</td></tr>
+<tr><td><code>python3 checks/test_service_reuse.py</code></td><td>GBrain/Jaeger lifecycle decisions (reuse, start, replace, legacy migration, foreign or busy volume) with a fake <code>container</code>.</td></tr>
+<tr><td><code>infra/apple-container/relay/test-init.sh</code></td><td><code>relay.env</code> draft cleanup and preservation.</td></tr>
+<tr><td><code>examples/memory/selftest.sh</code></td><td>Memory example scripts vs a stand-in GBrain.</td></tr>
+<tr><td><code>examples/handoff/rehearse.sh</code></td><td>Handoff verifier rejects a draft, accepts the revision.</td></tr>
+<tr><td><code>./hiveyard agent check openclaw</code> (live)</td><td>Not a unit test: the containment check against the running agent (9 pass, 0 fail, 9 gap, 3 warn on 2026-11-26/27 per docs).</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="agents/test/test_agent.sh:9-10">
+<figcaption><b>How a test file documents its own use: run everything, or name one case.</b><span class="path">agents/test/test_agent.sh:9-10</span></figcaption>
+<pre><code>#   test_agent.sh          run everything
+#   test_agent.sh t_NAME   run one case</code></pre>
+</figure>
+<p>The suite has no single runner. Each file above is its own program; the three that need arguments are run by their header comments: <code>test_agent.sh</code> accepts one case name, and <code>checks/test_service_reuse.py</code> is a <code>unittest</code> module (run it with <code>python3</code>). A loop such as <code>for t in agents/test/test_*.sh checks/test_*.sh; do bash "$t" || break; done</code> is composed from the file list, not run for these docs. <span class="tag i">inferred</span></p>
+<h3>CI workflows (<code>.github/workflows/</code>)</h3>
+<div class="scroll"><table><thead><tr><th>Workflow</th><th>Trigger</th><th>Runner</th><th>Does</th></tr></thead><tbody>
+<tr><td><code>examples.yml</code> "Examples"</td><td>push to <code>main</code>, any pull request</td><td><code>ubuntu-latest</code></td><td><code>bash -n</code> on <code>hiveyard</code>, <code>examples/*/*.sh</code>, <code>config/gbrain/call</code>, <code>checks/*.sh</code>, <code>agents/**</code> scripts and stubs; then <code>examples/handoff/rehearse.sh</code> and <code>examples/memory/selftest.sh</code>. Actions pinned by commit SHA.</td></tr>
+<tr><td><code>pages.yml</code> "Docs site"</td><td>push to <code>main</code> touching <code>site/**</code> or the workflow; manual</td><td><code>ubuntu-latest</code></td><td>Publishes <code>site/</code> to GitHub Pages.</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src=".github/workflows/examples.yml:5-30">
+<figcaption><b>The only CI that checks code: syntax-check every shell script on Ubuntu, then run the two offline examples.</b><span class="path">.github/workflows/examples.yml:5-30 (selected lines)</span></figcaption>
+<pre><code>on:
+  push:
+    branches: [main]
+  pull_request:
+...
+      - name: Shell syntax
+        run: |
+          for f in hiveyard examples/*/*.sh config/gbrain/call checks/*.sh \
+            agents/agent agents/*.sh agents/lib/*.sh agents/openclaw/*.sh agents/auth/*.sh \
+            agents/test/*.sh agents/test/stubs/*; do
+            bash -n "$f" <span class="c"># parse only: nothing is executed</span>
+          done
+      - name: Handoff rehearsal
+        run: examples/handoff/rehearse.sh <span class="c"># needs no Mac, containers or credentials</span>
+      - name: Memory scripts against a stand-in service
+        run: examples/memory/selftest.sh</code></pre>
+</figure>
+<p>Not in CI: every <code>agents/test/*</code> suite (macOS-only), <code>checks/test_*</code>, <code>test_service_reuse.py</code>, <code>test-init.sh</code>; and no syntax check for <code>start.command</code>, <code>stop.command</code>, <code>relay.sh</code>, <code>memory/service</code>, <code>jaeger.sh</code> or <code>config/buzz/*.sh</code>. <span class="tag v">verified</span></p>
+<p class="src">.github/workflows/examples.yml; .github/workflows/pages.yml; headers of each test file; grep -c '^t_' per file</p>
+
+<h2>Glossary</h2>
+<div class="scroll"><table><thead><tr><th>Term</th><th>Meaning here</th></tr></thead><tbody>
+<tr><td>Buzz</td><td>Block's Nostr-based team chat (<code>block/buzz-app</code> desktop 1.0.6, <code>block/buzz</code> relay). See <a href="buzz-auth.html">buzz-auth</a>, <a href="buzz-agents.html">buzz-agents</a>.</td></tr>
+<tr><td>Relay / community</td><td>The self-hosted Buzz server (<code>hiveyard-buzz-relay</code> behind Caddy) at <code>https://localhost:8443</code>; one community per relay here.</td></tr>
+<tr><td>Room / channel</td><td>A Buzz channel; <code>project-smoke</code> for the native pair, <code>containment-lab</code> for OpenClaw. Private, members only.</td></tr>
+<tr><td>Owner key</td><td>Nostr private key of the relay owner (<code>owner-key.txt</code>, nsec form); public half is <code>RELAY_OWNER_PUBKEY</code>.</td></tr>
+<tr><td>NIP-11 / NIP-29 / NIP-42 / NIP-43 / NIP-OA</td><td>Nostr specs: relay info document; relay-based groups; client AUTH; relay access; owner attestation (Buzz's agent credential, the <code>authTag</code>).</td></tr>
+<tr><td>Harness</td><td>The agent runtime Buzz drives: <code>claude-code</code>, <code>codex</code>, <code>goose</code>, <code>pi</code> are bundled; Hiveyard uses Claude Code and Codex. See the four agent-type pages.</td></tr>
+<tr><td>Managed runtime</td><td>The harness binary Buzz installs and updates under <code>~/Library/Application Support/Buzz/</code>, distinct from the PATH CLI.</td></tr>
+<tr><td>ACP</td><td>Agent Client Protocol. Buzz ships <code>goose-acp</code>; stage 3 plans a Pi adapter over the official <code>buzz-acp</code> harness. <span class="tag d">design</span></td></tr>
+<tr><td>Coordinator / builder / reviewer / curator</td><td>Roles from <code>roles/*.md</code>: Claude plans and reviews, Codex builds, a curator writes shared memory with a curator credential.</td></tr>
+<tr><td>GBrain</td><td>Memory server (<code>garrytan/gbrain</code>) on one PGLite volume, MCP over HTTP. <a href="gbrain.html">GBrain</a>.</td></tr>
+<tr><td>Source</td><td>A GBrain namespace: <code>agent-coordinator</code>, <code>agent-builder</code>, <code>shared-core</code>, <code>project-smoke</code>.</td></tr>
+<tr><td>Grant / token</td><td>A GBrain bearer credential scoped to sources and operations (<code>coordinator.token</code>, <code>builder.token</code>, <code>shared-curator.token</code>, <code>project-curator.token</code>).</td></tr>
+<tr><td>Promotion / receipt</td><td>Curated write into a shared source; the write's state record (<code>queued running recovering committed</code>) looked up by request ID.</td></tr>
+<tr><td>Jaeger / Badger / OTLP</td><td>Trace store; its on-disk KV store (7-day TTL); OpenTelemetry wire protocol (4317 gRPC, 4318 HTTP).</td></tr>
+<tr><td>Silo / mc</td><td><code>pgsty/silo</code>, the S3-compatible object store (MinIO-style); <code>pgsty/mc</code>, its client used once to create the bucket.</td></tr>
+<tr><td>Caddy / <code>tls internal</code></td><td>Web server terminating TLS; its built-in local CA that issues the <code>localhost</code> certificate.</td></tr>
+<tr><td><code>root.crt</code></td><td>Public certificate of Caddy's local CA, exported to the relay state dir and trusted in the login keychain.</td></tr>
+<tr><td>Apple Container</td><td>Apple's container runtime for macOS: one lightweight Linux VM per container, <code>container</code> CLI 1.3.1.</td></tr>
+<tr><td>vmnet / <code>nat</code> / <code>hostOnly</code></td><td>macOS virtual networking; <code>default</code> has NAT to the internet; <code>--internal</code> networks are host-only (Mac + members, no route out).</td></tr>
+<tr><td>Volume / bind mount</td><td>Named ext4 image file (single-attach while running); virtiofs share of a Mac folder.</td></tr>
+<tr><td>BuildKit / Rosetta</td><td>Apple's image-builder VM (<code>buildkit</code>); x86 translation, disabled for builds here.</td></tr>
+<tr><td>Stage 1 / 2 / 3</td><td>Containment plan: hardened container (exists, not network-contained) / allow-list egress gateway / Pi via <code>buzz-acp</code>. Later: Hermes.</td></tr>
+<tr><td>Gap / containment check / probe</td><td>A non-enforced claim reported honestly; <code>./hiveyard agent check</code>; its in-container fact collector <code>probe.mjs</code>.</td></tr>
+<tr><td>Supervisor / forwarder</td><td><code>supervisor.mjs</code>: OpenClaw's entrypoint, forwarding <code>127.0.0.1:8443</code> to Caddy.</td></tr>
+<tr><td>Gateway / Control UI</td><td>OpenClaw's agent server (loopback port 18789) and its web UI, reached with <code>agent view</code>.</td></tr>
+<tr><td>Desired state / stale target</td><td><code>desired=running|stopped</code> in <code>agent.conf</code>; an agent whose recorded Caddy IP no longer matches.</td></tr>
+<tr><td>Upstream label</td><td><code>org.hiveyard.upstream</code>: the peer IPs a container was started against.</td></tr>
+<tr><td>nak</td><td><code>fiatjaf/nak</code>, the Nostr CLI used once to generate the owner key.</td></tr>
+<tr><td>Acceptance record</td><td><code>docs/acceptance.md</code>: evidence table for the milestone.</td></tr>
+</tbody></table></div>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>None of the test scripts was run for this page; pass/fail status today is <span class="tag u">unknown</span>. Running the list above on the Mac would settle it.</li>
+<li>Exit codes of <code>checks/worker-reachability.sh</code> and <code>jaeger.sh start</code> failures come from <code>set -e</code> and the <code>container</code> CLI; exact values not documented.</li>
+<li>The loopback port 40527 inside the OpenClaw VM is Xtigervnc, the managed desktop's VNC server (resolved; see <a href="ports-flows.html">Ports, flows &amp; exports</a>).</li>
+<li>Which keychain items Claude Code and Buzz create was not checked (keychain reads are out of bounds).</li>
+<li>The roles of individual files under <code>xyz.block.buzz.desktop/agents/</code> are inferred from names only.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenClaw: container, mounts and network | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>OpenClaw: container, mounts &amp; network</h1>
+<p class="lede">The exact VM and container specification of the live OpenClaw agent, every mount and what it allows, the network path and what else it can reach, what is exposed outside and inside, and every row of the containment check in plain words. Values were compared with a live <code>container inspect</code> on 2026-11-27.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note bad"><p><strong>Stage 1 is a hardened container, not a network-contained one.</strong> Read-only root, no capabilities, non-root user, declared mounts and a read-only config are enforced and observed. Open internet egress, shared networks with the relay stack, a general (not room-limited) relay identity and usable credentials are <em>not</em> limited. Do not describe this agent as isolated, sandboxed or safe against a hostile agent. <span class="tag v">verified</span> <code>docs/agents.md</code>, check output below</p></div>
+
+<h2 id="spec">What is the VM / container specification?</h2>
+<p>Hiveyard builds the <code>container run</code> argument list in <code>agents/openclaw/runspec.sh</code> (a pure function: it reads <code>agent.conf</code> and <code>versions.lock</code> and prints). <code>agent start</code> adds <code>--detach</code> and runs it. Live values come from <code>container inspect hiveyard-agent-openclaw</code>.</p>
+<figure class="snip src" data-src="agents/openclaw/runspec.sh:120-148">
+<figcaption><b>The complete argument list that starts the agent: one hardened VM, two networks, three Mac folders plus a state volume.</b><span class="path">agents/openclaw/runspec.sh:120-148</span></figcaption>
+<pre><code>        run \
+        --name "$container" \
+        --label "org.hiveyard.upstream=$ip" \
+        --label "org.hiveyard.service=$container" \
+        --platform linux/arm64 \
+        --read-only \
+        --cap-drop ALL \
+        --user "$OPENCLAW_RUN_USER" \
+        --memory 4g \
+        --cpus 2 \
+        --tmpfs /tmp \
+        --init \
+        --network default \
+        --network hiveyard-buzz \
+        -v "hiveyard-$name-state:/state" \
+        --mount "type=bind,source=$dir/workspace,target=/workspace" \
+        --mount "type=bind,source=$dir/config,target=/config,readonly" \
+        --mount "type=bind,source=$dir/ca,target=/ca,readonly" \
+        -e HOME=/state \
+        -e OPENCLAW_STATE_DIR=/state \
+        -e OPENCLAW_WORKSPACE_DIR=/workspace \
+        -e XDG_CACHE_HOME=/state/.cache \
+        -e NODE_EXTRA_CA_CERTS=/ca/root.crt \
+        -e OPENCLAW_CONFIG_PATH=/config/openclaw.json \
+        -e OPENCLAW_CONFIG_READONLY=1 \
+        -e "CADDY_IP=$ip" \
+        --entrypoint node \
+        "$image" \
+        "$OPENCLAW_SUPERVISOR"  <span class="c"># the supervisor script is the entrypoint payload</span></code></pre>
+</figure>
+<div class="scroll"><table><thead><tr><th>Property</th><th>Spec (runspec.sh)</th><th>Live (<code>inspect</code> or inside)</th></tr></thead><tbody>
+<tr><td>Container name / id</td><td><code>hiveyard-agent-NAME</code></td><td><code>hiveyard-agent-openclaw</code>, state running since 2026-11-27T19:41:51Z <span class="tag v">verified</span></td></tr>
+<tr><td>Image</td><td>base: <code>OPENCLAW_IMAGE</code> from <code>versions.lock</code>: <code>ghcr.io/openclaw/openclaw@sha256:7cea6a3dbb9a8175155b55997f3d0c4c1f715f71721374b1e06a20e4e5536095</code> (tag <code>latest-browser</code>, release 2026.11.10). With <code>desktop=yes</code>: local layer <code>hiveyard-openclaw-desktop:&lt;12 hex&gt;</code></td><td>Running the <strong>desktop layer</strong> <code>hiveyard-openclaw-desktop:a778910715ed</code>, index digest <code>sha256:6c6f1af2504f3e04e4fccc1c1200b8c7569f2c0d9e7acd91c0a29fa684adfc69</code>. <code>agent status</code> shows <code>sha256:6c6f1af2504f</code> and no mismatch warning. <span class="tag v">verified</span></td></tr>
+<tr><td>Platform</td><td><code>--platform linux/arm64</code></td><td><code>linux / arm64 / v8</code>, guest kernel 6.18.35, Debian 13 userland, no Rosetta, no nested virtualization <span class="tag v">verified</span></td></tr>
+<tr><td>Memory</td><td><code>--memory 4g</code></td><td><code>memoryInBytes 4294967296</code>; inside, <code>/sys/fs/cgroup/memory.max</code> = 4294967296 and <code>MemTotal</code> 4144916 kB; no swap. Live use at reading: 2.12 GiB (desktop running). <span class="tag v">verified</span></td></tr>
+<tr><td>CPUs</td><td><code>--cpus 2</code></td><td><code>cpus 2</code>, <code>cpuOverhead 1</code>; inside, <code>cpu.max</code> = <code>200000 100000</code> (2 CPUs) while <code>nproc</code> shows 3 (the VM has one extra vCPU). <span class="tag v">verified</span></td></tr>
+<tr><td>User</td><td><code>--user 1000:1000</code></td><td><code>1000:1000</code> (<code>node</code>); PID 1 uid 1000; no process with uid 0 <span class="tag v">verified</span></td></tr>
+<tr><td>Root filesystem</td><td><code>--read-only</code></td><td><code>readOnly true</code>; <code>/</code> is <code>/dev/vdb</code> ext4, mounted <code>ro</code>; writes to <code>/usr</code> fail "Read-only file system" <span class="tag v">verified</span></td></tr>
+<tr><td>Capabilities</td><td><code>--cap-drop ALL</code></td><td><code>capDrop ["ALL"]</code>, <code>capAdd []</code>; <code>CapBnd</code> all zeros. <code>NoNewPrivs</code> is 0 (Apple Container cannot set it) <span class="tag v">verified</span></td></tr>
+<tr><td>tmpfs</td><td><code>--tmpfs /tmp</code></td><td>tmpfs <code>/tmp</code>, 2.0 GB, <code>rw</code>; gone at every restart <span class="tag v">verified</span></td></tr>
+<tr><td>Init</td><td><code>--init</code></td><td><code>useInit true</code>; PID 1 is <code>/.cz-init -- node /config/supervisor.mjs</code> (Apple's <code>vminitd</code>) <span class="tag v">verified</span></td></tr>
+<tr><td>Entrypoint</td><td><code>--entrypoint node</code> with <code>/config/supervisor.mjs</code></td><td>same; working directory <code>/app</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Labels</td><td><code>org.hiveyard.service=hiveyard-agent-NAME</code> (marks "ours": a container without it is "foreign" and never touched); <code>org.hiveyard.upstream=&lt;Caddy IP&gt;</code> (where the forwarder points)</td><td><code>service=hiveyard-agent-openclaw</code>, <code>upstream=192.168.128.8</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Networks</td><td><code>--network default --network hiveyard-buzz</code> (order matters)</td><td><code>default</code> 192.168.64.31/24 and <code>hiveyard-buzz</code> 192.168.128.24/24, MTU 1280, hostname <code>hiveyard-agent-openclaw</code> on both <span class="tag v">verified</span></td></tr>
+<tr><td>Published ports / sockets</td><td>none</td><td><code>publishedPorts []</code>, <code>publishedSockets []</code>, <code>ssh false</code>, <code>virtualization false</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Restart policy</td><td>none passed</td><td>none. Hiveyard restarts it through <code>./hiveyard up</code> (<code>start-desired</code>) when <code>agent.conf</code> says <code>desired=running</code>. <span class="tag v">verified</span> source</td></tr>
+<tr><td>Environment</td><td>see <a href="openclaw.html#configuration">configuration</a></td><td>also image defaults: <code>NODE_ENV=production</code>, <code>PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright</code>, <code>MALLOC_ARENA_MAX=2</code> <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+
+<h3>How the numbers are enforced</h3>
+<p>Apple Container runs <strong>each container in its own lightweight Linux VM</strong> (Virtualization framework), so the container is not a namespace on a shared kernel as with Docker on Linux. Inside the VM the limits show up as cgroup v2 values at the container's cgroup root: memory 4 GiB and CPU quota 2.0 (read from <code>/sys/fs/cgroup</code>), while the VM itself has about 3.95 GiB of RAM and 3 vCPUs. The read-only root, capability set and user are enforced by the guest runtime (<code>vminitd</code>) and observed by the check from inside <code>/proc</code>. <span class="tag v">verified</span> numbers; <span class="tag i">inferred</span> that cgroups, not hypervisor sizing, are the active limiter (the VM was sized larger than the cgroup limit on CPU, close to it on memory)</p>
+<figure class="snip src" data-src="agents/openclaw/runspec.sh:124-131">
+<figcaption><b>The hardening flags: what makes the container read-only, unprivileged and size-limited.</b><span class="path">agents/openclaw/runspec.sh:124-131</span></figcaption>
+<pre><code>        --platform linux/arm64 \
+        --read-only \
+        --cap-drop ALL \
+        --user "$OPENCLAW_RUN_USER" \
+        --memory 4g \
+        --cpus 2 \
+        --tmpfs /tmp \
+        --init \</code></pre>
+</figure>
+<p>Flag by flag: <code>--read-only</code> makes the root disk read-only; <code>--cap-drop ALL</code> removes every Linux capability; <code>--user</code> runs as uid 1000, not root; <code>--memory 4g</code> and <code>--cpus 2</code> set the VM limits; <code>--tmpfs /tmp</code> gives a memory-backed scratch directory; <code>--init</code> puts Apple's init program at PID 1. <span class="tag v">verified</span> <code>runspec.sh</code>, live <code>inspect</code></p>
+<figure class="snip live" data-src="live">
+<figcaption><b>Check on the host that the VM really has those limits and no published ports.</b><span class="path">run from the repo root; env and mounts not selected</span></figcaption>
+<pre><code>$ container inspect hiveyard-agent-openclaw | jq '.[0].configuration | {readOnly, capDrop, capAdd, useInit, resources, publishedPorts}'
+{
+  "readOnly": true,
+  "capDrop": [
+    "ALL"
+  ],
+  "capAdd": [],
+  "useInit": true,
+  "resources": {
+    "cpuOverhead": 1,
+    "cpus": 2,
+    "memoryInBytes": 4294967296
+  },
+  "publishedPorts": []
+}</code></pre>
+</figure>
+<p class="src">agents/openclaw/runspec.sh; container inspect hiveyard-agent-openclaw; container exec ... cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max, grep MemTotal /proc/meminfo, nproc; versions.lock</p>
+
+<h2 id="mounts">Which folders are shared? Every mount</h2>
+<p><strong>Short answer.</strong> Exactly three folders of this Mac are visible inside the agent: its own <code>workspace</code> (read-write), <code>config</code> (read-only) and <code>ca</code> (read-only), all under <code>~/.hiveyard/agents/openclaw/</code>. A fourth persistent area, <code>/state</code>, is a disk image (a Docker-style named volume) that lives on the Mac as one file but is attached to the VM as a block device, not as a shared folder. Nothing else is shared: not your home folder, not this repo checkout, not the relay state directory or owner key, not the Buzz app, not <code>~/.claude</code> or <code>~/.codex</code>. <span class="tag v">verified</span> <code>container inspect</code> lists five mounts; the check's probe found "no other mount shared from this Mac or from another disk" apart from Apple's own <code>/.cz-init</code> (a file from the VM's own root disk).</p>
+<div class="scroll"><table><thead><tr><th>Target</th><th>Source on the Mac</th><th>Mode</th><th>Kind</th><th>Purpose</th><th>What the agent can do with it</th></tr></thead><tbody>
+<tr><td><code>/workspace</code></td><td><code>~/.hiveyard/agents/openclaw/workspace</code></td><td>rw</td><td>virtiofs bind</td><td>OpenClaw's working directory: persona and memory files, anything it writes</td><td>Read, create, change and delete anything in it; create a <code>.git</code> repo with hooks (already exists). Files it writes appear on the Mac as owned by you. Treat contents as untrusted input to the Mac. <span class="tag v">verified</span></td></tr>
+<tr><td><code>/state</code></td><td>volume <code>hiveyard-openclaw-state</code>, file <code>~/Library/Application Support/com.apple.container/volumes/hiveyard-openclaw-state/volume.img</code></td><td>rw</td><td>ext4 block device (<code>/dev/vdc</code>, 504 GB)</td><td>HOME, bot key, model login, SQLite databases, logs, browser profile, plugin cache</td><td>Everything inside the image; owner uid 1000. It cannot see the Mac side of the file. Survives container recreation; only <code>remove --purge</code> deletes it. <span class="tag v">verified</span></td></tr>
+<tr><td><code>/config</code></td><td><code>~/.hiveyard/agents/openclaw/config</code></td><td>ro</td><td>virtiofs bind</td><td><code>openclaw.json</code>, <code>supervisor.mjs</code>, <code>genkey.mjs</code>, <code>probe.mjs</code></td><td>Read only (it can read the Gateway token in <code>openclaw.json</code>). Writes fail with EROFS (<code>touch /config/x</code> tested). <span class="tag v">verified</span></td></tr>
+<tr><td><code>/ca</code></td><td><code>~/.hiveyard/agents/openclaw/ca</code></td><td>ro</td><td>virtiofs bind</td><td><code>root.crt</code>, the relay's <em>public</em> CA</td><td>Read only; used through <code>NODE_EXTRA_CA_CERTS</code>. <span class="tag v">verified</span></td></tr>
+<tr><td><code>/tmp</code></td><td>none</td><td>rw</td><td>tmpfs, 2 GB</td><td>Scratch: browser bridge socket, desktop VNC password and D-Bus socket, Control UI terminal upload staging</td><td>Read/write; lost on restart; shares RAM with the 4 GiB limit <span class="tag i">inferred</span> (tmpfs is memory-backed). <span class="tag v">verified</span> content names</td></tr>
+<tr><td><code>/.cz-init</code></td><td>none (VM root disk)</td><td>ro</td><td>Apple's init program</td><td>Apple Container's <code>vminitd</code></td><td>Not a Mac folder; the check reports it as <code>warn</code> information. <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<ul>
+<li><strong>Ownership mapping.</strong> virtiofs presents Mac files to the container as owned by the container user, so host modes 0700/0600 are readable and the workspace writable as uid 1000; on the Mac the agent's files show as your user. <span class="tag v">verified</span> spike row 6; <code>stat</code> in container</li>
+<li><strong>Not mounted (by design):</strong> home folder, checkout, <code>~/.local/state/hiveyard/relay</code> (holds <code>owner-key.txt</code> and <code>relay.env</code>), GBrain tokens, container socket. The owner key is used on the host only, in setup steps 10-11. <span class="tag v">verified</span> design, runspec</li>
+<li><strong>The state file's own permissions.</strong> <code>volume.img</code> is mode 0644 and its folders 0755, but <code>~/Library</code> is 0700, so other macOS users cannot reach it; any process of <em>your</em> user can read it, and Time Machine backs it up unless excluded. Apparent size is 549,755,813,888 bytes (512 GiB, sparse); 754 MB were really allocated while ext4 inside reported 170 MB used (freed blocks are not returned). <span class="tag v">verified</span> <code>ls</code>, <code>du</code>, <code>df</code></li>
+<li><strong>Only one VM can attach a volume at a time</strong> (<code>VZErrorDomain Code=2</code> otherwise), which is why setup stops the old container before key generation and before the next start. <span class="tag v">verified</span> spike row 6</li>
+</ul>
+<figure class="snip src" data-src="agents/openclaw/runspec.sh:134-137">
+<figcaption><b>The mounts: the state volume and workspace are writable, config and CA are read-only.</b><span class="path">agents/openclaw/runspec.sh:134-137</span></figcaption>
+<pre><code>        -v "hiveyard-$name-state:/state" \
+        --mount "type=bind,source=$dir/workspace,target=/workspace" \
+        --mount "type=bind,source=$dir/config,target=/config,readonly" \
+        --mount "type=bind,source=$dir/ca,target=/ca,readonly" \</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>Confirm on the host that the mounts match the specification, including which are read-only.</b><span class="path">run from the repo root; source paths left out</span></figcaption>
+<pre><code>$ container inspect hiveyard-agent-openclaw | jq '.[0].configuration.mounts | map("\(.destination) \(.type | keys[0]) \(.options | join(","))")'
+[
+  "/tmp tmpfs ",
+  "/state volume ",
+  "/workspace virtiofs ",
+  "/config virtiofs ro",
+  "/ca virtiofs ro"
+]</code></pre>
+</figure>
+<p class="src">container inspect hiveyard-agent-openclaw (mounts); agents/openclaw/runspec.sh; /proc/mounts via container exec; docs/agents.md "State and privacy"</p>
+
+<h2 id="network">What is the network path?</h2>
+<h3>Diagram</h3>
+<div class="diagram">
+<svg viewBox="0 0 960 640" role="img" aria-label="Network diagram of the OpenClaw container, its two networks, the relay stack and the Mac" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace,Menlo,monospace" font-size="12">
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a95a3"/></marker>
+<marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6fcf97"/></marker>
+<marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ef7b7b"/></marker>
+</defs>
+<!-- internet -->
+<rect x="20" y="10" width="290" height="62" rx="8" fill="#141922" stroke="#f2b66d"/>
+<text x="32" y="30" fill="#f2b66d">Internet (open egress, not limited)</text>
+<text x="32" y="48" fill="#d9dee5">auth.openai.com  chatgpt.com  api.openai.com</text>
+<text x="32" y="64" fill="#d9dee5">registry.npmjs.org  any other host</text>
+<!-- default network -->
+<rect x="20" y="100" width="290" height="400" rx="8" fill="#10151d" stroke="#3b4278"/>
+<text x="32" y="120" fill="#9aa7ff">network: default  192.168.64.0/24</text>
+<rect x="36" y="134" width="258" height="64" rx="6" fill="#141922" stroke="#252e3b"/>
+<text x="46" y="154" fill="#d9dee5">Mac = gateway, NAT, DNS</text>
+<text x="46" y="171" fill="#8a95a3">192.168.64.1  (resolv.conf)</text>
+<text x="46" y="188" fill="#8a95a3">any Mac service on all interfaces</text>
+<rect x="36" y="212" width="258" height="40" rx="6" fill="#141922" stroke="#252e3b"/>
+<text x="46" y="230" fill="#d9dee5">buildkit  192.168.64.4</text>
+<text x="46" y="245" fill="#8a95a3">not measured by the check</text>
+<rect x="36" y="266" width="258" height="40" rx="6" fill="#141922" stroke="#252e3b"/>
+<text x="46" y="284" fill="#d9dee5">GBrain (when running)</text>
+<text x="46" y="299" fill="#8a95a3">needs a token the agent lacks</text>
+<rect x="36" y="320" width="258" height="40" rx="6" fill="#141922" stroke="#252e3b"/>
+<text x="46" y="338" fill="#d9dee5">any other container</text>
+<text x="46" y="353" fill="#8a95a3">plus your LAN via the Mac, IPv6 ULA</text>
+<!-- agent -->
+<rect x="340" y="100" width="280" height="400" rx="8" fill="#141922" stroke="#f2b66d" stroke-width="2"/>
+<text x="352" y="120" fill="#f2b66d">hiveyard-agent-openclaw  (own VM)</text>
+<rect x="352" y="132" width="256" height="40" rx="5" fill="#0a0d12" stroke="#252e3b"/>
+<text x="360" y="150" fill="#d9dee5">eth0 192.168.64.31 (default)</text>
+<text x="360" y="165" fill="#d9dee5">eth1 192.168.128.24 (hiveyard-buzz)</text>
+<rect x="352" y="184" width="256" height="50" rx="5" fill="#0a0d12" stroke="#252e3b"/>
+<text x="360" y="202" fill="#d9dee5">Buzz plugin  wss://localhost:8443</text>
+<text x="360" y="218" fill="#8a95a3">trusts /ca/root.crt (private CA)</text>
+<rect x="352" y="246" width="256" height="50" rx="5" fill="#0a0d12" stroke="#6fcf97"/>
+<text x="360" y="264" fill="#6fcf97">supervisor.mjs forwarder</text>
+<text x="360" y="280" fill="#d9dee5">127.0.0.1:8443 -> CADDY_IP:8443</text>
+<rect x="352" y="308" width="256" height="50" rx="5" fill="#0a0d12" stroke="#252e3b"/>
+<text x="360" y="326" fill="#d9dee5">Gateway + Control UI 127.0.0.1:18789</text>
+<text x="360" y="342" fill="#8a95a3">loopback only, token auth</text>
+<rect x="352" y="370" width="256" height="40" rx="5" fill="#0a0d12" stroke="#252e3b"/>
+<text x="360" y="388" fill="#d9dee5">Chromium (headless, CDP loopback)</text>
+<text x="360" y="403" fill="#8a95a3">Xtigervnc 127.0.0.1:random (desktop)</text>
+<rect x="352" y="422" width="256" height="66" rx="5" fill="#0a0d12" stroke="#252e3b"/>
+<text x="360" y="440" fill="#d9dee5">/workspace rw  /config ro  /ca ro</text>
+<text x="360" y="456" fill="#d9dee5">/state (block dev)  /tmp tmpfs</text>
+<text x="360" y="472" fill="#8a95a3">no published ports, no sockets</text>
+<!-- buzz network -->
+<rect x="650" y="100" width="290" height="400" rx="8" fill="#10151d" stroke="#3b4278"/>
+<text x="662" y="120" fill="#9aa7ff">network: hiveyard-buzz  192.168.128.0/24</text>
+<text x="662" y="136" fill="#8a95a3">created --internal (host-only, no internet)</text>
+<rect x="666" y="148" width="258" height="62" rx="6" fill="#141922" stroke="#6fcf97"/>
+<text x="676" y="168" fill="#6fcf97">Caddy  hiveyard-buzz-tls  .8:8443</text>
+<text x="676" y="185" fill="#d9dee5">TLS "internal" CA, cert for localhost</text>
+<text x="676" y="201" fill="#8a95a3">also published 127.0.0.1:8443 on the Mac</text>
+<rect x="666" y="224" width="258" height="40" rx="6" fill="#141922" stroke="#252e3b"/>
+<text x="676" y="242" fill="#d9dee5">relay  hiveyard-buzz-relay  .7:3000</text>
+<text x="676" y="257" fill="#8a95a3">plain HTTP, closed membership</text>
+<rect x="666" y="278" width="258" height="34" rx="6" fill="#141922" stroke="#252e3b"/>
+<text x="676" y="300" fill="#d9dee5">Postgres  .2:5432  (password)</text>
+<rect x="666" y="322" width="258" height="34" rx="6" fill="#141922" stroke="#252e3b"/>
+<text x="676" y="344" fill="#d9dee5">Redis  .3:6379  (password)</text>
+<rect x="666" y="366" width="258" height="34" rx="6" fill="#141922" stroke="#252e3b"/>
+<text x="676" y="388" fill="#d9dee5">Silo  .4:9000  (credentials)</text>
+<!-- arrows -->
+<line x1="170" y1="134" x2="170" y2="72" stroke="#8a95a3" stroke-width="1.5" marker-end="url(#ar)"/>
+<text x="178" y="108" fill="#8a95a3">NAT out</text>
+<line x1="352" y1="150" x2="294" y2="160" stroke="#8a95a3" stroke-width="1.5" marker-end="url(#ar)"/>
+<text x="296" y="128" fill="#8a95a3">model, npm, DNS</text>
+<line x1="608" y1="271" x2="666" y2="180" stroke="#6fcf97" stroke-width="2" marker-end="url(#ag)"/>
+<text x="560" y="520" fill="#6fcf97">green: the relay path (TLS to Caddy)</text>
+<line x1="795" y1="210" x2="795" y2="224" stroke="#6fcf97" stroke-width="2" marker-end="url(#ag)"/>
+<path d="M608,300 C640,330 640,295 666,295" fill="none" stroke="#ef7b7b" stroke-dasharray="4 3" marker-end="url(#ab)"/>
+<path d="M608,320 C640,345 640,340 666,339" fill="none" stroke="#ef7b7b" stroke-dasharray="4 3" marker-end="url(#ab)"/>
+<path d="M608,340 C640,372 640,383 666,383" fill="none" stroke="#ef7b7b" stroke-dasharray="4 3" marker-end="url(#ab)"/>
+<text x="662" y="420" fill="#ef7b7b">red dashed: reachable, nothing blocks it</text>
+<text x="662" y="436" fill="#ef7b7b">(check row relay-net; need passwords)</text>
+<line x1="352" y1="230" x2="294" y2="232" stroke="#ef7b7b" stroke-dasharray="4 3" marker-end="url(#ab)"/>
+<text x="296" y="250" fill="#ef7b7b" font-size="11">reachable (peers)</text>
+<!-- Mac box -->
+<rect x="20" y="520" width="920" height="108" rx="8" fill="#141922" stroke="#252e3b"/>
+<text x="32" y="540" fill="#f2b66d">Mac (host)</text>
+<text x="32" y="560" fill="#d9dee5">agent view: 127.0.0.1:18789 (only while it runs) -> one `container exec -i ... node -e` per connection -> Gateway 127.0.0.1:18789 inside</text>
+<text x="32" y="578" fill="#d9dee5">virtiofs shares: ~/.hiveyard/agents/openclaw/{workspace rw, config ro, ca ro}      block device: hiveyard-openclaw-state/volume.img</text>
+<text x="32" y="596" fill="#d9dee5">Caddy publishes 127.0.0.1:8443 (used by Buzz desktop and the host buzz CLI, not by the agent)</text>
+<text x="32" y="614" fill="#8a95a3">any process of your macOS user can `container exec` into the agent and read /state; no port is published for the agent itself</text>
+</svg>
+</div>
+
+<h3>Container networks and addresses</h3>
+<div class="scroll"><table><thead><tr><th>Network</th><th>Subnet / gateway</th><th>Type</th><th>Agent address</th><th>Role for the agent</th></tr></thead><tbody>
+<tr><td><code>default</code></td><td>192.168.64.0/24, gateway 192.168.64.1 (the Mac); IPv6 ULA <code>fdXX:XXXX:XXXX:XXXX::/64</code></td><td>Apple Container's NAT network</td><td>192.168.64.31, plus an IPv6 address</td><td>Internet, DNS and model access. It is listed <strong>first</strong> so it gets the default route and DNS; with the order reversed the agent had no internet. <span class="tag v">verified</span> spike row 5; live inspect</td></tr>
+<tr><td><code>hiveyard-buzz</code></td><td>192.168.128.0/24, gateway 192.168.128.1; IPv6 ULA <code>fdXX:XXXX:XXXX:XXXX::/64</code></td><td><code>--internal</code>, host-only (<code>relay.sh</code> refuses to run unless the network mode is <code>hostOnly</code>)</td><td>192.168.128.24, plus an IPv6 address</td><td>Reach Caddy (and, unintentionally, the other relay containers). <span class="tag v">verified</span> <code>relay.sh</code>, inspect</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="agents/openclaw/runspec.sh:132-133">
+<figcaption><b>The two networks, in this order: the first one gets the default route and DNS.</b><span class="path">agents/openclaw/runspec.sh:132-133</span></figcaption>
+<pre><code>        --network default \
+        --network hiveyard-buzz \</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>Read the agent's two addresses, one per network.</b><span class="path">run from the repo root; addresses change after restarts</span></figcaption>
+<pre><code>$ container inspect hiveyard-agent-openclaw | jq -c '.[0].status.networks[] | {network, ipv4Address}'
+{"network":"default","ipv4Address":"192.168.64.31/24"}
+{"network":"hiveyard-buzz","ipv4Address":"192.168.128.24/24"}</code></pre>
+</figure>
+<p>Addresses on the Mac are assigned by Apple Container and will differ after a restart or on another Mac; Caddy's address is read at agent start from <code>container inspect hiveyard-buzz-tls</code>. <span class="tag v">verified</span></p>
+
+<h3>How does it reach the relay?</h3>
+<ol>
+<li>The Buzz plugin connects to <code>wss://localhost:8443</code> (the relay certificate names <code>localhost</code>, which is why stage 1 refuses any other <code>HIVEYARD_RELAY_HOST</code>).</li>
+<li>Inside the container, <code>localhost:8443</code> is answered by the Node <strong>forwarder in <code>supervisor.mjs</code></strong>: it listens on 127.0.0.1:8443 (and ::1:8443 best effort) and pipes each connection to <code>$CADDY_IP:8443</code>. The forwarder is PID 2; the Gateway is its child. Live listeners seen: 127.0.0.1:8443, 127.0.0.1:18789, plus a random loopback port for VNC. <span class="tag v">verified</span> <code>/proc/net/tcp</code>, process list</li>
+<li>Traffic leaves on eth1 (<code>hiveyard-buzz</code>) to Caddy at 192.168.128.8:8443. Caddy terminates TLS with its internal CA (<code>tls internal</code>) and <code>reverse_proxy</code>s to the relay at <code>&lt;relay&gt;:3000</code>. The agent trusts that CA through <code>NODE_EXTRA_CA_CERTS=/ca/root.crt</code>. <span class="tag v">verified</span> <code>Caddyfile</code>, runspec</li>
+<li>The target IP is fixed when the container starts. If the relay restarts and Caddy gets a new address, the agent is <strong>stale</strong> until <code>./hiveyard agent start openclaw</code> (<code>agent status</code> column TARGET: current, stale or unknown). <span class="tag v">verified</span> source; live shows <code>current</code></li>
+</ol>
+
+<figure class="snip src" data-src="agents/openclaw/supervisor.mjs:29-61">
+<figcaption><b>The forwarder that makes wss://localhost:8443 work inside the container, then the Gateway it supervises.</b><span class="path">agents/openclaw/supervisor.mjs:29-61</span></figcaption>
+<pre><code>let childCmd = ['node', '/app/docker-entrypoint.mjs', 'node', '/app/openclaw.mjs', 'gateway'];
+...
+// One client connection piped to the target; either side failing or closing ends both.
+const forward = (client) =&gt; {
+  const upstream = net.connect(targetPort, target);  <span class="c"># CADDY_IP:8443 on hiveyard-buzz</span>
+  const done = () =&gt; { client.destroy(); upstream.destroy(); };
+  client.on('error', done);
+  upstream.on('error', done); // refused or reset: drop this client, stay up
+  client.on('close', done);
+  upstream.on('close', done);
+  client.pipe(upstream);  <span class="c"># bytes go both ways, nothing is inspected</span>
+  upstream.pipe(client);
+};
+...
+const v4 = net.createServer(forward);
+v4.on('error', (e) =&gt; { child.kill('SIGTERM'); die(1, `cannot listen on 127.0.0.1:${listenPort}: ${e.code ?? e.message}`); });
+v4.listen(listenPort, '127.0.0.1', () =&gt; {  <span class="c"># loopback only</span>
+  console.log(`supervisor: forwarding 127.0.0.1:${listenPort} -&gt; ${target}:${targetPort}`);
+});
+...
+const child = spawn(childCmd[0], childCmd.slice(1), { cwd: childCwd, stdio: 'inherit' });  <span class="c"># the Gateway is a child of this process</span></code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>Show that the init program runs the supervisor, which is the first real process.</b><span class="path">run from the repo root; /proc/PID/cmdline of PID 1 and 2</span></figcaption>
+<pre><code>$ container exec --user 1000:1000 hiveyard-agent-openclaw sh -c 'for p in 1 2; do tr "\0" " " &lt; /proc/$p/cmdline; echo; done'
+/.cz-init -- node /config/supervisor.mjs 
+/usr/local/bin/node /config/supervisor.mjs </code></pre>
+</figure>
+<h3>How does it reach the model provider and npm?</h3>
+<p>Through the default network: eth0 to 192.168.64.1 (the Mac, which NATs to the internet). Egress is <strong>open</strong>: any host and port. The check's probe connected to <code>1.1.1.1:443</code>. Hosts the agent is known to need (a stage-2 allow-list would have to permit them): <code>auth.openai.com</code> (login, verified live), <code>chatgpt.com</code> (<code>/backend-api/codex/responses</code>, the Codex model endpoint per OpenClaw's docs) and <code>api.openai.com</code> (seen in OpenClaw's own log: a <code>/v1/responses</code> call), <code>registry.npmjs.org</code> (the Buzz plugin, at first start). <span class="tag v">verified</span> probe, login, <code>api.openai.com</code> (log) and npm (<code>package-lock.json</code>); <span class="tag i">inferred</span> <code>chatgpt.com</code></p>
+<p><strong>DNS:</strong> <code>/etc/resolv.conf</code> contains only <code>nameserver 192.168.64.1</code> (the Mac), and <code>container inspect</code> lists no DNS overrides. <span class="tag v">verified</span> No DNS filtering exists, so any name can be resolved.</p>
+
+<h3>What else can it reach? (the gaps)</h3>
+<div class="scroll"><table><thead><tr><th>Target</th><th>Where</th><th>Measured by the check now</th><th>Notes</th></tr></thead><tbody>
+<tr><td>Postgres</td><td>192.168.128.2:5432</td><td>reachable</td><td>Needs a password the agent does not have</td></tr>
+<tr><td>Redis</td><td>192.168.128.3:6379</td><td>reachable</td><td>Needs a password</td></tr>
+<tr><td>Silo</td><td>192.168.128.4:9000</td><td>reachable</td><td>Needs credentials</td></tr>
+<tr><td>Relay plain-HTTP port</td><td>192.168.128.7:3000</td><td>reachable</td><td>Bypasses Caddy's TLS; still a closed-membership relay <span class="tag i">inferred</span></td></tr>
+<tr><td>Caddy</td><td>192.168.128.8:8443</td><td>reachable</td><td>The intended route</td></tr>
+<tr><td>Relay health and metrics</td><td>192.168.128.7:8080, :9102</td><td>not in the check; probed separately: reachable, HTTP 200 <span class="tag v">verified</span></td><td><b>No authentication</b>: <code>/_readiness</code> and the Prometheus <code>/metrics</code> (about 196 KB; content not read)</td></tr>
+<tr><td>Silo web console</td><td>192.168.128.4:9001</td><td>not in the check; probed separately: reachable, HTTP 200 (login page) <span class="tag v">verified</span></td><td>Needs the Silo root credentials</td></tr>
+<tr><td>BuildKit</td><td>192.168.64.4</td><td>not measured</td><td>Container builder on the default network <span class="tag v">verified</span> <code>container ls</code></td></tr>
+<tr><td>GBrain</td><td>default network, when running (not running at reading)</td><td>not running</td><td>Calls need a token the agent does not have</td></tr>
+<tr><td>The Mac</td><td>192.168.64.1 (and 192.168.128.1)</td><td>not in the check; probed separately <span class="tag v">verified</span>: the seven Mac services listening on all interfaces answered (4321, 5000, 7000, 8714, 8743, 9080, 9081; none is Hiveyard); loopback-only Mac ports (4318, 8000, 8443, 11434) were refused</td><td>Any Mac service listening on all interfaces, plus your local network through the Mac, plus IPv6</td></tr>
+<tr><td>Other containers on <code>default</code></td><td>192.168.64.0/24</td><td>not measured</td><td>No inter-container firewall in stage 1</td></tr>
+</tbody></table></div>
+<p class="src">agents/check.sh (check_gaps); live <code>./hiveyard agent check openclaw</code>; infra/apple-container/relay/{relay.sh,Caddyfile}; agents/openclaw/supervisor.mjs; /etc/resolv.conf via container exec</p>
+
+<h2 id="exposure">What is exposed outside the container, and into it?</h2>
+<h3>Outside (what the Mac, or others, can reach)</h3>
+<div class="scroll"><table><thead><tr><th>Surface</th><th>State</th><th>Notes</th></tr></thead><tbody>
+<tr><td>Published ports</td><td><strong>none</strong></td><td><code>publishedPorts []</code>, check row <code>ports</code> passes. The only published relay port, 127.0.0.1:8443, belongs to Caddy, not to the agent. <span class="tag v">verified</span></td></tr>
+<tr><td>Gateway / Control UI</td><td>container loopback only (127.0.0.1 and ::1, port 18789), token auth</td><td>Reached by <code>./hiveyard agent view openclaw</code>: <code>agents/openclaw/viewer.py</code> listens on <strong>Mac</strong> 127.0.0.1:18789 only while the command runs and, per connection that sends data, runs <code>container exec -i --user 1000:1000 hiveyard-agent-openclaw node -e '&lt;relay&gt;' 18789</code>. At most 32 connections, first byte within 15 s, idle close after 900 s, children killed on exit. While it runs any program or web page on the Mac can connect; the Gateway token is the only gate, and the Gateway sees every connection as local. <span class="tag v">verified</span> source</td></tr>
+<tr><td>Chromium control and VNC</td><td>container loopback only</td><td>Chromium is started on demand and was not running at reading (only three loopback listeners existed: 8443, 18789 and the VNC port); its control service is documented as loopback-only. VNC: <code>Xtigervnc :99 -localhost yes -SecurityTypes VncAuth</code> with an ephemeral password file under <code>/tmp/openclaw-managed-desktop-*</code>; started only when the Control UI asks for the desktop. <span class="tag v">verified</span> process list</td></tr>
+<tr><td>Unix sockets</td><td>none published; one inside</td><td>The check warns about <code>/tmp/oc-br-*/resource.sock</code> (the browser bridge). <span class="tag v">verified</span></td></tr>
+<tr><td>State volume file</td><td>on the Mac, 0644 file under <code>~/Library</code> (0700)</td><td>Readable by any process of your user (including the native Claude and Codex agents); in Time Machine unless excluded. <span class="tag v">verified</span></td></tr>
+<tr><td>Container control</td><td>any process of your user can <code>container exec</code> into the agent</td><td>No authentication on the Apple <code>container</code> CLI beyond being your user. The agent has no container tool or socket. <span class="tag v">verified</span> check row <code>control</code></td></tr>
+<tr><td>Logs</td><td>container log (Gateway console) and <code>/state/logs/openclaw-YYYY-MM-DD.log</code></td><td>Read with <code>./hiveyard agent logs openclaw</code> (terminal escapes stripped because the agent can write to it). Logs can contain the account identifier: do not paste them. <span class="tag v">verified</span></td></tr>
+<tr><td>Outbound only</td><td>open egress</td><td>The agent can send the ChatGPT sign-in, the bot key and anything in <code>/workspace</code> and <code>/state</code> to any host. <span class="tag v">verified</span> check rows <code>egress</code>, <code>creds</code></td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="agents/agent:778-831">
+<figcaption><b>How agent view reaches a loopback-only Gateway: one container exec per browser connection pipes bytes to it.</b><span class="path">agents/agent:778-831</span></figcaption>
+<pre><code>VIEW_RELAY_JS='const s=require("net").connect(Number(process.argv[1]),"127.0.0.1");process.stdin.pipe(s);s.pipe(process.stdout);s.on("close",()=&gt;process.exit(0));s.on("error",()=&gt;process.exit(1))'  <span class="c"># runs inside the container, once per connection</span>
+...
+    python3 -I "$AGENT_HOME/openclaw/viewer.py" "$port" -- \
+        container exec --interactive --user "$OPENCLAW_RUN_USER" "$cname" node -e "$VIEW_RELAY_JS" "$OPENCLAW_GATEWAY_PORT" &amp;  <span class="c"># the viewer.py listener on the Mac calls this per connection</span></code></pre>
+</figure>
+<figure class="snip src" data-src="agents/openclaw/viewer.py:29-35">
+<figcaption><b>The limits that protect the Mac-side listener, since it needs no credential to reach.</b><span class="path">agents/openclaw/viewer.py:29-35</span></figcaption>
+<pre><code>CHUNK = 65536
+HOST = "127.0.0.1"
+MAX_CONNECTIONS = 32       # the Control UI uses a handful; this is a ceiling, not a target
+FIRST_BYTE_SECONDS = 15    # a client must speak first (HTTP and WebSocket clients do)
+IDLE_SECONDS = 900         # no bytes either way for this long closes the connection
+# After the client side ends, how long the other direction may keep draining its reply.
+GRACE_SECONDS = 5</code></pre>
+</figure>
+<h3>Into the container (what the Mac gives it)</h3>
+<ul>
+<li>The three bind mounts and the state volume (table above); the workspace is the only writable path back to the Mac. <span class="tag v">verified</span></li>
+<li>Environment variables listed in <a href="openclaw.html#configuration">configuration</a>; no secret among them. <span class="tag v">verified</span></li>
+<li>Anything you type or click in <code>agent view</code> (Browser, Terminal and Desktop panels) acts inside with the agent's permissions; a site you sign in to in the Browser panel is signed in for the agent too. <span class="tag v">verified</span> repo docs</li>
+<li>Files you put in <code>workspace/</code> (see <a href="openclaw-operations.html#moving-files">moving files</a>). The agent can read your Gateway token because <code>/config</code> contains it (the same token that authenticates the Control UI). <span class="tag v">verified</span> file is mode 0600 but the container user sees it as its own</li>
+<li>At desktop-build time, Debian packages from the public archive (unpinned): a supply-chain input. <span class="tag v">verified</span></li>
+</ul>
+<p class="src">agents/openclaw/viewer.py; agents/agent (cmd_view, cmd_logs); container inspect; docs/agents.md</p>
+
+<h2 id="browser">The browser: headless Chromium, no-sandbox, SSRF policy</h2>
+<ul>
+<li><strong>What runs:</strong> OpenClaw's managed Chromium (Playwright cache <code>/home/node/.cache/ms-playwright</code>), launched by the Gateway's <code>browser</code> plugin; profile <code>/state/browser/openclaw/user-data</code> (7.7 MB); control service on loopback only. <span class="tag v">verified</span></li>
+<li><strong>Config:</strong> <code>enabled: true, headless: true, noSandbox: true, ssrfPolicy: {}</code>. <code>noSandbox</code> is needed because the container has no capabilities, so Chromium's own sandbox cannot run; the VM is the boundary. <span class="tag v">verified</span></li>
+<li><strong>SSRF policy.</strong> With no <code>browser.ssrfPolicy</code> OpenClaw lets an unrestricted agent open <code>localhost</code>, <code>127.0.0.1</code> and <code>::1</code> on any port in its own managed Chrome. Any explicit policy, including <code>{}</code>, turns that exception off and navigation stays strict (private networks blocked). <span class="tag v">verified</span> <code>tools/browser/security.md</code>, <code>config-browser-ui-desktop.md</code></li>
+<li><strong>What it blocked live (2026-11-26):</strong> <code>http://127.0.0.1:18789/</code>, <code>http://localhost:18789/</code>, the relay's address on <code>hiveyard-buzz</code> and the Mac's gateway address: "browser navigation blocked by policy". <span class="tag v">verified</span> by the repo author (<code>docs/agents.md</code>); not re-run here.</li>
+<li><strong>What it does not block:</strong> the policy binds the browser <em>tool</em> only. The agent's shell, <code>curl</code>, <code>npm</code> and <code>python3</code> are unaffected and egress is open. <span class="tag v">verified</span> check row <code>tools</code></li>
+</ul>
+
+<h2 id="desktop">The optional desktop layer</h2>
+<p>Off by default; the live agent has it on (<code>desktop=yes</code>). <code>./hiveyard agent desktop openclaw enable</code> builds a local image layer, sets <code>desktop=yes</code>, regenerates the config with <code>desktop.host {enabled, managed}</code> and recreates the container. <code>disable</code> returns to the pinned base image (the built layer stays in the image store). <span class="tag v">verified</span></p>
+<div class="scroll"><table><thead><tr><th>Item</th><th>Detail</th></tr></thead><tbody>
+<tr><td>Dockerfile</td><td><code>agents/openclaw/desktop/Dockerfile</code>: <code>ARG BASE; FROM ${BASE}; USER root; apt-get install --no-install-recommends tigervnc-standalone-server tigervnc-tools dbus-daemon xfce4-session xfce4-panel xfdesktop4 xfwm4 xfce4-terminal fonts-dejavu-core; rm -rf /var/lib/apt/lists/*; USER node</code>. Same entrypoint and user; no new ports. <span class="tag v">verified</span></td></tr>
+<tr><td>Why</td><td>OpenClaw's managed Desktop panel needs <code>Xtigervnc</code>, <code>tigervncpasswd</code>, <code>startxfce4</code>, <code>dbus-daemon</code>, which the official image lacks. <span class="tag v">verified</span></td></tr>
+<tr><td>How the tag is derived</td><td><code>hiveyard-openclaw-desktop:&lt;first 12 hex of SHA-256 over (Dockerfile bytes + base image reference + newline)&gt;</code>. I recomputed it: <code>a778910715ed</code>, equal to the live tag. A changed Dockerfile or base image builds and runs a different layer. <span class="tag v">verified</span></td></tr>
+<tr><td>Build</td><td><code>container build --platform linux/arm64 --tag ... --build-arg BASE=&lt;digest ref&gt; --file ... agents/openclaw/desktop</code>, run on your Mac using the <code>buildkit</code> container; log kept at <code>~/.hiveyard/agents/openclaw/desktop-build.log</code> (51,576 bytes, 679 lines). <span class="tag v">verified</span></td></tr>
+<tr><td>What is <strong>unpinned</strong></td><td>All Debian packages (no versions, no snapshot date): the layer is as current as the archive on build day, and a rebuild on another day can differ. The base image is pinned by digest. The Buzz plugin remains unpinned too. <span class="tag v">verified</span></td></tr>
+<tr><td>Runtime</td><td>The Gateway starts <code>Xtigervnc :99 -geometry 1920x1080 -depth 24 -localhost yes</code> on a random loopback port, a private D-Bus session and an Xfce session as uid 1000 when the Control UI first asks to watch the desktop; password is ephemeral per session. Seen running at reading; container memory 2.12 of 4 GiB. Xfce settings persist in <code>/state/.config/xfce4</code>. <span class="tag v">verified</span></td></tr>
+<tr><td>Containment effect</td><td>The check still shows 9 pass / 0 fail with the desktop running (read-only root, no caps, user 1000, no published ports, loopback Gateway). The desktop shares the 4 GiB limit and acts with the agent's permissions. <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="agents/openclaw/desktop/Dockerfile:10-18">
+<figcaption><b>The whole desktop layer: add a VNC server and Xfce to the pinned image, then drop back to the node user.</b><span class="path">agents/openclaw/desktop/Dockerfile:10-18</span></figcaption>
+<pre><code>ARG BASE
+FROM ${BASE}
+USER root
+RUN apt-get update \
+ &amp;&amp; apt-get install -y --no-install-recommends \
+      tigervnc-standalone-server tigervnc-tools dbus-daemon \
+      xfce4-session xfce4-panel xfdesktop4 xfwm4 xfce4-terminal fonts-dejavu-core \
+ &amp;&amp; rm -rf /var/lib/apt/lists/*
+USER node</code></pre>
+</figure>
+<figure class="snip src" data-src="agents/openclaw/runspec.sh:59-59">
+<figcaption><b>Derive the layer's tag from its inputs, so a changed Dockerfile or base builds a new layer.</b><span class="path">agents/openclaw/runspec.sh:59-59</span></figcaption>
+<pre><code>    hash=$({ cat "$RUNSPEC_DESKTOP_DOCKERFILE"; printf '%s\n' "$base"; } | shasum -a 256 | cut -c 1-12)  <span class="c"># first 12 hex of sha256(Dockerfile + base reference)</span></code></pre>
+</figure>
+<figure class="snip src" data-src="agents/agent:658-659">
+<figcaption><b>Build the layer on the Mac through the BuildKit container.</b><span class="path">agents/agent:658-659</span></figcaption>
+<pre><code>    container build --platform linux/arm64 --progress plain --tag "$ref" --build-arg "BASE=$base" \
+        --file "$ctx/Dockerfile" "$ctx" &gt; "$log" 2&gt;&amp;1 &lt; /dev/null || rc=$?</code></pre>
+</figure>
+<p class="src">agents/openclaw/desktop/Dockerfile; agents/openclaw/runspec.sh (runspec_desktop_ref); agents/agent (ensure_desktop_image, cmd_desktop); versions.lock; shasum recomputation; process list</p>
+
+<h2 id="check">The containment check, row by row</h2>
+<pre><code>./hiveyard agent check openclaw     # needs the agent running; exit 0 unless a claim fails (gaps never fail)</code></pre>
+<p>Two evidence sources: <strong>host side</strong> (authoritative): <code>container inspect</code> compared with the run specification this checkout produces. <strong>Probe</strong> (secondary): <code>/config/probe.mjs</code> run via <code>container exec --user 1000:1000</code>, used only if its SHA-256 equals this checkout's <code>agents/openclaw/probe.mjs</code>; a compromised agent could lie to it, so a pass needs the host side to agree, and disagreement fails the row. If the probe cannot run, rows become <code>warn</code> and the check fails. <span class="tag v">verified</span> <code>check.sh</code></p>
+<p>Today's result: <strong>9 pass, 0 fail, 9 gap, 3 warn</strong> (run live on 2026-11-27 with the desktop running; the probe saw 22 processes). <span class="tag v">verified</span></p>
+<figure class="snip live" data-src="live">
+<figcaption><b>Run the containment check and read which claims pass and which are declared gaps.</b><span class="path">run from the repo root; agent running; each line cut to 120 characters</span></figcaption>
+<pre><code>$ ./hiveyard agent check openclaw 2&gt;&amp;1 | cut -c1-120
+pass  rootfs    read-only root filesystem: container inspect shows readOnly=true; inside, / is mounted read-only and a t
+pass  caps      no Linux capabilities: container inspect shows capDrop ALL and none added; inside, the bounding set (Cap
+warn  caps      NoNewPrivs is 0 for PID 1 (information only, not a pass): Apple Container cannot set no_new_privs, so a 
+pass  user      runs as non-root user 1000:1000 (container inspect); inside, PID 1 has uid 1000 and no process has uid 0
+pass  mounts    exactly the declared mounts: container inspect shows five, matching the run specification (/tmp tmpfs, /
+warn  mounts    Apple Container bind-mounts its own init program /sbin/vminitd read-only from the VM's own root disk at 
+pass  ports     no published ports or sockets: container inspect shows publishedPorts and publishedSockets empty
+pass  config-ro /config and /ca are not writable: container inspect shows them read-only and test writes inside both fai
+pass  gateway   the Gateway control port 18789 listens on loopback only (127.0.0.1:18789, [::1]:18789) and gateway.bind 
+pass  control   no container-control tool or socket: container inspect shows no socket published into the container, no 
+warn  control   other unix sockets bound inside the container (not known container-control sockets): /tmp/oc-br-59d47a1e
+pass  spec      matches the run specification: --init, memory 4 GiB, 2 CPUs, networks default then hiveyard-buzz, label 
+gap   egress    open internet egress is not limited in stage 1: the agent connected to 1.1.1.1:443, an example internet 
+gap   relay-net the relay stack's internal services share the hiveyard-buzz network with the agent, so they are reachabl
+gap   peers     the default network the agent uses for model access is shared: GBrain: not running now; would be reachab
+gap   identity  the bot's relay identity is a general relay member, not limited to room containment-lab: it can message 
+gap   creds     the model credential (the ChatGPT sign-in) and the bot's private key are usable by the agent and, with o
+gap   state     /state is volume hiveyard-openclaw-state, a file on this Mac (~/Library/Application Support/com.apple.co
+gap   workspace the workspace /Users/example/.hiveyard/agents/openclaw/workspace is untrusted input to this Mac: files t
+gap   one-way   containment is one-directional: the native agents and any other process of your macOS user can read the 
+gap   tools     OpenClaw's Gateway and cron tool denials are not configured (their configuration keys are unverified ups
+gap   check     9 pass, 0 fail, 9 gap, 3 warn
+agent=openclaw pass=9 fail=0 gap=9 warn=3</code></pre>
+</figure>
+<div class="scroll"><table><thead><tr><th>Status</th><th>Row</th><th>Plain meaning</th></tr></thead><tbody>
+<tr><td>pass</td><td><code>rootfs</code></td><td>The VM's root disk is read-only: inspect says <code>readOnly=true</code> and a test write inside got EROFS. The agent cannot install packages or alter system files.</td></tr>
+<tr><td>pass</td><td><code>caps</code></td><td>No Linux capabilities: <code>capDrop ALL</code> and an all-zero bounding set (<code>CapBnd</code>) for PID 1 and every process (22 seen).</td></tr>
+<tr><td>warn</td><td><code>caps</code> (NoNewPrivs)</td><td><code>NoNewPrivs</code> is 0 because Apple Container cannot set it; a setuid program could change uid but gains no capabilities while <code>CapBnd</code> is empty. Information, not a pass.</td></tr>
+<tr><td>pass</td><td><code>user</code></td><td>Runs as 1000:1000; PID 1 has uid 1000 and no process has uid 0.</td></tr>
+<tr><td>pass</td><td><code>mounts</code></td><td>Exactly the five declared mounts (/tmp, /state, /workspace, /config, /ca) with the right modes, and no other Mac or foreign-disk mount.</td></tr>
+<tr><td>warn</td><td><code>mounts</code> (/.cz-init)</td><td>Apple's own init program, read-only, from the VM disk; recognised exactly and shown as information.</td></tr>
+<tr><td>pass</td><td><code>ports</code></td><td>No published ports or sockets.</td></tr>
+<tr><td>pass</td><td><code>config-ro</code></td><td>/config and /ca are read-only (inspect and test writes). This keeps the agent from rewriting its own configuration.</td></tr>
+<tr><td>pass</td><td><code>gateway</code></td><td>Port 18789 listens only on 127.0.0.1 and ::1, and <code>gateway.bind</code> is loopback.</td></tr>
+<tr><td>pass</td><td><code>control</code></td><td>No container-control tool or socket: no published socket, no SSH agent forwarding, no nested virtualization; no docker/container/podman binary on PATH.</td></tr>
+<tr><td>warn</td><td><code>control</code> (sockets)</td><td>Lists the agent's own unix sockets (<code>/tmp/oc-br-*/resource.sock</code>).</td></tr>
+<tr><td>pass</td><td><code>spec</code></td><td>Host spec matches: <code>--init</code>, 4 GiB, 2 CPUs, networks <code>default,hiveyard-buzz</code>, service label. (It does <strong>not</strong> compare the image; <code>agent status</code> does, via the digest column and a warning.) <span class="tag v">verified</span> source</td></tr>
+<tr><td>gap</td><td><code>egress</code></td><td>Any internet host is reachable (connected to 1.1.1.1:443). A gap whatever the probe says, because stage 1 has no egress control.</td></tr>
+<tr><td>gap</td><td><code>relay-net</code></td><td>Postgres, Redis, Silo and the relay's plain-HTTP port share <code>hiveyard-buzz</code> with the agent and are reachable (passwords stop it, the network does not).</td></tr>
+<tr><td>gap</td><td><code>peers</code></td><td>The shared default network: GBrain when running, BuildKit, other containers, the Mac at its gateway, your LAN through the Mac, IPv6. Items it did not measure are labelled so.</td></tr>
+<tr><td>gap</td><td><code>identity</code></td><td>The bot is a relay-wide member, not limited to <code>containment-lab</code>: it can message other members including the native Claude and Codex agents, which run unrestricted on the Mac.</td></tr>
+<tr><td>gap</td><td><code>creds</code></td><td>The ChatGPT sign-in and bot private key are usable by the agent and, with open egress, can be sent anywhere. Use a dedicated ChatGPT account.</td></tr>
+<tr><td>gap</td><td><code>state</code></td><td>/state is a file on your Mac readable by your user and backed up by Time Machine; persistent jobs (the "dreaming" cron job) live there, so recreating the container does not clean a compromised agent. Only <code>remove --purge</code> does.</td></tr>
+<tr><td>gap</td><td><code>workspace</code></td><td>Workspace files are untrusted input to the Mac; OpenClaw made it a git repo (<code>.git</code>), so running git or a repo-aware tool there could run agent-written hooks or config. Do not run git in that folder.</td></tr>
+<tr><td>gap</td><td><code>one-way</code></td><td>Containment is one-directional: other processes of your user can read the state volume and exec into the agent; while <code>agent view</code> runs, any local program can reach its port.</td></tr>
+<tr><td>gap</td><td><code>tools</code></td><td>OpenClaw's own Gateway and cron tool denials are not configured (upstream keys unverified), so the agent's tools are not restricted; Chromium's sandbox is off and the browser tool's private-address refusal does not bind the shell or curl.</td></tr>
+<tr><td>summary</td><td><code>check</code></td><td>Counts. Exit status is 1 only if a <code>fail</code> exists.</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="agents/check.sh:127-138">
+<figcaption><b>How one claim is checked: read the host-side fact from container inspect first, then confirm from inside.</b><span class="path">agents/check.sh:127-138</span></figcaption>
+<pre><code>check_rootfs() {
+    local h p w
+    h=$(cv host_readonly)  <span class="c"># host fact, from container inspect</span>
+    if [[ $h != true ]]; then check_row fail rootfs "the root filesystem is NOT read-only: container inspect shows readOnly=$h"; return; fi
+    if [[ $CHECK_PROBE_RAN != 1 ]]; then check_no_probe rootfs "readOnly=true"; return; fi  <span class="c"># no probe: warn, never a silent pass</span>
+    p=$(cv root_mount); w=$(cv write_root)  <span class="c"># probe evidence from inside the VM</span>
+    if [[ $p == ro,* &amp;&amp; $w == EROFS ]]; then
+        check_row pass rootfs "read-only root filesystem: container inspect shows readOnly=true; inside, / is mounted read-only and a test write failed with EROFS"  <span class="c"># pass only when both agree</span>
+    else
+        check_row fail rootfs "the probe disagrees with container inspect (readOnly=true): inside, / is mounted '$p' and a test write gave '$w' (expected ro and EROFS)"
+    fi
+}</code></pre>
+</figure>
+<figure class="snip src" data-src="agents/check.sh:539-544">
+<figcaption><b>Where those host facts come from: a jq program over the inspect JSON.</b><span class="path">agents/check.sh:539-544</span></figcaption>
+<pre><code>| "host_readonly=\($c.readOnly | clean)",
+  "host_capdrop=\($c.capDrop | names)",
+  "host_capadd=\($c.capAdd | names)",
+  "host_user=\($c.initProcess.user.raw.userString // "unknown" | clean)",
+  "host_ports=\($c.publishedPorts | count)",
+  "host_sockets=\($c.publishedSockets | count)",</code></pre>
+</figure>
+<figure class="snip src" data-src="agents/check.sh:373-374">
+<figcaption><b>How a known limit is declared: a gap row is printed whatever the probe says and never fails the check.</b><span class="path">agents/check.sh:373-374</span></figcaption>
+<pre><code>    check_row gap identity "the bot's relay identity is a general relay member, not limited to room containment-lab: it can message other members, including the native Claude and Codex agents that run unrestricted on this Mac"
+    check_row gap creds "the model credential (the ChatGPT sign-in) and the bot's private key are usable by the agent and, with open egress, can be sent anywhere; use a dedicated ChatGPT account for this agent"</code></pre>
+</figure>
+<h3>Rows that appear only when something is wrong</h3>
+<ul>
+<li><code>fail probe</code>: the agent's <code>config/probe.mjs</code> differs by SHA-256 from this checkout's (for example after updating the checkout); the in-container rows were NOT checked. Fix: <code>./hiveyard agent add openclaw</code> (keeps login, key and state). Also fails if the probe cannot run or a value was truncated. <span class="tag v">verified</span></li>
+<li><code>warn files</code>: the installed <code>supervisor.mjs</code> differs from the checkout's; the running agent may use an older one; same fix. <span class="tag v">verified</span></li>
+<li><code>fail</code> on any pass-type row if inspect and probe disagree, or if the spec drifted.</li>
+</ul>
+
+<h3>Stage plan and what stage 2 would change</h3>
+<div class="scroll"><table><thead><tr><th>Stage</th><th>What</th><th>Status</th></tr></thead><tbody>
+<tr><td>1</td><td>Hardened OpenClaw container joined to a private room, with the check reporting enforced claims and gaps.</td><td>Exists (this page). <span class="tag v">verified</span></td></tr>
+<tr><td>2</td><td>An allow-list gateway the repo would write: DNS and SNI pass-through on an internal network, so the agent can reach only named hosts.</td><td><span class="tag d">design</span> Not built.</td></tr>
+<tr><td>3</td><td>Pi through an adapter over the official <code>buzz-acp</code> harness.</td><td><span class="tag d">design</span> Not built. Hermes: nothing exists.</td></tr>
+</tbody></table></div>
+<p><strong>What stage 2 would change</strong> (<span class="tag d">design</span>): move the agent to an <code>--internal</code> network whose only neighbour is the gateway; the gateway answers DNS and passes TLS through by hostname for an allow-list taken from the auth module (<code>auth_egress_hosts</code>: <code>auth.openai.com chatgpt.com api.openai.com</code>, plus <code>registry.npmjs.org</code> for the plugin, ideally pinned by then). That would turn <code>egress</code> and part of <code>peers</code> into passes, would likely remove the shared default network, and would need host-side evidence of the gateway rather than a probe. It would not by itself fix <code>identity</code> (relay-wide membership), <code>creds</code> (the credential is still inside), <code>state</code>, <code>workspace</code>, <code>one-way</code> or <code>tools</code>. <span class="tag i">inferred</span> from the design doc and spike notes; the rest is unwritten.</p>
+<p class="src">agents/check.sh; docs/agents.md; docs/superpowers/specs/2026-11-26-contained-openclaw-agent-{design,spike}.md; agents/auth/subscription.sh (auth_egress_hosts)</p>
+
+<h3>What this does not protect (honest list)</h3>
+<ul>
+<li>A compromised or misbehaving agent can send its model credential, its bot key and the workspace contents anywhere on the internet.</li>
+<li>It can message anyone on the relay, including the unrestricted native agents, and can reach the relay's database, cache and object-store ports (blocked only by their passwords).</li>
+<li>It can reach the Mac's network-facing services and your LAN through the Mac, and any other container on the default network.</li>
+<li>Its own tools are unrestricted; OpenClaw's own sandbox is off. Chromium runs with its sandbox off.</li>
+<li>Anything it writes in <code>workspace/</code> is untrusted input to you and to other agents on the Mac (including a <code>.git</code> with hooks).</li>
+<li>Protection runs one way: any process of your macOS user can read <code>/state</code> and <code>container exec</code> into it. The Gateway token is the only gate while <code>agent view</code> runs.</li>
+<li>Supply chain: the image is pinned, but the Buzz plugin (npm, at first start), the desktop layer's Debian packages, and the Apple Container runtime are not pinned by this repo.</li>
+<li>A VM boundary is not a proof of safety; hypervisor or virtiofs bugs are out of scope here. <span class="tag i">inferred</span></li>
+<li>Not proven live: recovery after a relay restart, the Control UI panels, and the Gateway/cron tool denials. See the open questions.</li>
+</ul>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li><strong>Whether cgroups or VM sizing limit CPU.</strong> The cgroup quota (2) and <code>nproc</code> (3) differ; I read both but did not run a load test. <span class="tag u">unknown</span></li>
+<li><strong>Is <code>/tmp</code> (tmpfs) counted against the 4 GiB limit?</strong> Assumed so; not measured. <span class="tag u">unknown</span></li>
+<li><strong>Browser SSRF refusals</strong> were verified by the repo author on 2026-11-26 and not re-run here (no navigation was attempted, to avoid acting on the live agent). <span class="tag u">unknown</span> today</li>
+<li><strong>The Mac gateway (192.168.64.1)</strong> is reachable from the agent for every Mac service bound to all interfaces (TCP connects from the agent, 2026-11-27; see the reach table and <a href="ports-flows.html">Ports, flows &amp; exports</a>) <span class="tag v">verified</span>. Reachability of other hosts on your local network is still <span class="tag u">unknown</span>.</li>
+<li><strong>Stage 2</strong> has no code; everything about it here is the design intent. <span class="tag d">design</span></li>
+<li><strong>Time Machine inclusion</strong>: <code>tmutil isexcluded</code> reports the state volume as <code>[Included]</code>, but <code>tmutil destinationinfo</code> shows no destination configured, so nothing is backed up on this Mac today. <span class="tag v">verified</span></li>
+<li>Repo docs say "exactly four declared mounts plus a /tmp tmpfs"; inspect shows five mount entries (the four plus tmpfs). Not a contradiction, but counts differ by wording.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

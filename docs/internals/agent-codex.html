@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex agent type | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Codex agent type</h1>
+<p class="lede">How Buzz v1.0.6 runs a Codex agent (Hiveyard's <b>builder</b>): Buzz's own Codex copy and Codex home, the shared <code>codex app-server</code>, what crosses between Buzz and Codex, what Buzz can control, and how to read the builder's rollout from a terminal. Same structure as the <a href="agent-claude-code.html">Claude Code</a>, <a href="agent-goose.html">Goose</a> and <a href="agent-pi.html">Pi</a> pages.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note warn"><p><strong>Findings that differ from the repo docs.</strong> (1) <code>docs/acceptance.md</code> says the managed Codex check "did not complete its turn"; Buzz's Codex home holds a completed Buzz-run builder turn from 2026-11-26 10:34 local whose only tool call sent a Buzz message (<code>sent &lt;event-id&gt;</code>) <span class="tag v">verified</span>. (2) <code>observability/codex-traces.toml</code> has not been merged: <code>~/.codex/config.toml</code> (which Buzz's Codex home links to) has no <code>[otel]</code> table <span class="tag v">verified</span>. (3) Buzz's Codex home links your <b>personal</b> <code>~/.codex/AGENTS.md</code>, <code>rules</code> and <code>skills</code> into the builder <span class="tag v">verified</span>.</p></div>
+
+<h2>1. What it is</h2>
+<p>The bundled plugin <code>buzz.codex</code> (enabled by default) runs OpenAI's <b>Codex CLI in app-server mode</b>. "Buzz runs its own Codex, never the executable on PATH", in <b>its own Codex home</b> <span class="tag v">verified</span>.</p>
+<div class="scroll"><table><thead><tr><th>Item</th><th>Value on this Mac</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Managed binary</td><td><code>~/Library/Application Support/Buzz/codex/0.172.0/bin/codex</code> (304,630,320 bytes), with <code>codex-exec-server</code>, <code>codex-code-mode-host</code>, <code>codex-path/rg</code>, <code>codex-resources/voice</code></td><td>ls <span class="tag v">verified</span></td></tr>
+<tr><td>Package manifest</td><td><code>codex-package.json</code>: layoutVersion 1, version 0.172.0, target <code>aarch64-apple-darwin</code>, entrypoint <code>bin/codex</code></td><td>cat <span class="tag v">verified</span></td></tr>
+<tr><td>Release in use</td><td><code>codex/current</code> = <code>0.172.0</code></td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Download / update</td><td>From <code>https://releases.openai.com/codex</code>, checked against OpenAI's published checksum, tested before switching; a failed update keeps the old copy. Checked when agents load and every 6 h. First download (~130 MB) waits until a Codex agent runs or <b>Install integration</b> is clicked</td><td><code>setup.ts:24</code>, <code>index.ts:23</code>, README <span class="tag v">verified</span></td></tr>
+<tr><td>Buzz's Codex home</td><td><code>~/Library/Application Support/Buzz/codex-home</code> (mode 0700): own <code>sessions/</code>, <code>session_index.jsonl</code>, SQLite (<code>state_5</code>, <code>thread_history_1</code>, <code>logs_2</code>, <code>memories_1</code>, <code>goals_1</code>, <code>queue_1</code>), <code>models_cache.json</code>, <code>plugins/</code></td><td>ls <span class="tag v">verified</span></td></tr>
+<tr><td>Links into your <code>~/.codex</code></td><td><code>config.toml</code>, <code>auth.json</code>, <code>AGENTS.md</code>, <code>rules</code>, <code>skills</code> are symlinks to <code>~/.codex/…</code> (link mtime 2026-11-25 23:03; made by <code>codex.sh</code>)</td><td>ls -la <span class="tag v">verified</span>; <code>codex.sh</code> <span class="tag v">verified</span></td></tr>
+<tr><td>PATH copy</td><td><code>/opt/homebrew/bin/codex</code>, <code>codex-cli 0.172.0</code>; <code>versions.lock</code> <code>HOST_CODEX_VERSION=0.172.0</code></td><td>ran <span class="tag v">verified</span></td></tr>
+<tr><td>Difference from PATH copy</td><td>Separate binary and update channel; separate history and SQLite (so the Codex app neither lists nor write-locks Buzz's threads); <b>same</b> sign-in, settings, global instructions, rules and skills through the links</td><td>README "Conversation storage" <span class="tag v">verified</span></td></tr>
+<tr><td>Other Codex servers on this Mac</td><td><code>~/.codex/packages/app-server-daemon/…/codex app-server</code> and ChatGPT.app's <code>CodexCLI</code> app-servers belong to the Codex/ChatGPT desktop apps, not to Buzz</td><td>ps <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<p class="src">https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/codex/README.md; .../codex.sh; .../setup.ts; config/buzz/runtime.sh; ~/Library/Application Support/Buzz/codex*</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/codex/codex.sh#L61-L116">
+<figcaption><b>How Buzz builds its own Codex home beside the releases and links five names from your ~/.codex into it.</b><span class="path">block/buzz-app v1.0.6 src/bundled/codex/codex.sh:61-116</span></figcaption>
+<pre><code># Buzz keeps its own Codex home, beside the releases, so its conversations stay
+# out of the user's Codex history, and the Codex app, which holds a writer lock
+# on each recent thread it reopens, can't block them. It links in only the
+# settings, sign-in and instructions, and never replaces a file in the way.
+case "$command" in run | adopt | home | login | review)
+  mkdir -p "${CODEX_HOME:-$HOME/.codex}"
+  shared=$(cd "${CODEX_HOME:-$HOME/.codex}" &amp;&amp; pwd -P)  <span class="c"># your Codex home (or $CODEX_HOME)</span>
+  mkdir -p -m 700 "$dir-home"  <span class="c"># Buzz/codex-home, mode 0700</span>
+  home=$(cd "$dir-home" &amp;&amp; pwd -P)
+...
+  for name in config.toml auth.json AGENTS.md rules skills; do  <span class="c"># the only shared names</span>
+    [ -e "$home/$name" ] || [ -L "$home/$name" ] ||
+      ln -sn "$shared/$name" "$home/$name" 2&gt;/dev/null || true
+    [ "$(readlink "$home/$name")" = "$shared/$name" ] ||
+      { echo "Buzz's Codex setup conflicts with $home/$name" &gt;&amp;2; exit 1; }
+  done
+  export CODEX_HOME="$home"  <span class="c"># every Buzz Codex run uses this home</span>
+...
+run)
+  # Even a shared `sqlite_home` setting must not lead back to the user's history.
+  set -- -c "sqlite_home=$home" "$@"  <span class="c"># history databases stay in Buzz's home</span></code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>See those five links on this Mac (a listing only; nothing is read through them).</b><span class="path">run in ~/Library/Application Support/Buzz/codex-home</span></figcaption>
+<pre><code>$ ls -l | grep -- '-&gt;' | sed "s#$HOME#~#g"
+lrwxr-xr-x  1 user  staff       31 Nov 25 23:03 AGENTS.md -&gt; ~/.codex/AGENTS.md
+lrwxr-xr-x  1 user  staff       31 Nov 25 23:03 auth.json -&gt; ~/.codex/auth.json
+lrwxr-xr-x  1 user  staff       33 Nov 25 23:03 config.toml -&gt; ~/.codex/config.toml
+lrwxr-xr-x  1 user  staff       27 Nov 25 23:03 rules -&gt; ~/.codex/rules
+lrwxr-xr-x  1 user  staff       28 Nov 25 23:03 skills -&gt; ~/.codex/skills</code></pre>
+</figure>
+
+<h2>2. How Buzz invokes it</h2>
+<h3>Process model</h3>
+<ul>
+<li><b>One <code>codex app-server</code> shared by all local (non-protected) Codex agents</b>; a protected agent gets its own server <span class="tag v">verified</span> (<code>runtime.ts:462</code> "Local agents share one app-server"; <code>runtime.ts:1330-1413</code>). Upstream's <code>docs/view-codex-session.md</code> says "one per agent"; the code and README say shared (doc is stale).</li>
+<li><b>One Codex thread per Buzz conversation</b> (thread scope by default) <span class="tag v">verified</span>. Watches/timers without an address run on <b>ephemeral</b> threads (no rollout), stopped after 5 minutes <span class="tag v">verified</span> (README).</li>
+<li>Live: pid 48832, child of <code>Buzz</code>, cwd <code>~/.buzz</code> (threads set their own cwd), running about a day, with its own <code>codex-code-mode-host</code> child <span class="tag v">verified</span> (ps, lsof).</li>
+</ul>
+<h3>Command line (live, pid 48832, abbreviated)</h3>
+<pre><code>~/Library/Application Support/Buzz/codex/0.172.0/bin/codex \
+  -c sqlite_home=~/Library/Application Support/Buzz/codex-home \
+  app-server \
+  -c 'hooks.PreToolUse=[{matcher=".*",hooks=[{type="mcp_tool",server="buzz_native_hooks",tool="PreToolUse",input={…},timeout=30}]}]' \
+  -c hooks.PostToolUse=… -c hooks.PermissionRequest=… -c hooks.UserPromptSubmit=… -c hooks.Stop=… \
+  -c hooks.PreCompact=… -c hooks.PostCompact=… -c hooks.SessionStart=… -c hooks.Interrupt=…
+# started as: bash -c &lt;codex.sh&gt; run app-server   (codex.sh exports CODEX_HOME=&lt;Buzz codex-home&gt;)</code></pre>
+<p class="src">ps -ww -o command= -p 48832; codex.sh run; setup.ts:37</p>
+<h3>Protocol</h3>
+<p>JSON-RPC over newline-delimited JSON on stdio ("One request owner for the JSONL app-server connection. No Node sidecar.") <span class="tag v">verified</span> (<code>rpc.ts:46</code>). Not ACP.</p>
+<div class="scroll"><table><thead><tr><th>Method</th><th>Used for</th></tr></thead><tbody>
+<tr><td><code>initialize</code>, <code>account/read</code>, <code>model/list</code>, <code>config/read</code></td><td>Handshake, sign-in state, model discovery, per-workspace config (to find MCP servers to disable)</td></tr>
+<tr><td><code>thread/start</code> (also <code>ephemeral:true</code>), <code>thread/resume</code>, <code>thread/name/set</code></td><td>New / resumed conversation thread; name <code>Buzz #&lt;channel&gt; · thread &lt;root prefix&gt; · &lt;agent&gt;</code></td></tr>
+<tr><td><code>turn/start</code>, <code>turn/steer</code>, <code>turn/interrupt</code>; notifications <code>turn/started</code>, <code>turn/completed</code></td><td>Run a turn, fold a new mention into active work, stop</td></tr>
+<tr><td><code>thread/compact/start</code></td><td>Compact session</td></tr>
+<tr><td><code>thread/list</code>, <code>thread/turns/list</code>, <code>thread/items/list</code>, <code>thread/read</code></td><td>Usage and transcript views</td></tr>
+<tr><td><code>thread/backgroundTerminals/list|terminate|clean</code></td><td>Background shell cleanup (e.g. before moving an agent off Codex)</td></tr>
+</tbody></table></div>
+<p class="src">runtime.ts (method strings at 925, 1246, 2426, 2733-2775, 2949, 3190, 3325-3332, 3489, 3661); rpc.ts:98,159,336; usage.ts:192; transcript.ts:354,391</p>
+<h3>Thread configuration Buzz sends (every thread)</h3>
+<pre><code>model, cwd = &lt;agent workspace&gt;, developerInstructions = Buzz instructions + agent Instructions + fresh core memory,
+approvalPolicy: "never", sandbox: "danger-full-access",
+config: { web_search: "disabled",
+          mcp_servers: { &lt;every server in your config&gt;: {enabled:false}, …hook bridge },
+          "features.plugins": false, "features.apps": false      # unless the agent's "Codex apps and plugins" is on
+          "shell_environment_policy.set.BUZZ_CREDENTIAL_PROVIDER": &lt;this agent's token&gt;,
+          model_auto_compact_token_limit: &lt;compactAt&gt; },
+dynamicTools: [buzz namespace]</code></pre>
+<p class="src">runtime.ts:3470-3545 <span class="tag v">verified</span></p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/codex/runtime.ts#L3491-L3542">
+<figcaption><b>The real thread parameters behind that summary: your MCP servers switched off, never ask, full access, and a per-agent credential.</b><span class="path">block/buzz-app v1.0.6 src/bundled/codex/runtime.ts:3491-3542</span></figcaption>
+<pre><code>    const mcp = Object.fromEntries(
+      Object.entries(normalized.config.mcp_servers ?? {}).map(
+        ([name, server]) =&gt; [
+          name,
+...
+            enabled: false,  <span class="c"># each server from your config, disabled</span>
+...
+    // Codex sets it on this thread's commands only; app-server has none.
+    const credential = await rpc.toolCredential(agent);  <span class="c"># a token that acts only as this agent</span>
+...
+      approvalPolicy: "never",  <span class="c"># never ask</span>
+      // Matches Claude's bypassPermissions; only the owner's mentions and the
+      // agent's own watches and timers start work.
+      sandbox: "danger-full-access",  <span class="c"># no sandbox</span>
+      config: {
+        ...(hooks ? { "hooks.state": hooks } : {}),
+        web_search: "disabled",  <span class="c"># no web search tool</span>
+        mcp_servers: { ...mcp, ...bridge?.config },
+        ...(settings.apps &amp;&amp; !agent.protection
+          ? {}
+          : { "features.plugins": false, "features.apps": false }),
+        ...(credential &amp;&amp; {
+          [`shell_environment_policy.set.${CREDENTIAL_ENV}`]: credential,  <span class="c"># BUZZ_CREDENTIAL_PROVIDER for this thread's commands</span>
+        }),</code></pre>
+</figure>
+<h3>Working directory and environment</h3>
+<ul>
+<li><b>cwd</b>: each thread's <code>cwd</code> is the agent's Workspace (default <code>~/.buzz</code>); the server process itself runs in <code>~/.buzz</code> <span class="tag v">verified</span>.</li>
+<li><b>Server env</b> (live names): <code>CODEX_HOME</code>, <code>BUZZ_VERSION</code>, plus Buzz's inherited environment (it also carries <code>CODEX_*</code> names from the shell that opened Buzz). The server has <b>no</b> <code>BUZZ_CREDENTIAL_PROVIDER</code>; each agent's token reaches only that thread's shell commands <span class="tag v">verified</span>.</li>
+<li>Protected servers additionally clear <code>BASH_ENV</code>, <code>ENV</code>, <code>DYLD_*</code>, <code>LD_*</code> and set <code>CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED=1</code> <span class="tag v">verified</span> (not used by Hiveyard).</li>
+</ul>
+<h3>Lifecycle</h3>
+<div class="scroll"><table><thead><tr><th>Event</th><th>Behaviour</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Start</td><td>Server opened on first need; thread started or resumed per conversation; mentions wait for installation</td><td>README; <code>runtime.ts:1380-1413</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Turn limits</td><td>29-minute turn deadline; 30-second RPC acknowledgement deadline; app-server responsiveness check reopens a hung connection</td><td>README; <code>rpc.ts:162, 272</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Idle</td><td>Codex closes an idle thread by itself after about a minute (Buzz then resumes it on the next mention); the server keeps running</td><td>upstream docs/agents.md "Moving an agent off Codex" <span class="tag v">verified</span> (doc); live server age <span class="tag v">verified</span></td></tr>
+<tr><td>Crash</td><td>"An app-server crash fails all agents' current turns; the next mention reopens it"</td><td>README <span class="tag v">verified</span></td></tr>
+<tr><td>Buzz quit or reload</td><td>Turns stop; Interrupted notice offers Resume / Don't resume on next start</td><td>upstream docs/agents.md <span class="tag v">verified</span> (doc)</td></tr>
+<tr><td>Agent removed / plugin off / leaves community</td><td>Its work stops; switching communities does not stop it</td><td>README <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<div class="diagram"><pre>
+ Buzz.app                                           ~/Library/Application Support/Buzz/codex-home
+ ┌──────────────────────────┐  JSON-RPC (JSONL)    ┌────────────────────────────────────────────┐
+ │ codex plugin (page)      │ ───────────────────▶ │ codex 0.172.0 app-server  (ONE for all     │
+ │  thread per conversation │ ◀─────────────────── │   local Codex agents), CODEX_HOME = here   │
+ │  dynamic tools "buzz"    │  tool calls, events  │  thread A (builder, cwd = worktree)        │
+ │  hooks via MCP           │ ◀── buzz_native_hooks│  thread B (another agent / conversation)   │
+ │ native: agent keys, sign │                      │  sessions/YYYY/MM/DD/rollout-*.jsonl       │
+ └────────────┬─────────────┘                      └───────────┬───────────────┬────────────────┘
+              │ signed events as the agent                     │ symlinks      │ shell tools get
+              ▼                                                ▼               ▼ BUZZ_CREDENTIAL_PROVIDER
+        relay (project-smoke)              ~/.codex/{config.toml,auth.json,AGENTS.md,rules,skills}
+</pre></div>
+
+<h2>3. What it shares with Buzz</h2>
+<div class="scroll"><table><thead><tr><th>Shared thing</th><th>How</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Messages in</td><td>Each turn's text carries a <code>&lt;context&gt;</code> block (JSON: <code>session_scope</code>, <code>session_thread</code>, <code>agent</code>, …) and <code>&lt;thread-context&gt;</code>; Buzz instructions, the agent's Instructions and fresh <code>core</code> memory go in as <b>developer instructions</b>, keeping Codex's own coding prompt</td><td>README; view-codex-session.md; <code>transcript-ref.py</code> parser <span class="tag v">verified</span></td></tr>
+<tr><td>Messages out</td><td>Only via the <code>buzz__send</code> family; assistant text is not posted. A turn may end without posting</td><td>README <span class="tag v">verified</span></td></tr>
+<tr><td>Buzz tools</td><td>app-server <b>dynamic tools</b> in the <code>buzz</code> namespace (<code>session_meta.dynamic_tools</code> = <code>["buzz"]</code> in the builder rollout). With a Code Mode model (here <code>gpt-6.2-sol</code>) the model sees only an <code>exec</code> tool and calls <code>tools.buzz__send(…)</code> inside it</td><td>rollout: one <code>custom_tool_call</code> <code>exec</code> containing <code>tools.buzz__send</code>, output <code>sent &lt;event-id&gt;</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Hooks</td><td>Buzz's agent-tool hooks are injected as <code>-c hooks.*</code> entries that call an MCP tool on server <code>buzz_native_hooks</code> (30 s timeout; 3 s for Interrupt). Your shared <code>hooks.json</code> and path-based trust are not imported</td><td>live args; README <span class="tag v">verified</span></td></tr>
+<tr><td>Your MCP servers</td><td><b>Disabled</b> on every thread (<code>enabled:false</code>), e.g. the <code>[mcp_servers.node_repl]</code> in your <code>~/.codex/config.toml</code>. This is why Hiveyard reaches GBrain by shell</td><td><code>runtime.ts:3490-3502</code>; config section names <span class="tag v">verified</span></td></tr>
+<tr><td>Files / network</td><td><code>danger-full-access</code>: writes outside the workspace, network, <code>git</code>, <code>gh</code>. Web search tool off</td><td>code; rollout <code>turn_context.sandbox_policy</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Identity</td><td>Own Nostr keypair per agent, private key in Keychain service <code>xyz.block.buzz.desktop.agents</code>; "Replies use Agents' host signer; Codex receives no Buzz agent key"</td><td>README; credentials.rs <span class="tag v">verified</span></td></tr>
+<tr><td><code>buzz</code> CLI as the agent</td><td>Token in <code>shell_environment_policy.set.BUZZ_CREDENTIAL_PROVIDER</code> for that agent's threads only; revoked when the shared process exits</td><td>code; upstream docs/agents.md <span class="tag v">verified</span></td></tr>
+<tr><td>Model sign-in</td><td><b>Shared file sign-in</b>: Buzz's <code>auth.json</code> is a link to <code>~/.codex/auth.json</code> (ChatGPT). Signing in through Buzz runs <code>codex login</code> in a review home, then hands the sign-in to the shared file; signing out only in Buzz removes a link the launcher restores. Keyring sign-in (<code>cli_auth_credentials_store = "keyring"</code>) is per home and needs a separate Buzz sign-in</td><td>README; ls <span class="tag v">verified</span> (file not read)</td></tr>
+<tr><td>Whose account</td><td>The same ChatGPT account as your PATH Codex and the Codex desktop app</td><td><span class="tag i">inferred</span> from the shared link</td></tr>
+<tr><td>Permissions</td><td><code>approvalPolicy: "never"</code>, <code>danger-full-access</code> (comment: "Matches Claude's bypassPermissions")</td><td>code; rollout <span class="tag v">verified</span></td></tr>
+<tr><td>Model</td><td>Blank Model follows Codex's recommended default (<code>isDefault</code> in <code>model/list</code>); blank effort follows the model's default. Builder ran <code>gpt-6.2-sol</code>, effort <code>low</code>, personality <code>friendly</code></td><td><code>config.ts:34-52</code>; rollout <code>thread_settings_applied</code> <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<p class="src">~/Library/Application Support/Buzz/codex-home/sessions/2026/11/26/rollout-2026-11-26T10-34-40-01a21923-….jsonl (record types and settings only); README.md; runtime.ts</p>
+
+<h2>4. What Buzz controls from within Buzz</h2>
+<div class="scroll"><table><thead><tr><th>Control</th><th>Where</th><th>Mechanism</th></tr></thead><tbody>
+<tr><td>Install / update / ChatGPT sign-in</td><td>Settings &rarr; Agent setup &rarr; Harness defaults &rarr; Codex</td><td><code>codex.sh install/use/login</code></td></tr>
+<tr><td>Interrupt</td><td>Composer while working</td><td><code>turn/interrupt</code> (pending setup stops; key kept)</td></tr>
+<tr><td>Steer</td><td>New mention while working</td><td><code>turn/steer</code>; model/effort changes wait for the next turn</td></tr>
+<tr><td>Compact session / Start a new session</td><td>Composer when idle</td><td><code>thread/compact/start</code> / new thread</td></tr>
+<tr><td>Model, Thinking</td><td>Agent settings; per message</td><td>thread/turn params</td></tr>
+<tr><td>Workspace, Session scope, Instructions</td><td>Agent settings</td><td>thread <code>cwd</code>; session key; developer instructions. A workspace or tool-schema change starts a fresh thread</td></tr>
+<tr><td>Codex apps and plugins</td><td>Agent setting, this device only</td><td>leaves <code>features.apps/plugins</code> to your config</td></tr>
+<tr><td>Auto-compact threshold, huddle voice</td><td>Agent settings (device / next seat)</td><td><code>model_auto_compact_token_limit</code>; realtime voice</td></tr>
+</tbody></table></div>
+<p>Synced across devices (kind-45010 <code>buzz.agent.settings</code>): builder's is <code>{"agentType":"buzz.codex/codex","settings":{"model":"","effort":"","scope":"thread"}}</code> <span class="tag v">verified</span>.</p>
+<h3>What Buzz cannot control</h3>
+<ul>
+<li>Sandbox and approval policy: fixed at <code>danger-full-access</code> / <code>never</code> <span class="tag v">verified</span>.</li>
+<li>Inherited MCP servers and web search: always off <span class="tag v">verified</span>.</li>
+<li>Telemetry: only through the <b>user-level</b> <code>config.toml</code> (shared with all your Codex sessions); a project-local TOML cannot set it (repo observability/README) <span class="tag v">verified</span> (doc).</li>
+<li>Your global <code>AGENTS.md</code>, <code>rules</code> and <code>skills</code>: linked in, not selectable per agent <span class="tag v">verified</span>/<span class="tag i">inferred</span> (that Codex loads them from <code>CODEX_HOME</code>).</li>
+</ul>
+
+<h2>5. Session and context</h2>
+<div class="scroll"><table><thead><tr><th>What</th><th>Where</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Buzz's map: conversation &rarr; Codex thread</td><td><code>~/Library/Application Support/xyz.block.buzz.desktop/agents/state/buzz.codex.sessions.v18%3A&lt;relay&gt;%3A&lt;owner&gt;%3A&lt;agent&gt;</code>; key <code>["&lt;channel&gt;","&lt;root&gt;"]</code> &rarr; <code>{threadId, workspace, at, tools}</code> (<code>tools</code> = schema hash); 200 bindings retained</td><td>field paths; README <span class="tag v">verified</span></td></tr>
+<tr><td>Builder today</td><td>one binding &rarr; thread <code>01a21923-6962-7432-a4e4-5496ead09d4d</code>, workspace <code>.local/handoff/builder</code> (same channel/thread as the coordinator's session)</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Rollout (Codex-owned)</td><td><code>codex-home/sessions/YYYY/MM/DD/rollout-&lt;local time&gt;-&lt;thread-id&gt;.jsonl</code>; archived in <code>archived_sessions/</code></td><td>ls; view-codex-session.md <span class="tag v">verified</span></td></tr>
+<tr><td>Builder rollout</td><td><code>sessions/2026/11/26/rollout-2026-11-26T10-34-40-01a21923-….jsonl</code> (311,348 bytes); <code>session_meta.originator = buzz_codex_plugin</code>, <code>source = vscode</code>, <code>cli_version = 0.172.0</code>, <code>history_mode = paginated</code></td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Thread names</td><td><code>codex-home/session_index.jsonl</code> rows <code>{id, thread_name, updated_at}</code></td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Internal indexes</td><td><code>state_5.sqlite</code>, <code>thread_history_1.sqlite</code>, <code>logs_2.sqlite</code> … (not needed for reading)</td><td><span class="tag v">verified</span> (ls)</td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>Follow the builder from Buzz's conversation key to its Codex thread and that thread's name.</b><span class="path">run in ~/Library/Application Support/xyz.block.buzz.desktop/agents/state (keys cut to 8 characters by jq)</span></figcaption>
+<pre><code>$ jq -c 'to_entries[] | {key: (.key|fromjson|map(.[0:8])), threadId: .value.threadId, fields: (.value|keys)}' buzz.codex.sessions.v18*
+{"key":["92b9ae96","301bd256"],"threadId":"01a21923-6962-7432-a4e4-5496ead09d4d","fields":["at","threadId","tools","workspace"]}
+$ jq -c '{id, thread_name}' "$HOME/Library/Application Support/Buzz/codex-home/session_index.jsonl"
+{"id":"01a21923-6962-7432-a4e4-5496ead09d4d","thread_name":"Buzz #project-smoke · thread 301bd256 · builder · buzz:249bf457ff4d2420"}</code></pre>
+</figure>
+<ul>
+<li><b>Resume</b>: an idle conversation resumes its saved thread (<code>thread/resume</code>); a missing rollout, workspace change or tool-schema change starts a new thread; threads from older Buzz builds in <code>~/.codex</code> are adopted by copy <span class="tag v">verified</span>.</li>
+<li><b>Lost on restart</b>: the in-flight turn (offered for Resume), running background terminals <span class="tag i">inferred</span>; ephemeral wake threads keep no rollout at all <span class="tag v">verified</span>.</li>
+<li><b>Reset</b>: <b>Start a new session</b> <span class="tag v">verified</span>. Rollout retention policy in Codex 0.172.0 <span class="tag u">unknown</span>.</li>
+</ul>
+
+<h2>6. Looking at the session from outside Buzz</h2>
+<pre><code>codex_home="$HOME/Library/Application Support/Buzz/codex-home"
+
+# 1. Find the rollout for a Buzz thread root (thread-scoped sessions record it as session_thread)
+root='&lt;thread-root-id&gt;'
+rg -l -F "session_thread\\\":\\\"$root" "$codex_home/sessions" "$codex_home/archived_sessions" -g 'rollout-*.jsonl'
+
+# 2. Who/where/which model
+r="$codex_home/sessions/2026/11/26/rollout-2026-11-26T10-34-40-01a21923-6962-7432-a4e4-5496ead09d4d.jsonl"
+jq -r 'select(.type=="session_meta") | .payload | [.id,.timestamp,.originator,.cwd,.cli_version] | @tsv' "$r"
+jq -r 'select(.type=="turn_context") | .payload | [.model, .effort, .approval_policy, .sandbox_policy.type] | @tsv' "$r"
+
+# 3. Conversation and tool calls (Buzz sends appear as tools.buzz__send inside exec for Code Mode models)
+jq -r 'select(.type=="response_item") | .payload |
+  if .type=="message" then "\(.role): \([.content[]?.text // empty]|join(" ")|.[0:200])"
+  elif has("call_id") and has("output") then "OUT \(.call_id): \(.output|tostring|.[0:200])"
+  elif has("call_id") then "CALL \(.name // .type) \(.call_id)" else .type end' "$r"
+
+# 4. Tail a running turn
+tail -n0 -F "$r" | jq -rc 'select(.type=="event_msg") | .payload.type'
+
+# 5. Tokens, and the ChatGPT plan's rate-limit windows
+jq -c 'select(.payload.type=="token_count") | .payload | {total:.info.total_token_usage, limits:.rate_limits}' "$r"
+jq -c 'select(.type=="token_usage_record") | .payload | {turn_id, usage}' "$r"</code></pre>
+<figure class="snip live" data-src="live">
+<figcaption><b>Read who started the builder's thread, with which settings, and what its one Buzz turn used.</b><span class="path">run in ~/Library/Application Support/Buzz/codex-home (2026-11-27)</span></figcaption>
+<pre><code>$ r=sessions/2026/11/26/rollout-2026-11-26T10-34-40-01a21923-6962-7432-a4e4-5496ead09d4d.jsonl; jq -r 'select(.type=="session_meta") | .payload | [.originator, .source, .cli_version] | @tsv' "$r"; jq -r 'select(.type=="turn_context") | .payload | [.model, .effort, .approval_policy, .sandbox_policy.type] | @tsv' "$r"
+buzz_codex_plugin	vscode	0.172.0
+gpt-6.2-sol	low	never	danger-full-access
+$ r=sessions/2026/11/26/rollout-2026-11-26T10-34-40-01a21923-6962-7432-a4e4-5496ead09d4d.jsonl; jq -c 'select(.payload.type=="token_count") | .payload.info.total_token_usage' "$r" | tail -1
+{"input_tokens":47154,"cached_input_tokens":23424,"cache_write_input_tokens":0,"output_tokens":102,"reasoning_output_tokens":0,"total_tokens":47256}</code></pre>
+</figure>
+<ul>
+<li>Builder turn totals: two model requests, cumulative 47,256 tokens (23,424 cached input, 102 output). Codex records no cost; Buzz Usage would price it at API list rates as an estimate <span class="tag v">verified</span>.</li>
+<li><code>token_count.rate_limits</code> carries <code>plan_type</code>, <code>primary</code>/<code>secondary</code> windows and credits: the most direct view of subscription consumption <span class="tag v">verified</span> (keys only).</li>
+<li>Live viewer / HTML export from a buzz-app checkout: <code>bin/node scripts/session-debug.mjs '&lt;thread&gt;'</code>, <code>bin/node scripts/export-codex-session.mjs "$r" /tmp/x.html</code> <span class="tag d">design</span> (upstream docs, not run).</li>
+<li><b>Resume in a terminal</b>: possible in principle with <code>CODEX_HOME="$codex_home" codex -c sqlite_home="$codex_home" resume &lt;thread-id&gt;</code>, but upstream says not to use <code>codex resume</code>/<code>exec resume</code>/<code>fork</code> just to view (they continue or branch the thread), Buzz's server may hold the thread's writer lock, and Buzz's dynamic tools would be absent <span class="tag i">inferred</span>; not exercised. Quit Buzz first if you try.</li>
+</ul>
+<figure class="snip live" data-src="live">
+<figcaption><b>Confirm the form of codex resume the terminal recipe would use (help text only; nothing resumed).</b><span class="path">run on the Mac with the PATH codex 0.172.0; output trimmed</span></figcaption>
+<pre><code>$ codex resume --help | head -4
+Resume a previous interactive session (picker by default; use --last to continue the most recent)
+
+Usage: codex resume [OPTIONS] [SESSION_ID] [PROMPT]</code></pre>
+</figure>
+<p class="src">upstream docs/view-codex-session.md, docs/session-debugging.md; rollout record types (counted with jq)</p>
+
+<h2>7. How Hiveyard configures and uses it today</h2>
+<div class="scroll"><table><thead><tr><th>Setting</th><th>Value</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Role</td><td><b>builder</b>: implements in its worktree, returns relative path + SHA-256, mentions the coordinator once (<code>roles/builder.md</code>; stored instructions 1,056 chars vs 1,010-byte file)</td><td><span class="tag v">verified</span>; "pasted then edited" <span class="tag i">inferred</span></td></tr>
+<tr><td>Identity</td><td>name <code>builder</code>, type <code>buzz.codex/codex</code>, relay <code>wss://localhost:8443</code>, pubkey <code>b6caa5af…</code>, same owner as the coordinator</td><td>identities.json <span class="tag v">verified</span></td></tr>
+<tr><td>Workspace / scope</td><td><code>&lt;repo&gt;/.local/handoff/builder</code>, a detached <code>git worktree</code> of the repo (docs/acceptance.md) / thread</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Model / effort</td><td>blank; ran <code>gpt-6.2-sol</code> at <code>low</code></td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Apps and plugins</td><td>off ("Codex apps and plugins were off", acceptance record)</td><td>doc <span class="tag v">verified</span>; current toggle not read</td></tr>
+<tr><td>Memory grant</td><td>Design: <code>ROLE_TOKEN_FILE=~/.hiveyard/gbrain/builder.token config/gbrain/call …</code> from the native shell, because Buzz disables inherited MCP servers (reads agent-builder, project-smoke, shared-core; writes agent-builder). Today no <code>~/.hiveyard/gbrain/</code> and <code>hiveyard-gbrain</code> absent</td><td>README, config/buzz/README.md; ls; status <span class="tag v">verified</span></td></tr>
+<tr><td>Tracing</td><td>Design: merge <code>observability/codex-traces.toml</code> (an <code>[otel]</code> table with keys <code>log_user_prompt</code>, <code>exporter</code>, <code>metrics_exporter</code>, <code>trace_exporter</code>) into the user-level <code>~/.codex/config.toml</code>, then restart Buzz; it then affects every Codex session using that home. Today: not merged; Jaeger absent</td><td>observability/README.md; grep of section headers <span class="tag v">verified</span></td></tr>
+<tr><td>Checks</td><td><code>checks/host.sh</code> (managed binary; <code>CODEX_HOME=&lt;Buzz codex-home&gt; codex login status</code> must say "Logged in using ChatGPT"); <code>checks/subscription.sh --managed codex</code> (<code>exec --ignore-user-config --ephemeral --sandbox read-only --disable apps -c forced_login_method="chatgpt" -c model_provider="openai"</code>, expects <code>1,3,4 8</code>)</td><td>read <span class="tag v">verified</span>; not run here</td></tr>
+<tr><td>Evidence of a Buzz turn</td><td>2026-11-26 10:34 local: one turn, <code>tools.buzz__send</code> returned <code>sent &lt;event-id&gt;</code></td><td>rollout <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="observability/codex-traces.toml:1-6">
+<figcaption><b>The telemetry table Hiveyard wants merged into your user-level Codex config (not merged on this Mac).</b><span class="path">observability/codex-traces.toml:1-6</span></figcaption>
+<pre><code># Merge into the dedicated team's *user-level* Codex config.toml.
+[otel]
+log_user_prompt = false  <span class="c"># no prompt text</span>
+exporter = "none"
+metrics_exporter = "none"
+trace_exporter = { otlp-http = { endpoint = "http://127.0.0.1:4318/v1/traces", protocol = "binary" } }  <span class="c"># traces only, to the loopback Jaeger receiver</span></code></pre>
+</figure>
+<figure class="snip src" data-src="checks/subscription.sh:34-47">
+<figcaption><b>How the managed Codex check points at Buzz's Codex home and runs one ephemeral, read-only, ChatGPT-only turn.</b><span class="path">checks/subscription.sh:34-47</span></figcaption>
+<pre><code>    if [[ $runtime == codex ]]; then
+        [[ -d "$buzz_data/codex-home" ]] || fail 'Buzz-managed Codex home missing. Open its setup in Buzz.'
+        export CODEX_HOME="$buzz_data/codex-home"  <span class="c"># Buzz's home, so Buzz's sign-in is the one tested</span>
+...
+    codex)
+        codex_plan "$binary" || fail 'Sign in to Codex with ChatGPT in this runtime first.'
+        args=(exec --ignore-user-config --ephemeral --sandbox read-only --disable apps  <span class="c"># ignores your config.toml, saves no session</span>
+              -c 'forced_login_method="chatgpt"' -c 'model_provider="openai"' --skip-git-repo-check)</code></pre>
+</figure>
+<h3>Known issues</h3>
+<ul>
+<li>No registered GBrain MCP tool inside a Buzz Codex turn (inherited MCP disabled); the shell route through <code>config/gbrain/call</code> is untested in a Buzz turn per the README milestone table <span class="tag v">verified</span> (doc).</li>
+<li><code>danger-full-access</code> as your macOS user: the builder can read the coordinator's and curators' token files and anything else you own <span class="tag v">verified</span> (doc and code).</li>
+<li>Shared sign-in, settings, AGENTS.md, rules and skills with your personal Codex: the builder is not a clean, team-only Codex <span class="tag v">verified</span>.</li>
+<li>Acceptance record status for the managed Codex turn is stale (a Buzz-run turn completed) <span class="tag v">verified</span>.</li>
+<li>Trace export not configured <span class="tag v">verified</span>.</li>
+</ul>
+<p class="src">roles/builder.md; docs/acceptance.md; config/buzz/README.md; observability/README.md; observability/codex-traces.toml (key names); checks/host.sh; checks/subscription.sh; ~/.codex/config.toml (section headers only)</p>
+
+<h2>8. How to add another Codex agent</h2>
+<ol>
+<li><b>Agents &rarr; New agent &rarr; Create a new agent</b>, Harness <b>Codex</b>; unique name, its own Workspace (for a builder, a separate <code>git worktree</code>), Instructions, <b>Session scope: thread</b> <span class="tag v">verified</span> (README, config/buzz/README.md).</li>
+<li>Buzz creates its keypair (Keychain), owner attestation and <code>identities.json</code> row; it joins the <b>same</b> shared app-server, gets its own threads and its own per-thread credential token <span class="tag v">verified</span>. Its threads are named after the agent, which is also how Buzz Usage finds them (rename carefully) <span class="tag v">verified</span> (docs/agents.md Usage).</li>
+<li>Add it to the room; hand off with real Buzz mentions (same-owner attestation check) <span class="tag v">verified</span> (doc).</li>
+<li>Relay-side membership for desktop-created agents <span class="tag u">unknown</span> (see <a href="agent-claude-code.html">Claude page</a> section 8). A new GBrain grant would be needed for memory <span class="tag d">design</span>.</li>
+</ol>
+
+<h2>Compare with the other three</h2>
+<div class="scroll"><table><thead><tr><th>Aspect</th><th><a href="agent-claude-code.html">Claude Code</a></th><th>Codex (this page)</th><th><a href="agent-goose.html">Goose</a></th><th><a href="agent-pi.html">Pi</a></th></tr></thead><tbody>
+<tr><td>Engine</td><td>Claude Code CLI</td><td>Codex CLI <code>app-server</code></td><td><code>goose-acp</code></td><td>Pi durable SDK in a Node host (not the <code>pi</code> CLI)</td></tr>
+<tr><td>Copy / version here</td><td>Downloaded, 2.1.332, auto-updates</td><td>Downloaded, 0.172.0, auto-updates</td><td>Bundled in Buzz.app, 1.60.1</td><td>npm-installed on first use, 1.5.0 pins; not installed</td></tr>
+<tr><td>Processes</td><td>One per conversation + one spare; 15 min idle stop</td><td>One app-server shared by all local agents</td><td>One per agent; sessions close after 15 min idle</td><td>One host for all Pi agents</td></tr>
+<tr><td>Protocol</td><td>stream-json control protocol</td><td>app-server JSON-RPC (JSONL)</td><td>ACP JSON-RPC 2.0</td><td>Buzz's own JSON-lines RPC</td></tr>
+<tr><td>Buzz tools as</td><td>SDK MCP server <code>buzz</code> on the same pipe</td><td>Dynamic tools <code>buzz__*</code></td><td>Loopback HTTP MCP <code>buzz</code> per session</td><td>Pi extension, <code>buzz_&lt;name&gt;</code></td></tr>
+<tr><td>Default permissions</td><td><code>bypassPermissions</code></td><td><code>danger-full-access</code>, approval <code>never</code></td><td><code>GOOSE_MODE=auto</code>, requests auto-allowed</td><td>No sandbox, no approvals</td></tr>
+<tr><td>Model sign-in</td><td>Own <code>~/.claude</code> login, else Buzz-stored API key</td><td>Shared <code>~/.codex/auth.json</code> (ChatGPT)</td><td>Goose config and secret store</td><td><code>~/.pi/agent/auth.json</code> (API keys)</td></tr>
+<tr><td>Transcript</td><td><code>~/.claude/projects/…/&lt;id&gt;.jsonl</code></td><td><code>Buzz/codex-home/sessions/…/rollout-*.jsonl</code></td><td><code>~/.local/share/goose/sessions/sessions.db</code></td><td><code>Buzz/pi/agents/&lt;pubkey&gt;.sqlite</code></td></tr>
+<tr><td>After Buzz restart</td><td>Resumes saved session</td><td>Resumes saved thread</td><td>New session, re-shown the thread</td><td>Durable; continues</td></tr>
+<tr><td>Holds a Buzz key</td><td>No</td><td>No (all four)</td><td>No</td><td>No</td></tr>
+<tr><td>Used by Hiveyard</td><td>Yes: coordinator</td><td>Yes: builder</td><td>No</td><td>No (stage-3 idea)</td></tr>
+</tbody></table></div>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>Whether the builder's <code>sent &lt;event-id&gt;</code> message is in the relay's history for project-smoke: only the local tool output was checked <span class="tag u">unknown</span>.</li>
+<li>Why effort resolved to <code>low</code> with a blank agent effort (device default vs model default) <span class="tag u">unknown</span>; Buzz's WebView storage was not read.</li>
+<li>That Codex actually loads the linked <code>AGENTS.md</code>/skills/rules into Buzz threads <span class="tag i">inferred</span>; the rollout's developer/user messages were not read for content.</li>
+<li>Terminal resume of a Buzz thread and its interaction with the running server's writer lock: not exercised <span class="tag u">unknown</span>.</li>
+<li>Rollout retention/cleanup in Codex 0.172.0 <span class="tag u">unknown</span>.</li>
+<li>The <code>plugins/cache</code> folders in Buzz's Codex home (openai-curated-remote, claude-plugins-official) exist although apps/plugins are off for threads; who populated them (app-server startup or an earlier setting) <span class="tag u">unknown</span>.</li>
+<li>Codex span content with <code>[otel]</code> merged: never observed on this Mac <span class="tag u">unknown</span>.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

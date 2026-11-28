@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>What remains &amp; roadmap | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>What remains &amp; roadmap</h1>
+<p class="lede">What is proven, what is untested, and what is missing before Hiveyard is a configurable multi-agent system you can point at any project. Everything below is drawn from the other pages; the plan in section 5 is a proposal, not something that exists.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<h2>1. The target, stated so it can be tested</h2>
+<p>"A configurable multi-agent system that works on any project" would mean this, end to end. Each line is an acceptance check.</p>
+<ol>
+<li><b>One definition per project:</b> a small file names the project, its repo or workspace, its room, its agent roster (which agents, which roles, native or contained), its memory scope and its tracing tag. <span class="tag d">design</span></li>
+<li><b>One command sets it up:</b> creates the room, the agent identities and memberships, the workspaces, the memory source, and runs a smoke test that must pass. <span class="tag d">design</span></li>
+<li><b>Agents hand work to each other</b> through the room, and the hand-off is recorded in a form you can audit (room event ids, memory receipts, a trace id). <span class="tag d">design</span></li>
+<li><b>Memory is shared and scoped per project</b> and survives sessions and vendors. <span class="tag d">design</span></li>
+<li><b>You can see what is going on:</b> per agent turns, tool calls and tokens, and one view across agents. <span class="tag d">design</span></li>
+<li><b>Untrusted work is contained</b> by an agent that cannot reach what it should not. <span class="tag d">design</span></li>
+<li><b>It works on a clean Mac</b> from a clone, with an honest time and disk cost. <span class="tag d">design</span></li>
+</ol>
+
+<h2>2. Where each capability stands today</h2>
+<div class="scroll"><table><thead><tr><th>Capability</th><th>State</th><th>Evidence</th><th>What is missing</th></tr></thead><tbody>
+<tr><td>Self-hosted Buzz relay (closed, TLS)</td><td><span class="tag v">works</span></td><td>Five containers running; the Buzz app connects over <code>wss://localhost:8443</code>.</td><td>No restore procedure; relay secrets readable in container config and <code>inspect</code>; unauthenticated relay ports on the internal network; no backups configured. See <a href="infrastructure.html">infrastructure</a>, <a href="ports-flows.html">ports</a>.</td></tr>
+<tr><td>Native agents in Buzz (Claude Code, Codex)</td><td><span class="tag v">works, lightly</span></td><td>Both completed real turns through Buzz on 2026-11-26 and posted via Buzz send tools.</td><td>No agent-to-agent mention has ever happened; only owner to agent. README status is stale. See <a href="agent-claude-code.html">Claude</a>, <a href="agent-codex.html">Codex</a>.</td></tr>
+<tr><td>Contained OpenClaw agent</td><td><span class="tag v">works</span> (stage 1)</td><td>Runs hardened; signs in; answers in <code>containment-lab</code>; containment check 9 pass, 0 fail; browser and optional desktop run.</td><td>Not network-contained; owner-only and in its own room; cannot be driven by the native agents; second agent blocked; embeddings failing; dreaming never run. See <a href="openclaw-containment.html">containment</a>.</td></tr>
+<tr><td>Watching OpenClaw</td><td><span class="tag v">partly</span></td><td><code>agent view</code> serves the Control UI over loopback; shell and logs work.</td><td>Pairing, the Browser, Terminal and Desktop panels were never opened in a real browser. See <a href="openclaw-operations.html">operations</a>.</td></tr>
+<tr><td>Shared memory (GBrain)</td><td><span class="tag u">not deployed</span></td><td>No container, image, volume or tokens on this Mac; acceptance "pass" was an in-process test.</td><td>Build and deploy; prove scoped grants and curator promotion live; connect OpenClaw (design only). See <a href="gbrain.html">GBrain</a>.</td></tr>
+<tr><td>Tracing</td><td><span class="tag v">proven once, not deployed</span></td><td>A throwaway Jaeger received real Claude and Codex traces with token counts on 2026-11-27.</td><td>Permanent Jaeger on non-conflicting ports; agent settings; Buzz-launched agents picking them up (inferred); OpenClaw and relay spans; token totals across agents. See <a href="jaeger.html#lightest-path">Jaeger</a>.</td></tr>
+<tr><td>Examples</td><td><span class="tag d">designed</span></td><td>Ten on the status ladder; only E1 and E2 are scripted.</td><td>None has run live end to end; the public site publishes E1 and E2 without a live run. See <a href="examples.html">catalog</a>.</td></tr>
+<tr><td>Per-project configuration</td><td><span class="tag u">does not exist</span></td><td>Rooms are hard-coded (<code>project-smoke</code>, <code>containment-lab</code>); the agent roster and roles are fixed.</td><td>The whole abstraction in section 1. See section 4.</td></tr>
+</tbody></table></div>
+
+<h2>3. Not tested yet, consolidated</h2>
+<p>Each item is also on its page's "Not verified" list.</p>
+<h3>The core loop</h3>
+<ul>
+<li>A coordinator-to-builder hand-off through the relay (E1 live). The only messages on the relay are the owner mentioning an agent. <span class="tag u">never run</span></li>
+<li>A Buzz-launched agent honouring a settings-file telemetry config. <span class="tag i">inferred</span></li>
+<li><code>./hiveyard demo handoff</code> and <code>demo memory</code>: not run on this Mac. The handoff verifier was run by hand on a scratch copy and passed.</li>
+<li>First-run time and disk use on a clean Mac; the full <code>up --full</code> path, which never completed. <span class="tag u">unknown</span></li>
+</ul>
+<h3>Buzz internals</h3>
+<ul>
+<li>How managed agents get relay membership; their channel roles and what <code>general</code> exposes. <span class="tag u">unknown</span></li>
+<li>The custom-agent recipe on the Buzz page: untested. Goose and Pi: read from source, never run; Pi's storage schema unknown.</li>
+<li>Revoking a desktop-managed agent: the owner attestation has no expiry, so <code>remove-member</code> cannot do it. <span class="tag v">verified limitation</span></li>
+</ul>
+<h3>OpenClaw</h3>
+<ul>
+<li>Control UI pairing, Browser, Terminal and Desktop panels in a real browser.</li>
+<li>Write routes into the agent (workspace and exec piping): documented, untested. Recovery after a relay restart: unit-tested only. A second login while one is pending: unit-tested only.</li>
+<li>Gateway and cron tool denials: not configured (their config keys are unverified upstream). Whether its tool policy exposes <code>computer</code>: unknown.</li>
+<li>Whether the Mac or your LAN is reachable from the agent beyond what was probed: not measured. Upgrade, rollback and a second agent: inferred from code.</li>
+<li>Unpinned inputs: the <code>@openclaw/buzz</code> plugin (installed at first start) and the desktop layer's Debian packages.</li>
+</ul>
+<h3>Memory and visibility</h3>
+<ul>
+<li>Everything about GBrain live: grants, promotion, receipts, backup and restore, the dream cycle, OpenClaw access.</li>
+<li>Jaeger retention (Badger), the repo's <code>jaeger.sh</code> as is, relay span contents, OpenClaw's built-in OpenTelemetry plugin, relay storage encryption, vendor usage dashboards.</li>
+</ul>
+<h3>Engineering hygiene</h3>
+<ul>
+<li>No macOS CI job runs the agent tests (only syntax checks); the suite has not run on a clean machine.</li>
+<li>Public docs over-claim: the README and site say tracing works and publish E1 and E2 without a live run.</li>
+</ul>
+
+<h2>4. What is missing to make it configurable for any project</h2>
+<h3>A. The project abstraction (nothing exists)</h3>
+<ul>
+<li><b>A project definition</b> and a loader. Today the room names, agent names and roles are constants in scripts.</li>
+<li><b>Per-project rooms and memberships</b> created from that definition, with the room no longer fixed (the second-agent block at step 10 is this problem).</li>
+<li><b>Per-project workspaces:</b> where each agent works, with the native agents' folders and OpenClaw's mounted folder both derived from the project.</li>
+<li><b>Per-project memory scope:</b> a GBrain source per project and per-role grants, so two projects do not share facts.</li>
+<li><b>A teardown</b> that removes a project's room, memberships, workspace links and memory source cleanly.</li>
+</ul>
+<h3>B. Agent roster and invocation</h3>
+<ul>
+<li>A way to add or remove an agent from a project without editing scripts, for both routes (Buzz-managed and external bot).</li>
+<li>A supported way for the native agents to address a contained agent: a shared room, an allowed-sender rule, and a decision on the security trade-off. Today OpenClaw listens only to the owner, in its own room.</li>
+<li>A convention for hand-offs: who mentions whom, what the message must contain, how a result is acknowledged. Not defined or demonstrated.</li>
+</ul>
+<h3>C. Memory</h3>
+<ul>
+<li>Deploy GBrain and prove the grant model live.</li>
+<li>Give OpenClaw a least-privilege route to it (the design is a host-side bridge, so no token enters the container).</li>
+<li>Fix OpenClaw's own memory search (embeddings return <code>429 insufficient_quota</code>) or turn it off deliberately.</li>
+</ul>
+<h3>D. Visibility</h3>
+<ul>
+<li>Make tracing permanent: a Jaeger on free ports, Claude and Codex settings, and tag every trace with the project and agent name.</li>
+<li>A small report that totals tokens, turns and tool calls per agent and per project from transcripts, relay messages and traces. It is the only way to get cross-agent totals.</li>
+<li>Record the trace id and room event id in hand-off messages so a hand-off can be reconstructed (example E6).</li>
+</ul>
+<h3>E. Containment and security</h3>
+<ul>
+<li>Stage 2: an allow-list network gateway so an agent can reach only named hosts (the check's egress row stays a gap until then).</li>
+<li>Limit the bot's relay identity to its room; today membership covers the whole relay.</li>
+<li>Close the relay's exposure: authenticate or unpublish the health, metrics, silo console, Postgres and Redis ports; stop passing secrets as container environment variables; make a backup destination real.</li>
+<li>Stage 3: Pi or another harness through the same containment, if wanted.</li>
+</ul>
+<h3>F. Operability</h3>
+<ul>
+<li>A clean-machine run of the whole quickstart with measured time, disk and memory.</li>
+<li>A macOS CI job for the agent tests; an upgrade and rollback procedure for pinned images; a relay backup and restore that has actually been restored.</li>
+</ul>
+
+<h2>5. A proposed order (design)</h2>
+<p>Each phase unlocks the next and ends with a check you can run. This is a proposal for you to reorder, not a commitment.</p>
+<div class="scroll"><table><thead><tr><th>Phase</th><th>Goal</th><th>Work</th><th>Done when</th></tr></thead><tbody>
+<tr><td>0</td><td>Truth in docs</td><td>Fix the README and site over-claims; mark E1 and E2 as not run live; fix the stale status table.</td><td>No public claim exceeds what has been run.</td></tr>
+<tr><td>1</td><td>Prove the core loop</td><td>Run E1 live: coordinator and builder hand off through the relay, verified by a hash.</td><td>An agent-to-agent mention appears on the relay and the verifier passes.</td></tr>
+<tr><td>2</td><td>Light visibility</td><td>Make tracing permanent for Claude and Codex on free ports; write the transcript report script.</td><td>One command prints per-agent turns and tokens for today.</td></tr>
+<tr><td>3</td><td>Memory live</td><td>Deploy GBrain; run E2 live; then E4 (convention recall across threads and vendors).</td><td>A fact written by one agent changes another agent's outcome, with a receipt.</td></tr>
+<tr><td>4</td><td>Project abstraction</td><td>Define the project file; generate rooms, identities, workspaces and memory source from it; unfix the room constant.</td><td>Two different projects run side by side without sharing memory or rooms.</td></tr>
+<tr><td>5</td><td>Contained agent in the loop</td><td>Let a contained agent join a project room under an allowed-sender rule; run E3 (intake airlock) then E7 (web scout).</td><td>Untrusted input is handled in the container and only a sanitised summary crosses.</td></tr>
+<tr><td>6</td><td>Harden</td><td>Stage 2 allow-list; scope the bot identity; close relay exposure; backups.</td><td>The containment check's gap list shrinks, and the relay ports are no longer open.</td></tr>
+</tbody></table></div>
+<p>Phases 1 and 2 are small and independent. Phase 4 is the one that turns a collection of working parts into the system you describe, and it should be designed only after phases 1 to 3 show what the real hand-off and memory flows need.</p>
+
+<h3>A sketch of the project definition (design)</h3>
+<figure class="snip" data-src="design">
+<figcaption><b>What a per-project file might contain; an illustration of the abstraction, not an existing format.</b><span class="path">design sketch, not in the repo, untested: no loader or command reads this today</span></figcaption>
+<pre><code>project: acme-api
+repo: ~/work/acme-api              <span class="c"># the workspace the native agents use</span>
+room: acme-api                     <span class="c"># created, not hard-coded</span>
+agents:
+  - name: lead      kind: claude-code   role: coordinator
+  - name: builder   kind: codex         role: builder
+  - name: scout     kind: openclaw      role: web-intake  contained: true
+memory:
+  source: project-acme-api         <span class="c"># one GBrain source per project</span>
+  grants: { lead: read-write, builder: read, scout: quarantine-write }
+telemetry:
+  tag: acme-api                    <span class="c"># added to every trace</span>
+checks:
+  smoke: ./checks/project-smoke.sh acme-api</code></pre>
+</figure>
+
+<h2>6. Decisions only you can make</h2>
+<ul>
+<li><b>Network trust for a contained agent:</b> allow it into a shared room with native agents (more useful, widens what it can influence), or keep it owner-only and bridge through files (safer, slower).</li>
+<li><b>Tracing privacy:</b> accept that traces include your email and working directories on loopback, or strip them before storing.</li>
+<li><b>Order:</b> whether to start with the core loop (phase 1) and light visibility (phase 2), or with memory.</li>
+<li><b>What "any project" includes:</b> only repositories on this Mac, or also remote or team use, which changes identity, secrets and the relay's exposure.</li>
+</ul>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>This page is a synthesis. Each row links to the page that holds its evidence; the phase plan, the project file and the order are design and untested.</li>
+<li>Effort is not estimated because the first three phases will change what the later ones need.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

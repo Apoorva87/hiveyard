@@ -1,0 +1,801 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GBrain: shared memory | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>GBrain: shared memory</h1>
+<p class="lede">How GBrain (garrytan/gbrain at the pinned commit) stores and retrieves memory, how Hiveyard builds and runs it, how its scoped grants are shared between the coordinator, the builder and a curator, what every agent type keeps in its own Markdown files instead, how OpenClaw's "dreaming" and GBrain's own cycles work, and how to inspect, reset and back up the brain. One fact first: GBrain is not deployed on this Mac today.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<h2>Answers at a glance</h2>
+<div class="scroll"><table><thead><tr><th>Question</th><th>Short answer</th><th>Status</th></tr></thead><tbody>
+<tr><td>How does GBrain work technically?</td><td>A Bun server over PGLite (Postgres in WASM) on one volume. It stores pages in sources, plus derived links, timeline rows, a write journal (receipts) and audit logs. Hiveyard runs it with no embeddings and keyword-only MCP search, and calls it over Streamable-HTTP MCP at <code>/mcp</code>. No LLM or embedding key is supplied. <a href="#how-gbrain-works-technically">Details</a></td><td>answered (from source)</td></tr>
+<tr><td>How is it run here?</td><td>Container <code>hiveyard-gbrain</code>, image built locally from the pinned commit with upstream's test Dockerfile, volume <code>hiveyard-gbrain</code> at <code>/data</code>, port <code>127.0.0.1:3131</code>, network <code>default</code>, health <code>/health?deep=1</code> checked by script, backups to <code>~/.hiveyard/backups/gbrain</code> with the service stopped. Not deployed on this Mac now. <a href="#how-gbrain-is-run-in-this-setup">Details</a></td><td>answered; not exercised live</td></tr>
+<tr><td>How is it shared between agents?</td><td>Four sources, two members, four tokens (<code>coordinator</code>, <code>builder</code>, <code>shared-curator</code>, <code>project-curator</code>) in <code>~/.hiveyard/gbrain</code>. Each token writes only its first source. Agents call through the shell helper <code>config/gbrain/call</code>, not a registered MCP server. Promotion to shared memory goes through a curator and a receipt. The scheme is honour-system on one macOS login. <a href="#how-gbrain-is-shared-between-the-agents">Details</a></td><td>answered</td></tr>
+<tr><td>Is OpenClaw connected?</td><td><strong>No</strong>: no <code>mcp</code> config and no token. It could be connected via <code>mcp.servers</code> with <code>transport: "streamable-http"</code> (design only). <a href="#is-openclaw-connected-to-gbrain">Details</a></td><td>answered (verified)</td></tr>
+<tr><td>Markdown files vs GBrain?</td><td>Claude Code: <code>CLAUDE.md</code>, auto-memory, transcripts. Codex: <code>AGENTS.md</code>, codex-home sessions and memories DB. OpenClaw: <code>AGENTS.md</code>/<code>SOUL.md</code>/<code>USER.md</code>/<code>MEMORY.md</code>/daily notes/<code>DREAMS.md</code> plus SQLite. GBrain is the only cross-agent, cross-thread store, and only by explicit <code>put_page</code>. <a href="#what-is-stored-in-markdown-files-vs-in-gbrain">Table</a></td><td>answered; Codex memories partial</td></tr>
+<tr><td>Thinking / dreaming?</td><td>OpenClaw: a managed cron job "Memory Dreaming Promotion" (<code>0 3 * * *</code> UTC, enabled, never run yet) consolidates daily notes and transcripts into <code>MEMORY.md</code> using the agent's model. GBrain: <code>think</code> and <code>dream</code> exist but need keys or schedules Hiveyard lacks. Its free idle upkeep runs inside <code>serve</code> and would be active once deployed. <a href="#how-thinking-and-dreaming-work">Details</a></td><td>answered; GBrain upkeep inferred, not observed</td></tr>
+<tr><td>Inspect, audit, reset?</td><td>The helper with a token, <code>./hiveyard demo memory [--smoke]</code>, or the owner CLI in a throwaway container while the service is stopped. Upstream audit tables: <code>mcp_request_log</code>, <code>access_read_log</code>. Reset per agent: <code>auth revoke</code> + <code>sources remove</code>. Whole brain: delete the volume and the token files, re-provision. <a href="#inspect-contents-audit-and-receipts-from-outside-the-agents">Commands</a></td><td>answered (commands not run)</td></tr>
+<tr><td>Limitations, acceptance?</td><td>Grants and receipts were proven only against GBrain's handler in-process. Live reachability, a model-issued memory call and the container build are pending. <a href="#known-limitations-and-what-the-acceptance-record-proves">Details</a></td><td>answered</td></tr>
+</tbody></table></div>
+
+<h2>Live state on this Mac (2026-11-27)</h2>
+<p>Nothing of GBrain exists on this Mac right now: no container, no image, no volume, no credentials, no backups. Every runtime statement on this page therefore comes from the repository's scripts, upstream GBrain's source and docs at the pinned commit, and the repository's own acceptance record. I did not start anything. <span class="tag v">verified</span></p>
+<div class="scroll"><table><thead><tr><th>Thing the scripts would create</th><th>Present now?</th><th>How checked</th></tr></thead><tbody>
+<tr><td>Container <code>hiveyard-gbrain</code></td><td>absent</td><td><code>container ls --all</code> (relay stack, OpenClaw agent, buildkit, two unrelated <code>muster-*</code> containers only)</td></tr>
+<tr><td>Image <code>hiveyard-gbrain:d12c584e…</code></td><td>absent</td><td><code>container image ls</code></td></tr>
+<tr><td>Volume <code>hiveyard-gbrain</code></td><td>absent</td><td><code>container volume ls</code></td></tr>
+<tr><td>Credential dir <code>~/.hiveyard/gbrain/</code> (four <code>*.token</code>)</td><td>absent</td><td><code>ls -la ~/.hiveyard</code> (only <code>agents/</code>); <code>HIVEYARD_PRIVATE_DIR</code> is unset</td></tr>
+<tr><td>Build record <code>~/.hiveyard/gbrain-&lt;commit&gt;.arm64.digest</code></td><td>absent</td><td><code>ls</code>, <code>find ~ -maxdepth 4</code></td></tr>
+<tr><td>Backups <code>~/.hiveyard/backups/gbrain/</code></td><td>absent</td><td><code>ls</code></td></tr>
+<tr><td>Pinned Bun base image (<code>BUN_IMAGE</code>)</td><td>present</td><td><code>container image ls --format json</code>: <code>oven/bun@sha256:f2b798e7…</code></td></tr>
+<tr><td>Builder fix <code>~/.config/container/config.toml</code></td><td>present: <code>[build] rosetta = false</code></td><td>read (not a secret)</td></tr>
+<tr><td>Jaeger network <code>hiveyard-traces</code></td><td>absent (only <code>default</code>, <code>hiveyard-buzz</code>)</td><td><code>container network ls</code></td></tr>
+</tbody></table></div>
+<p>The Rosetta setting and the Bun image show that a GBrain image build was attempted on this Mac <span class="tag i">inferred</span>, matching the acceptance record's note that the first ARM64 build failed on a missing <code>src/cli.ts</code>. No successful build is recorded anywhere. No agent has ever called GBrain here: the coordinator's Claude transcript and the Buzz-managed Codex sessions contain zero references to <code>config/gbrain/call</code> or <code>127.0.0.1:3131</code> (counted with <code>grep -c</code>, contents not read), and neither <code>~/.claude.json</code> nor <code>~/.codex/config.toml</code> has a GBrain MCP entry. <span class="tag v">verified</span></p>
+<div class="note warn"><p><strong>Doc disagreement.</strong> The README diagram draws <code>claude --&gt;|MCP · coordinator grant| brain</code> and <code>codex --&gt;|MCP · builder grant| brain</code>, and the docs site's milestone box shows "GBrain grants and restore: pass". Both describe intent. What passed was an in-process test of GBrain's handler, not this deployment (see <a href="#known-limitations-and-what-the-acceptance-record-proves">acceptance record</a>), and agents do not use a registered MCP client: they call the MCP endpoint over HTTP from their shell.</p></div>
+<p class="src">container ls --all; container image ls; container volume ls; container network ls; ls -la ~/.hiveyard; grep -c on ~/.claude/projects/-Users-example-experiments-hiveyard--local-handoff-planning/*.jsonl and ~/Library/Application Support/Buzz/codex-home/sessions; jq keys of ~/.claude.json mcpServers; README.md:23-47; site/concepts.html:21</p>
+
+<h2>How GBrain works technically</h2>
+<p>GBrain is a Bun/TypeScript program (<code>src/cli.ts</code>) that keeps "one brain for you and your company, read by every agent you use". Hiveyard uses a narrow slice of it: one embedded database, four database-only sources, plain-text pages, keyword search, and five MCP operations. Everything in this section was read in upstream source and docs at commit <code>d12c584e</code> (VERSION <code>0.60.772.0</code>). <span class="tag v">verified</span> upstream; not exercised live.</p>
+
+<h3>What it stores</h3>
+<div class="scroll"><table><thead><tr><th>Concept</th><th>Meaning</th><th>Main tables (<code>src/schema.sql</code> + migrations)</th><th>Used by Hiveyard</th></tr></thead><tbody>
+<tr><td>Brain</td><td>"A <strong>brain</strong> is a database." Here: one PGLite file, <code>/data/.gbrain/brain.pglite</code> (config <code>/data/.gbrain/config.json</code>)</td><td>whole database</td><td>yes, one</td></tr>
+<tr><td>Source</td><td>"A named repo of content <em>inside</em> a brain… Slugs are unique per source, not globally." <code>federated=false</code>: only searched when named explicitly</td><td><code>sources</code> (<code>config</code> JSONB holds <code>federated</code>)</td><td>4, unfederated, database-only</td></tr>
+<tr><td>Page</td><td>Unique on <code>(source_id, slug)</code>; slug = lowercased path such as <code>notes/handoff-learnings</code>. Holds <code>compiled_truth</code>, <code>timeline</code>, <code>frontmatter</code>, <code>content_hash</code>, <code>deleted_at</code> (soft delete), a revision</td><td><code>pages</code>, history in <code>page_versions</code></td><td>yes: the only thing agents write</td></tr>
+<tr><td>Chunks and index</td><td>Text chunks with a full-text <code>tsvector</code> and an optional <code>embedding vector(N)</code> (HNSW)</td><td><code>content_chunks</code></td><td>tsvector only; no vectors</td></tr>
+<tr><td>Graph, timeline, entities, facts</td><td>Typed links and backlinks, unresolved links, tags, dated timeline rows, facts, "takes", entity identities</td><td><code>links</code>, <code>wanted_links</code>, <code>tags</code>, <code>timeline_entries</code>, <code>facts</code>, <code>takes</code>, <code>entity_identities</code></td><td>only what free upkeep derives (below)</td></tr>
+<tr><td>Write journal (receipts)</td><td>Every write by <code>request_id</code>: state, outcome, revision</td><td><code>persistence_requests</code>, <code>persistence_effects</code></td><td>yes (<code>get_write_request</code>)</td></tr>
+<tr><td>Access</td><td>Members, their sources, bearer tokens (only a sha256 hash stored), OAuth clients</td><td><code>access_members</code>, <code>access_member_sources</code>, <code>access_tokens</code>, <code>oauth_*</code></td><td>yes</td></tr>
+<tr><td>Audit</td><td>One row per HTTP MCP call (token name, operation, latency, status, redacted params); member reads (operation + page ids, never text, 365 days or 1M rows); an append-only belief ledger</td><td><code>mcp_request_log</code>, <code>access_read_log</code>, <code>belief_events</code></td><td>written automatically</td></tr>
+</tbody></table></div>
+
+<h3>Engine: PGLite, not Postgres</h3>
+<div class="scroll"><table><thead><tr><th></th><th>PGLite (Hiveyard)</th><th>Postgres + pgvector</th></tr></thead><tbody>
+<tr><td>What</td><td>"Embedded Postgres compiled to WASM via ElectricSQL's PGLite. Runs in-process… Same SQL as PostgresEngine."</td><td>External server (Supabase or self-hosted)</td></tr>
+<tr><td>Concurrency</td><td>"One gbrain process opens a PGLite brain at a time"; an owner lock next to the data dir</td><td>Many processes</td></tr>
+<tr><td>Scale guidance</td><td><code>docs/ENGINES.md</code>: "Good for &lt; 1,000 files"; README: personal brains "up to ~50K pages" (the two upstream docs differ). WASM memory capped at 2 GiB; largest page 128 MiB</td><td>Shared, large, multi-machine</td></tr>
+<tr><td>CLI while serving</td><td>Reads (<code>get</code>, <code>list</code>, <code>search</code>, <code>history</code>, <code>timeline</code>, …) and <code>put</code> route through the live server; admin (<code>access</code>, <code>sources</code>, <code>auth</code>) refuse with <code>pglite_busy</code> / <code>live_serve</code></td><td>Direct</td></tr>
+</tbody></table></div>
+
+<h3>Search and retrieval</h3>
+<ul>
+<li><strong>Upstream default</strong>: <code>search</code> is "hybrid search (vector + keyword + RRF)", optionally reranked (Voyage), with no LLM query expansion. <code>gbrain think</code> adds a synthesized, cited answer and needs a chat model.</li>
+<li><strong>In Hiveyard</strong>: <code>init --no-embedding</code> means "Pages are stored without vectors and keyword search keeps working", keyword-only "by design" and not marked degraded. <code>search.mcp_keyword_only=true</code> forces the MCP <code>search</code> handler down the <code>match:"keyword"</code> branch, "no query text to an embedding provider". Keyword mode returns "every page matching the query's keywords (strict full-text match…), paged with <code>next</code>"; rows matching only some words are appended with <code>keyword_fill: true</code>. The keyword path is never reranked and never expanded.</li>
+<li><strong>Scoping</strong>: <code>source_ids</code> narrows within the grant and never widens it; a source outside the grant returns <code>permission_denied</code> (this is the "private cross-source search denied" result in the acceptance record). <code>fields</code> is <code>lean</code> or <code>full</code>.</li>
+<li><strong>Retrieval by name</strong>: <code>get_page</code> with <code>source_id</code>, <code>slug</code>, <code>include_content</code> returns the content and its current revision.</li>
+</ul>
+
+<h3>The MCP server interface</h3>
+<ul>
+<li><strong>Transport</strong>: Streamable HTTP, stateless. <code>POST /mcp</code> takes JSON-RPC; <code>GET /mcp</code> returns 405 ("no SSE channel"); responses may still be <code>text/event-stream</code>, which is why the helper accepts both. Request body cap 4 MiB.</li>
+<li><strong>Auth</strong>: OAuth tokens are tried first, then <code>access_tokens</code> bearers (<code>Authorization: Bearer gbrain_…</code>).</li>
+<li><strong>Health</strong>: <code>/health</code> returns <code>{status, version, engine, build}</code>; <code>/health?deep=1</code> probes the pool and adds <code>deep:true, probe_ms, pool, transport</code>; failures are HTTP 503 with a <code>code</code>.</li>
+<li><strong>Owner dashboard</strong>: <code>/admin</code> (Dashboard, Agents, RequestLog, JobsWatch, Calibration, OAuthConsent, Login). Login needs the owner bootstrap token; in a non-TTY start the generated one is hidden and <code>GBRAIN_ADMIN_BOOTSTRAP_TOKEN</code> should be set. Hiveyard sets no such variable, so how the owner would log in here is <span class="tag u">unknown</span> (settle by starting the service and reading <code>service logs</code>). Binding <code>0.0.0.0</code> without <code>GBRAIN_HTTP_CORS_ORIGIN</code> prints a warning.</li>
+<li><strong>Surface</strong>: <code>--surface full</code> serves every operation: 183 tools in 28 areas (pages 30, jobs 20, admin 11, skills 11, search 10, insights 10, links 9, schema 9, takes 9, memory verbs 7, …). Hiveyard's tokens are rescoped to five, so every other tool is refused for them <span class="tag i">inferred</span> from the operation snapshot.</li>
+</ul>
+<figure class="snip up" data-src="upstream:https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/src/commands/serve-http-mcp.ts#L151-L167">
+<figcaption><b>GBrain's MCP endpoint: GET /mcp is answered 405 because the transport is stateless, and POST /mcp needs a bearer token before any tool runs (Hiveyard sets no rate-limit variable).</b><span class="path">github.com/garrytan/gbrain @ d12c584e: src/commands/serve-http-mcp.ts:151-167</span></figcaption>
+<pre><code>  app.get('/mcp', (_req: Request, res: Response) =&gt; {
+    res.set('Allow', 'POST, DELETE');
+    res.status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed' }, id: null });
+  });
+...
+  // GBRA-431: the rate limits SECURITY.md documents for /mcp, applied when the operator sets them: the IP bucket before
+  // the token lookup, the token bucket after it. Unset, serve --http keeps its unlimited default.
+...
+  app.post('/mcp', ipLimit, withBearerScopeHint(
+    requireBearerAuth({ verifier: resourceVerifier, resourceMetadataUrl }), ['read', 'write'],   <span class="c"># no token, no call</span>
+  ), mcpForegroundMiddleware, tokenLimit, (req: Request, res: Response) =&gt; withEngineScope(engine, () =&gt; withRequestConfigSnapshot(engine, () =&gt; handleMcpPost(req, res))));</code></pre>
+</figure>
+<div class="scroll"><table><thead><tr><th>Tool</th><th>Arguments Hiveyard sends</th><th>Other notable arguments</th><th>Returns / errors</th></tr></thead><tbody>
+<tr><td><code>whoami</code></td><td><code>{}</code></td><td>none</td><td><code>token_name</code>, <code>scopes</code>, <code>write_source</code>, <code>read_sources</code>, <code>access</code>, <code>grant_diagnosis</code>, <code>readiness</code></td></tr>
+<tr><td><code>search</code></td><td><code>query</code>, <code>match:"keyword"</code>, <code>source_ids</code>, <code>fields:"full"</code></td><td><code>limit</code> (20), <code>offset</code>, <code>cursor</code>, <code>types</code>, <code>where</code>, <code>token_budget</code>, <code>recency</code>, <code>min_trust</code></td><td>rows with <code>source_id</code>, <code>slug</code>; <code>permission_denied</code> outside grant</td></tr>
+<tr><td><code>get_page</code></td><td><code>source_id</code>, <code>slug</code>, <code>include_content:true</code></td><td><code>fuzzy</code>, <code>include_deleted</code>, <code>include_timeline_entries</code>, <code>section</code>, <code>grep</code></td><td><code>content</code>, <code>revision</code>, <code>source_id</code></td></tr>
+<tr><td><code>put_page</code></td><td><code>source_id</code>, <code>slug</code>, <code>content</code>, <code>content_origin:"tool_output"</code>, <code>request_id</code>, <code>wait_ms:25000</code>, <code>expected_revision</code> (updates)</td><td><code>force</code>, <code>allow_empty</code>; <code>wait_ms</code> 0–30000, default 5000</td><td>without <code>expected_revision</code>/<code>force</code> it "permits creation only"; same <code>request_id</code> never writes twice; <code>revision_conflict</code>, <code>revision_required</code>, <code>idempotency_conflict</code>, <code>write_pending</code>, <code>permission_denied</code></td></tr>
+<tr><td><code>get_write_request</code></td><td><code>request_id</code></td><td>none</td><td><code>state</code>: queued, running, recovering, committed, conflict, failed, cancelled; <code>revision</code>; <code>retry_after_ms</code>. Needs write scope and the same principal</td></tr>
+</tbody></table></div>
+<p><code>content_origin:"tool_output"</code>, which every Hiveyard script sends, is stored as external and untrusted; the other values are <code>user_said</code> and <code>inferred</code>.</p>
+
+<h3>What needs an LLM or embedding key</h3>
+<div class="scroll"><table><thead><tr><th>Feature</th><th>Needs</th><th>In Hiveyard</th></tr></thead><tbody>
+<tr><td>Keyword search, <code>get_page</code>, <code>put_page</code>, receipts, grants, link and timeline extraction</td><td>nothing ("Keyless keyword retrieval and deterministic link extraction need no model API")</td><td>works</td></tr>
+<tr><td>Vector/hybrid search, reranking</td><td><code>VOYAGE_API_KEY</code> (default) or <code>OPENAI_API_KEY</code> etc.</td><td>off: <code>--no-embedding</code>, no key</td></tr>
+<tr><td>Fact extraction, enrichment, synthesis (<code>think</code>), query expansion, paid dream phases</td><td>chat key: <code>ANTHROPIC_API_KEY</code> or <code>OPENAI_API_KEY</code></td><td>off: no key; "With neither key, extraction stays off and memory comes from agent-authored <code>## Facts</code> fences and the <code>remember</code> verb"</td></tr>
+</tbody></table></div>
+<p>Hiveyard supplies no key to GBrain: the container gets only <code>GBRAIN_HOME</code> and <code>GBRAIN_SELF_UPGRADE_MODE</code>, and the README says "No API keys are involved." <span class="tag v">verified</span></p>
+
+<h3>Resource use</h3>
+<ul>
+<li>Documented: PGLite WASM memory cap 2 GiB, 8 GiB backup cap, 4 MiB HTTP body cap. <code>mcp_request_log</code> grows without bound unless <code>cycle.purge.mcp_request_log_retention_days</code> is set (off by default); doctor warns near 1M rows or 1 GiB. No documented RSS or CPU figure for <code>serve</code>. <span class="tag v">verified</span> upstream</li>
+<li>Hiveyard sets no memory limit, so the container gets Apple Container's default, which shows as 1024 MB for the relay containers on this Mac. That is below PGLite's own 2 GiB ceiling; whether it is enough for this small brain is <span class="tag u">unknown</span> until the service runs.</li>
+</ul>
+<p class="src">upstream at d12c584e: README.md (Architecture, Two ways to query); docs/ENGINES.md; docs/architecture/brains-and-sources.md, RETRIEVAL.md; docs/guides/multi-source-brains.md, remote-mcp.md, concurrent-writes.md, memory-boundaries.md; docs/mcp/ADMIN.md, DEPLOY.md, TOOL_REFERENCE.md; docs/TOOL_CATALOG.md; src/schema.sql; src/core/ops/search.ts; src/commands/serve-http-mcp.ts, serve-http-metrics.ts; behavior-changes.d/keyless_by_choice_not_degraded_gbra585.md, embedding_disabled_every_route_9715.md, cli_reads_through_live_pglite_serve.md</p>
+
+<h3>Architecture diagram</h3>
+<div class="diagram"><svg viewBox="0 0 960 550" role="img" aria-labelledby="gbd-t gbd-d" xmlns="http://www.w3.org/2000/svg">
+<title id="gbd-t">GBrain in Hiveyard</title>
+<desc id="gbd-d">On the Mac, the Claude coordinator, the Codex builder and the owner's scripts call config/gbrain/call, which reads one token file and POSTs JSON-RPC to 127.0.0.1:3131. That port is published from the hiveyard-gbrain container on the default network, where gbrain serve checks the grant and runs one of five operations against PGLite on the hiveyard-gbrain volume. The OpenClaw container shares the default network but has no GBrain configuration or token.</desc>
+<style>
+.gb{fill:#141922;stroke:#3a4656;stroke-width:1}
+.gg{fill:none;stroke:#2b3544;stroke-width:1.2}
+.go{fill:none;stroke:#ef7b7b;stroke-width:1.2;stroke-dasharray:6 4}
+.gt{fill:#d9dee5;font:12.5px -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+.gs{fill:#8a95a3;font:11px -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+.gk{fill:#f2b66d;font:11px ui-monospace,Menlo,monospace}
+.gh{fill:#8a95a3;font:600 11px -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;letter-spacing:.5px}
+.gl{fill:none;stroke:#7cc4ff;stroke-width:1.4}
+.gla{fill:none;stroke:#f2b66d;stroke-width:1.2;stroke-dasharray:4 3}
+.glr{fill:none;stroke:#ef7b7b;stroke-width:1.2;stroke-dasharray:4 3}
+</style>
+<defs>
+<marker id="gma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7cc4ff"/></marker>
+<marker id="gmy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f2b66d"/></marker>
+<marker id="gmr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ef7b7b"/></marker>
+</defs>
+<rect class="gg" x="10" y="10" width="460" height="530" rx="8"/>
+<text class="gh" x="24" y="29">MAC HOST · ONE macOS USER</text>
+<rect class="gb" x="30" y="40" width="420" height="36" rx="4"/>
+<text class="gt" x="240" y="63" text-anchor="middle">Buzz desktop · one native session per thread</text>
+<rect class="gb" x="30" y="96" width="200" height="52" rx="4"/>
+<text class="gt" x="130" y="117" text-anchor="middle">Coordinator · Claude Code</text>
+<text class="gs" x="130" y="136" text-anchor="middle">shell: bypassPermissions</text>
+<rect class="gb" x="250" y="96" width="200" height="52" rx="4"/>
+<text class="gt" x="350" y="117" text-anchor="middle">Builder · Codex</text>
+<text class="gs" x="350" y="136" text-anchor="middle">shell: danger-full-access</text>
+<rect class="gb" x="30" y="190" width="200" height="56" rx="4"/>
+<text class="gt" x="130" y="213" text-anchor="middle">config/gbrain/call</text>
+<text class="gs" x="130" y="232" text-anchor="middle">curl · loopback URL only · 1 try</text>
+<rect class="gb" x="250" y="190" width="200" height="60" rx="4"/>
+<text class="gt" x="350" y="210" text-anchor="middle">Owner terminal</text>
+<text class="gs" x="350" y="227" text-anchor="middle">memory/service · checks/memory.py</text>
+<text class="gs" x="350" y="242" text-anchor="middle">examples/memory/*.sh</text>
+<rect class="gb" x="30" y="290" width="200" height="64" rx="4"/>
+<text class="gt" x="130" y="310" text-anchor="middle">~/.hiveyard/gbrain/</text>
+<text class="gk" x="130" y="327" text-anchor="middle">coordinator · builder</text>
+<text class="gk" x="130" y="343" text-anchor="middle">shared-curator · project-curator</text>
+<rect class="gb" x="250" y="290" width="200" height="64" rx="4"/>
+<text class="gt" x="350" y="314" text-anchor="middle">~/.hiveyard/backups/gbrain/</text>
+<text class="gs" x="350" y="333" text-anchor="middle">*.gbrain-backup (service stopped)</text>
+<rect class="gb" x="30" y="400" width="200" height="40" rx="4"/>
+<text class="gt" x="130" y="425" text-anchor="middle">127.0.0.1:3131 (published)</text>
+<text class="gs" x="30" y="478">No GBrain MCP server in Claude or Codex config.</text>
+<text class="gs" x="30" y="494">Buzz v1.0.6 disables inherited MCP servers in Codex</text>
+<text class="gs" x="30" y="510">threads, so agents call /mcp from their shell.</text>
+<path class="gl" d="M130,148 L130,188" marker-end="url(#gma)"/>
+<path class="gl" d="M350,148 L216,188" marker-end="url(#gma)"/>
+<path class="gl" d="M250,220 L232,220" marker-end="url(#gma)"/>
+<path class="gla" d="M130,290 L130,248" marker-end="url(#gmy)"/>
+<text class="gk" x="138" y="274">own file only (honour system)</text>
+<path class="gl" d="M30,232 L20,232 L20,420 L28,420" marker-end="url(#gma)"/>
+<path class="gl" d="M230,420 L485,420 L485,134 L518,134" marker-end="url(#gma)"/>
+<text class="gs" x="244" y="413">HTTP · Authorization: Bearer gbrain_…</text>
+<rect class="gg" x="500" y="10" width="450" height="380" rx="8"/>
+<text class="gh" x="514" y="29">CONTAINER hiveyard-gbrain · default NETWORK · ABSENT NOW</text>
+<rect class="gb" x="520" y="44" width="410" height="44" rx="4"/>
+<text class="gt" x="725" y="62" text-anchor="middle">gbrain serve --http (Bun, src/cli.ts)</text>
+<text class="gs" x="725" y="79" text-anchor="middle">--bind 0.0.0.0 --port 3131 --surface full · GBRAIN_HOME=/data</text>
+<rect class="gb" x="520" y="108" width="200" height="52" rx="4"/>
+<text class="gt" x="620" y="129" text-anchor="middle">POST /mcp</text>
+<text class="gs" x="620" y="147" text-anchor="middle">JSON-RPC tools/call</text>
+<rect class="gb" x="730" y="108" width="200" height="52" rx="4"/>
+<text class="gt" x="830" y="129" text-anchor="middle">GET /health?deep=1</text>
+<text class="gs" x="830" y="147" text-anchor="middle">no token · engine, version</text>
+<rect class="gb" x="520" y="180" width="410" height="44" rx="4"/>
+<text class="gt" x="725" y="199" text-anchor="middle">Grant check: token → member, sources, scopes</text>
+<text class="gs" x="725" y="215" text-anchor="middle">rescoped to 5 operations</text>
+<rect class="gb" x="520" y="244" width="410" height="44" rx="4"/>
+<text class="gt" x="725" y="262" text-anchor="middle">whoami · search (keyword) · get_page</text>
+<text class="gs" x="725" y="279" text-anchor="middle">put_page (request_id, expected_revision) · get_write_request</text>
+<rect class="gb" x="520" y="308" width="410" height="64" rx="4"/>
+<text class="gt" x="725" y="328" text-anchor="middle">PGLite (Postgres in WASM) · /data · volume hiveyard-gbrain</text>
+<text class="gs" x="725" y="345" text-anchor="middle">agent-coordinator · agent-builder · shared-core · project-smoke</text>
+<text class="gs" x="725" y="362" text-anchor="middle">no embeddings · provision/backup via throwaway container</text>
+<path class="gl" d="M620,160 L620,178" marker-end="url(#gma)"/>
+<path class="gl" d="M725,224 L725,242" marker-end="url(#gma)"/>
+<path class="gl" d="M725,288 L725,306" marker-end="url(#gma)"/>
+<rect class="go" x="510" y="420" width="430" height="100" rx="8"/>
+<text class="gt" x="725" y="442" text-anchor="middle">hiveyard-agent-openclaw · networks default + hiveyard-buzz</text>
+<text class="gs" x="725" y="461" text-anchor="middle">no mcp config · no GBrain token</text>
+<text class="gs" x="725" y="478" text-anchor="middle">own memory: memory-core (MEMORY.md, memory/*.md, DREAMS.md, SQLite)</text>
+<text class="gs" x="725" y="495" text-anchor="middle">dreaming cron 0 3 * * * (UTC)</text>
+<path class="glr" d="M880,420 L880,392" marker-end="url(#gmr)"/>
+<text class="gs" x="870" y="410" text-anchor="end">network path only (guest IP:3131)</text>
+</svg></div>
+<p class="src">infra/apple-container/memory/service; config/gbrain/call; config/gbrain/provision.sh; agents/openclaw/openclaw.seed.json; config/buzz/README.md:26-38</p>
+
+<h2>How GBrain is run in this setup</h2>
+<p>One script owns the service: <code>infra/apple-container/memory/service {build|provision|start|stop|status|logs|backup|restore-check ARCHIVE RUN_ID}</code>. It sources <code>versions.lock</code> (<code>GBRAIN_VERSION=0.60.772.0</code>, <code>GBRAIN_COMMIT=d12c584e087952cf48a170ce36011e0370ab9e27</code>, <code>BUN_IMAGE=oven/bun@sha256:f2b798e7…</code>, "Bun 1.4.4") and runs everything with <code>umask 077</code>. <span class="tag v">verified</span> The relay and Jaeger services beside it are on <a href="infrastructure.html">Relay and infrastructure</a>; all ports and paths are on <a href="reference.html">Reference</a>.</p>
+
+<h3>The container</h3>
+<div class="scroll"><table><thead><tr><th>Setting</th><th>Value</th><th>Tag</th></tr></thead><tbody>
+<tr><td>Name, label</td><td><code>hiveyard-gbrain</code>, <code>io.hiveyard.service=hiveyard-gbrain</code></td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Image</td><td><code>hiveyard-gbrain:&lt;GBRAIN_COMMIT&gt;</code>, built locally (never pulled)</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Command</td><td><code>sh -ec 'test -f /data/.hiveyard-setup/ready || { echo "Run memory/service provision first" &gt;&amp;2; exit 1; }; exec bun run /app/src/cli.ts serve --http --bind 0.0.0.0 --port 3131 --surface full'</code></td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Environment</td><td><code>GBRAIN_HOME=/data</code>, <code>GBRAIN_SELF_UPGRADE_MODE=off</code>; no model or embedding key</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Volume</td><td>named volume <code>hiveyard-gbrain</code> mounted at <code>/data</code> (the whole database)</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Port</td><td><code>-p 127.0.0.1:3131:3131</code>: loopback on the Mac only</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Network</td><td>no <code>--network</code> flag, so Apple Container's <code>default</code> (192.168.64.0/24 here). The server binds <code>0.0.0.0</code> inside, so any container on <code>default</code> (OpenClaw included) can reach <code>&lt;guest-ip&gt;:3131</code></td><td><span class="tag v">verified</span> flags; <span class="tag i">inferred</span> reach</td></tr>
+<tr><td>User, root FS, capabilities</td><td>not set: the image's default user (the Dockerfile has no <code>USER</code>, so root), writable root, default capabilities</td><td><span class="tag i">inferred</span></td></tr>
+<tr><td>CPU / memory</td><td>not set: Apple Container defaults. Other Hiveyard services started without limits show 4 CPUs and 1024 MB in <code>container ls</code></td><td><span class="tag i">inferred</span></td></tr>
+<tr><td>Restart policy, container health check</td><td>none. Nothing restarts it; health is checked by scripts (below)</td><td><span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="infra/apple-container/memory/service:15-138">
+<figcaption><b>Start the long-running server: refuse until provisioning has finished, then serve MCP over HTTP on port 3131, published on the Mac's loopback only.</b><span class="path">infra/apple-container/memory/service:15-138</span></figcaption>
+<pre><code>serve_command='test -f /data/.hiveyard-setup/ready || { echo "Run memory/service provision first" &gt;&amp;2; exit 1; }; exec bun run /app/src/cli.ts serve --http --bind 0.0.0.0 --port 3131 --surface full'
+...
+base=(--platform linux/arm64 -e GBRAIN_SELF_UPGRADE_MODE=off)   <span class="c"># the only variables: no model or embedding key</span>
+state=(-e GBRAIN_HOME=/data -v "$name:/data")                   <span class="c"># the whole brain is this named volume</span>
+gb=(bun run /app/src/cli.ts)
+...
+    container run -d --name "$name" --label "io.hiveyard.service=$name" "${base[@]}" "${state[@]}" -p 127.0.0.1:3131:3131 \
+        "$image" sh -ec "$serve_command"   <span class="c"># no --network (so default), no --read-only, --cap-drop or --user</span></code></pre>
+</figure>
+
+<h3>Image build from the pinned commit</h3>
+<ol>
+<li><code>git init</code> a temp dir, <code>git fetch --depth 1 https://github.com/garrytan/gbrain.git $GBRAIN_COMMIT</code>, check out, and assert <code>HEAD == GBRAIN_COMMIT</code>.</li>
+<li>Build context: <code>package.json</code>, <code>bun.lock</code>, <code>bunfig.toml</code>, <code>patches/</code>, plus <code>gbrain-source.tar.gz</code> from <code>git archive</code> of that commit.</li>
+<li>The Dockerfile is upstream's <code>tests/docker/Dockerfile</code> with its single <code>COPY . .</code> rewritten to <code>ADD gbrain-source.tar.gz /app/</code> (awk fails the build if that line is not found exactly once). Reason: Apple Container 1.3.1 left <code>src/cli.ts</code> out of the bulk copy on the setup Mac.</li>
+<li><code>container build --platform linux/arm64 --build-arg BUN_IMAGE=… -t hiveyard-gbrain:&lt;commit&gt;</code>. Progress goes to a private log <code>~/.hiveyard/gbrain-build.XXXXXX</code>.</li>
+<li>If the log says "Rosetta is not installed", it offers to write <code>[build] rosetta = false</code> to <code>~/.config/container/config.toml</code> (only if the file does not exist), runs <code>container system start</code>, checks the effective property and retries once.</li>
+<li>Records the image's linux/arm64 manifest digest in <code>~/.hiveyard/gbrain-&lt;commit&gt;.arm64.digest</code>. <code>provision</code>, <code>start</code>, <code>backup</code> and <code>restore-check</code> refuse to run if the local image no longer matches it.</li>
+</ol>
+<figure class="snip src" data-src="infra/apple-container/memory/service:54-73">
+<figcaption><b>Fetch exactly the pinned GBrain commit, swap upstream's bulk COPY for an explicit source archive, and build the ARM64 image.</b><span class="path">infra/apple-container/memory/service:54-73</span></figcaption>
+<pre><code>    git init -q "$source_dir"
+    git -C "$source_dir" fetch -q --depth 1 https://github.com/garrytan/gbrain.git "$GBRAIN_COMMIT"   <span class="c"># one commit, no branch</span>
+    git -C "$source_dir" checkout -q --detach FETCH_HEAD
+    [[ $(git -C "$source_dir" rev-parse HEAD) == "$GBRAIN_COMMIT" ]]   <span class="c"># set -e: anything else aborts</span>
+    context="$work/context"
+    mkdir "$context"
+    cp "$source_dir"/{package.json,bun.lock,bunfig.toml} "$context/"
+    cp -R "$source_dir/patches" "$context/"
+    git -C "$source_dir" archive --format=tar.gz --output="$context/gbrain-source.tar.gz" "$GBRAIN_COMMIT"
+    # Explicit inputs keep the pinned CLI tree in Apple Container's build context.
+    awk '
+        $0 == "COPY . ." { print "ADD gbrain-source.tar.gz /app/"; replaced++; next }
+        { print }
+        END { if (replaced != 1) exit 1 }
+    ' "$source_dir/tests/docker/Dockerfile" &gt; "$context/Dockerfile"   <span class="c"># fails unless COPY . . occurs exactly once</span>
+    build_image() (
+        cd "$context"
+        container build --platform linux/arm64 --progress plain --build-arg "BUN_IMAGE=$BUN_IMAGE" \
+            -f Dockerfile -t "$image" .   <span class="c"># tag hiveyard-gbrain:&lt;GBRAIN_COMMIT&gt;</span>
+    )</code></pre>
+</figure>
+<p>What the upstream Dockerfile does: <code>FROM ${BUN_IMAGE}</code>, <code>apt-get install git ca-certificates</code> (unpinned Debian packages, so a rebuild can change the digest, as <code>docs/memory.md</code> warns), <code>bun install --frozen-lockfile</code>, copy the source, and a build-time smoke <code>bun run src/cli.ts bootstrap --help</code>. Upstream wrote it as the image for an offline bootstrap end-to-end test, run with <code>--network none --read-only --cap-drop ALL</code>. Hiveyard reuses it as a long-running service image without those flags. <span class="tag v">verified</span></p>
+<figure class="snip up" data-src="upstream:https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/tests/docker/Dockerfile#L9-L33">
+<figcaption><b>The upstream test-image recipe Hiveyard reuses as its service image: Bun base, unpinned Debian packages, frozen dependencies, the source, and a CLI smoke test.</b><span class="path">github.com/garrytan/gbrain @ d12c584e: tests/docker/Dockerfile:9-33</span></figcaption>
+<pre><code>ARG BUN_IMAGE=oven/bun:1.4.4   <span class="c"># Hiveyard passes the digest-pinned BUN_IMAGE</span>
+FROM ${BUN_IMAGE}
+...
+RUN apt-get update \
+    &amp;&amp; apt-get install -y --no-install-recommends git ca-certificates \
+    &amp;&amp; rm -rf /var/lib/apt/lists/*
+...
+WORKDIR /app
+...
+COPY package.json bun.lock bunfig.toml ./
+COPY patches/ patches/
+RUN bun install --frozen-lockfile
+...
+COPY . .   <span class="c"># the line Hiveyard rewrites to ADD gbrain-source.tar.gz /app/</span>
+...
+RUN bun run src/cli.ts bootstrap --help &gt; /dev/null</code></pre>
+</figure>
+<p class="src">infra/apple-container/memory/service:50-113; https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/tests/docker/Dockerfile; docs/memory.md:3-13</p>
+
+<h3>Provisioning (offline, service stopped)</h3>
+<p><code>service provision</code> creates the volume if missing, creates <code>~/.hiveyard/gbrain</code> (mode 0700), then runs a throwaway container from the same image with the volume at <code>/data</code>, the credential dir at <code>/credentials</code> and <code>config/gbrain</code> read-only at <code>/bootstrap</code>, executing <code>provision.sh</code>. Each step leaves a marker in <code>/data/.hiveyard-setup/</code>, so a rerun skips finished steps. <span class="tag v">verified</span></p>
+<pre><code>gbrain init --pglite --no-embedding            # only if /data/.gbrain/config.json is absent
+gbrain config set search.mcp_keyword_only true
+gbrain sources add {shared-core|project-smoke|agent-coordinator|agent-builder} --no-federated
+gbrain access member add {coordinator|builder}
+# per role: coordinator, builder, shared-curator, project-curator
+gbrain auth create hiveyard-ROLE --member MEMBER --sources LIST --scopes read,write   # prints the gbrain_… bearer once
+gbrain auth rescope --token hiveyard-ROLE --operations get_page,put_page,search,get_write_request,whoami
+# bearer moved to /credentials/ROLE.token; then touch /data/.hiveyard-setup/ready</code></pre>
+<p>Mint safety: the raw <code>auth create</code> output goes to a private <code>.ROLE.mint.XXXXXX</code>, the extracted bearer to <code>.ROLE.pending</code>, and only then to <code>ROLE.token</code>. An interruption leaves those files for owner recovery. The script refuses if a <code>ROLE.token</code> already exists without its grant marker ("Check that this credential directory belongs to this volume"). <code>start</code> refuses to serve until the <code>ready</code> marker exists. <span class="tag v">verified</span></p>
+<figure class="snip src" data-src="config/gbrain/provision.sh:15-60">
+<figcaption><b>The real provisioning steps: a keyword-only brain, four unfederated sources, two members and four rescoped tokens, each step leaving a marker so a rerun skips it.</b><span class="path">config/gbrain/provision.sh:15-60 (runs inside a throwaway container from the GBrain image)</span></figcaption>
+<pre><code>if [ ! -f "$GBRAIN_HOME/.gbrain/config.json" ]; then
+    gb init --pglite --no-embedding
+fi
+gb config set search.mcp_keyword_only true
+...
+for source in shared-core project-smoke agent-coordinator agent-builder; do
+    if [ ! -f "$marks/source-$source" ]; then
+        gb sources add "$source" --no-federated
+        touch "$marks/source-$source"
+...
+for role in coordinator builder shared-curator project-curator; do
+    case $role in
+        coordinator|builder) member=$role; sources="agent-$role,shared-core,project-smoke" ;;   <span class="c"># first id = the one write source</span>
+        shared-curator) member=coordinator; sources=shared-core ;;
+        project-curator) member=coordinator; sources=project-smoke ;;
+    esac
+...
+            gb auth create "hiveyard-$role" --member "$member" --sources "$sources" --scopes read,write &gt; "$report"   <span class="c"># bearer printed once, into a private file</span>
+            awk 'NF == 1 &amp;&amp; $1 ~ /^gbrain_[[:alnum:]_-]+$/ {print $1; n++} END {exit n != 1}' "$report" &gt; "$pending"
+...
+        gb auth rescope --token "hiveyard-$role" --operations get_page,put_page,search,get_write_request,whoami
+        mv "$pending" "$tokenfile"   <span class="c"># only now does ROLE.token exist</span>
+        touch "$marks/grant-$role"
+...
+touch "$marks/ready"   <span class="c"># service start refuses to serve without it</span></code></pre>
+</figure>
+<p class="src">config/gbrain/provision.sh; infra/apple-container/memory/service:114-122; docs/memory.md:23-34</p>
+
+<h3>Lifecycle, health and the front door</h3>
+<div class="scroll"><table><thead><tr><th>Command</th><th>What it does</th><th>Precondition</th></tr></thead><tbody>
+<tr><td><code>service build</code></td><td>Build and record the digest (above)</td><td>network to GitHub, Docker Hub, Debian mirrors and the npm registry (<code>bun install</code>)</td></tr>
+<tr><td><code>service provision</code></td><td>Init database, sources, members, four grants</td><td>service not running; image matches record</td></tr>
+<tr><td><code>service start</code></td><td>Start; reuse a matching container; replace one whose image or command changed (volume kept)</td><td>volume exists; image matches record</td></tr>
+<tr><td><code>service stop</code> / <code>status</code> / <code>logs</code></td><td><code>container stop</code> / <code>container inspect</code> / <code>container logs</code></td><td>none</td></tr>
+<tr><td><code>service backup</code></td><td><code>gbrain backup create --output /backup/hiveyard-&lt;UTC&gt;-&lt;uuid&gt;.gbrain-backup --json</code> in a throwaway container; prints the path under <code>~/.hiveyard/backups/gbrain/</code></td><td>service stopped</td></tr>
+<tr><td><code>service restore-check ARCHIVE RUN_ID</code></td><td>Restores the archive into <code>/tmp/restored</code> of a throwaway container that sees only that archive (read-only), reads <code>notes/hiveyard-smoke-RUN_ID</code> from <code>shared-core</code> and <code>agent-builder</code>, discards everything</td><td>a smoke run ID from <code>checks/memory.py</code></td></tr>
+</tbody></table></div>
+<ul>
+<li><strong>Exclusive volume.</strong> <code>service-state.sh read_service</code> reads the full container inventory and refuses if any other non-stopped container mounts the volume, if a container named <code>hiveyard-gbrain</code> has a different owner label or data mount, or if the listing fails. PGLite must have one owner. <span class="tag v">verified</span></li>
+<li><strong>Health.</strong> <code>GET /health?deep=1</code> needs no token. <code>checks/worker-reachability.sh</code> requires <code>status=="ok"</code>, <code>deep==true</code>, <code>engine=="pglite"</code>, <code>version==GBRAIN_VERSION</code>, first from the Mac at <code>127.0.0.1:3131</code>, then from a disposable Bun container on <code>default</code> using the inspected guest IP. <span class="tag v">verified</span></li>
+<li><strong>Front door.</strong> <code>./hiveyard up</code> defaults to <code>--core</code> and does not start GBrain. <code>./hiveyard up --full</code>, <code>./start.command</code> with no argument, or double-clicking it, runs steps 4–5: build if the digest record or image is missing, <code>provision</code> if the container is not running, <code>start</code>, then the reachability check. <code>./hiveyard down</code> / <code>stop.command</code> runs <code>service stop</code>. <code>./hiveyard status</code> lists the container and prints <code>GBrain MCP http://127.0.0.1:3131/mcp</code>. <code>./hiveyard demo memory [--smoke]</code> checks each token's <code>whoami</code>, then runs <code>checks/memory.py</code>. <span class="tag v">verified</span></li>
+</ul>
+<figure class="snip src" data-src="checks/worker-reachability.sh:6-18">
+<figcaption><b>The health gate in ./start.command --full: GBrain must report the pinned version on PGLite, first from the Mac, then from a throwaway Linux container on the default network.</b><span class="path">checks/worker-reachability.sh:6-18</span></figcaption>
+<pre><code>healthy() {
+  jq -e --arg version "$GBRAIN_VERSION" \
+    '.status == "ok" and .deep == true and .engine == "pglite" and .version == $version' &gt;/dev/null
+}
+curl --noproxy '*' -fsS --max-time 10 --retry 12 --retry-delay 2 --retry-all-errors \
+  'http://127.0.0.1:3131/health?deep=1' | healthy   <span class="c"># 1: the Mac's loopback, no token needed</span>
+address=$(container inspect hiveyard-gbrain | jq -er '.[0].status.networks[0].ipv4Address | split("/")[0]')
+container run --rm --platform linux/arm64 --network default --user 1000:1000 --entrypoint bun \
+  "$BUN_IMAGE" -e '
+    const res = await fetch(process.argv[1], {signal: AbortSignal.timeout(10000)});
+    if (!res.ok) throw Error("GBrain returned HTTP " + res.status);
+    console.log(await res.text());
+  ' "http://$address:3131/health?deep=1" | healthy   <span class="c"># 2: the guest IP, as any container on default would</span></code></pre>
+</figure>
+<p class="src">infra/apple-container/memory/service; infra/apple-container/service-state.sh; checks/worker-reachability.sh; start.command:96-117; stop.command; hiveyard:58-118; examples/memory/preflight.sh</p>
+
+<h3>Backup and real restore</h3>
+<p>Ordinary shutdown keeps the named volume. A backup is a full database archive, sensitive, kept in the owner's private dir (<code>*.gbrain-backup</code> is also in <code>.gitignore</code>). The repo's drill: <code>service stop</code>, <code>service backup</code>, <code>service start</code>, <code>checks/memory.py --verify RUN_ID</code>, <code>service restore-check /abs/ARCHIVE RUN_ID</code>. <span class="tag v">verified</span></p>
+<figure class="snip src" data-src="infra/apple-container/memory/service:143-168">
+<figcaption><b>Back up the stopped brain into the owner's private folder, and prove an archive restores by reading two smoke fixtures in a throwaway container.</b><span class="path">infra/apple-container/memory/service:143-168</span></figcaption>
+<pre><code>backup)
+    stopped   <span class="c"># refuses while serve holds PGLite</span>
+    container volume inspect "$name" &gt;/dev/null
+    mkdir -p "$backup_dir"
+    file="hiveyard-$(date -u +%Y%m%dT%H%M%SZ)-$(uuidgen).gbrain-backup"
+    container run --rm "${base[@]}" "${state[@]}" -v "$backup_dir:/backup" "$image" "${gb[@]}" \
+        backup create --output "/backup/$file" --json   <span class="c"># full, unencrypted database archive</span>
+    echo "$backup_dir/$file"
+    ;;
+restore-check)
+...
+    container run --rm "${base[@]}" -v "$work:/backup:ro" "$image" sh -ec '
+        bun run /app/src/cli.ts backup restore /backup/input.gbrain-backup --into /tmp/restored --json
+        export GBRAIN_HOME=/tmp/restored
+        bun run /app/src/cli.ts get "notes/hiveyard-smoke-$1" --source-id shared-core &gt; /tmp/shared.txt
+        grep -Fq "Hiveyard shared smoke $1" /tmp/shared.txt
+...
+        echo "Restored shared and builder fixtures for $1"
+    ' sh "$run_id"   <span class="c"># no volume mounted: the restored copy dies with the container</span></code></pre>
+</figure>
+<p>A real recovery has no script. <code>docs/memory.md</code> describes it: <code>gbrain backup restore ARCHIVE --into /absolute/new-root</code> into a separate persistent volume (destination must be absent), review the restore receipt (purge replay, detached sources), and note that GBrain revokes archived credentials on restore, so fresh grants must be minted and the allow/deny checks repeated before switching the team over. Above the upstream 8 GiB archive limit, use upstream's quiesced physical copy. Upstream detail: <code>backup create</code> takes the real PGLite writer lock and writes a checksummed, <strong>unencrypted</strong> full dump (mode 0600), and accepts only the managed layout <code>&lt;root&gt;/.gbrain/brain.pglite</code>, which <code>/data</code> matches. <code>backup restore</code> marks every archived token revoked, deletes OAuth clients, cancels queued writes, replays newer purges from <code>purge-events.jsonl</code> (or <code>--purge-mirror</code>), and reports <code>state: ready, setup_required: true</code>. Consistent with that, <code>restore-check</code> reads its fixtures with the CLI, not with the (revoked) tokens. <span class="tag v">verified</span> upstream. Hiveyard's real-restore path: <span class="tag d">design</span> (not exercised; <code>provision.sh</code> as written would not re-mint over a restored root, because its marker files decide what to skip <span class="tag i">inferred</span>)</p>
+<p class="src">docs/memory.md:42-54; infra/apple-container/memory/service:143-169; .gitignore</p>
+
+<h3>What happens if GBrain is down</h3>
+<ul>
+<li>An agent's <code>config/gbrain/call</code> fails at curl (connection refused); it makes one attempt and exits non-zero. There is no queue, cache or fallback. The role files give no instruction for this case beyond "report blockers". <span class="tag v">verified</span> helper; <span class="tag i">inferred</span> agent behaviour</li>
+<li>Buzz chat, the relay and OpenClaw keep working: nothing else depends on GBrain. <span class="tag i">inferred</span></li>
+<li>A write whose response was lost is resolved after restart with <code>get_write_request</code> for the same <code>request_id</code> and the same token; the acceptance record says a reopened database returned the curator's original receipt. <span class="tag v">verified</span> in the record, not live</li>
+<li><code>./hiveyard demo memory</code> reports <code>GBrain is not answering. Start it with: ./hiveyard up --full</code>. <span class="tag v">verified</span></li>
+</ul>
+
+<h2>How GBrain is shared between the agents</h2>
+<p>One brain (one PGLite database), four <em>sources</em> inside it, two <em>members</em>, four bearer tokens. Each token carries a grant: which sources, which scopes, which operations. GBrain checks it on every call. <span class="tag v">verified</span></p>
+
+<h3>Sources</h3>
+<div class="scroll"><table><thead><tr><th>Source</th><th>Purpose</th><th>Created with</th></tr></thead><tbody>
+<tr><td><code>agent-coordinator</code></td><td>The coordinator's private notes</td><td rowspan="4"><code>gbrain sources add NAME --no-federated</code>: database-only (no Markdown repo behind it), not in federated default search</td></tr>
+<tr><td><code>agent-builder</code></td><td>The builder's private notes</td></tr>
+<tr><td><code>shared-core</code></td><td>Reviewed facts for the whole team</td></tr>
+<tr><td><code>project-smoke</code></td><td>Reviewed facts for the <code>project-smoke</code> room</td></tr>
+</tbody></table></div>
+
+<h3>Members, roles and tokens</h3>
+<p>The four bearer files live in <code>${HIVEYARD_PRIVATE_DIR:-$HOME/.hiveyard}/gbrain/</code> (directory 0700, files written under <code>umask 077</code>, so 0600). Each holds one line, a bearer of the form <code>gbrain_…</code>. Names only; the directory does not exist on this Mac now. <span class="tag v">verified</span></p>
+<div class="scroll"><table><thead><tr><th>File</th><th>GBrain token name</th><th>Member</th><th><code>--sources</code></th><th>Reads</th><th>Writes</th><th>Meant for</th></tr></thead><tbody>
+<tr><td><code>coordinator.token</code></td><td><code>hiveyard-coordinator</code></td><td><code>coordinator</code></td><td><code>agent-coordinator,shared-core,project-smoke</code></td><td>all three</td><td><code>agent-coordinator</code></td><td>Claude coordinator (and the reviewer mode)</td></tr>
+<tr><td><code>builder.token</code></td><td><code>hiveyard-builder</code></td><td><code>builder</code></td><td><code>agent-builder,shared-core,project-smoke</code></td><td>all three</td><td><code>agent-builder</code></td><td>Codex builder</td></tr>
+<tr><td><code>shared-curator.token</code></td><td><code>hiveyard-shared-curator</code></td><td><code>coordinator</code></td><td><code>shared-core</code></td><td><code>shared-core</code></td><td><code>shared-core</code></td><td>Curator for one approved promotion, or the human running <code>promote.sh</code></td></tr>
+<tr><td><code>project-curator.token</code></td><td><code>hiveyard-project-curator</code></td><td><code>coordinator</code></td><td><code>project-smoke</code></td><td><code>project-smoke</code></td><td><code>project-smoke</code></td><td>Curator for <code>project-smoke</code> (no script uses it)</td></tr>
+</tbody></table></div>
+<p>All four are created with <code>--scopes read,write</code> and then rescoped to the operations <code>get_page, put_page, search, get_write_request, whoami</code>. The Reads/Writes columns are the repo's documented grant table, and the in-process test confirmed them: the builder's <code>put_page</code> to <code>shared-core</code> and its search of <code>agent-coordinator</code> were refused with <code>permission_denied</code>. <span class="tag v">verified</span> (docs/memory.md:25-30; checks/memory.py; acceptance record)</p>
+<p><strong>Why a token with three sources writes only one.</strong> Upstream rule: a token has exactly one write source, the first id in <code>--sources</code>; the rest are its read set. <code>docs/mcp/ADMIN.md</code>: "the first id is the write source, the list is the read set." <code>put_page</code> refuses any other <code>source_id</code> from a remote caller with <code>permission_denied</code> ("This source is outside the current write grant"). So <code>agent-coordinator,shared-core,project-smoke</code> writes only <code>agent-coordinator</code>, and <code>shared-core</code> alone writes <code>shared-core</code>. The order in <code>provision.sh</code> is therefore what makes the grant table true, and reordering that list would silently change who writes where. <span class="tag v">verified</span> upstream</p>
+<figure class="snip up" data-src="upstream:https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/src/core/persistence/write-grant.ts#L5-L29">
+<figcaption><b>Upstream's write rule: a remote caller writes exactly one source, its grant's write source, and a write naming any other source is refused with permission_denied.</b><span class="path">github.com/garrytan/gbrain @ d12c584e: src/core/persistence/write-grant.ts:5-29</span></figcaption>
+<pre><code>/** The one source a remote caller may write: its grant's source, else the connection's, else default. */
+export function grantedWriteSource(ctx: OperationContext): string {
+  return ctx.auth?.sourceId ?? ctx.sourceId ?? 'default';
+}
+...
+export function writeGrantRefusal(ctx: OperationContext, suggestion: string, retry?: { tool: string; arguments: Record&lt;string, unknown&gt; }): OperationError {
+  const granted = grantedWriteSource(ctx);
+  const writable = granted === ALL_SOURCES || granted === NO_SOURCES ? [] : [granted];
+  const e = new OperationError('permission_denied', 'This source is outside the current write grant.', suggestion);</code></pre>
+</figure>
+<p>Two more upstream rules apply. Once two or more members exist, a token bound to no member is refused remote reads (<code>requester_scope_required</code>). Reads by member-bound tokens are logged to <code>access_read_log</code>. <span class="tag v">verified</span> upstream</p>
+
+<h3>Curator promotion flow</h3>
+<p>The runnable version is scenario 2 in <code>examples/memory/</code> (see <a href="setup-examples.html">Setup and example teams</a>). Receipts and revisions are also the memory evidence the tracing procedure records (<a href="observability.html">Tracing, tokens and agent-to-agent</a>).</p>
+<div class="diagram"><pre>
+ builder (own token)          thread (Buzz, signed)          curator (shared-curator token)        GBrain
+ ───────────────────          ─────────────────────          ──────────────────────────────        ──────
+ put_page agent-builder  ──────────────────────────────────────────────────────────────────────▶ committed
+ put_page shared-core    ──────────────────────────────────────────────────────────────────────▶ permission_denied
+ "proposal: fact, slug, ─────▶ proposal event
+  public evidence"                    │ human picks curator + destination
+                                      └────────────────────▶ check fact vs evidence vs audience
+                                                              request_id = fresh UUID
+                                                              [update: get_page include_content → revision]
+                                                              put_page shared-core {request_id,
+                                                                 content, content_origin: tool_output,
+                                                                 expected_revision?, wait_ms: 25000} ──▶ write_pending | timeout | ok
+                                                              get_write_request {request_id} (poll) ──▶ queued/running/recovering → committed + revision
+                              ◀──── source, slug, revision, request_id, evidence posted in thread
+ get_page shared-core    ──────────────────────────────────────────────────────────────────────▶ reads promoted fact
+</pre></div>
+<ol>
+<li><strong>Propose.</strong> An agent posts the fact, a suggested slug under <code>notes/</code>, and evidence everyone in the room may see, in the thread. It stays a proposal until a receipt exists.</li>
+<li><strong>Assign.</strong> Two variants exist in the repo. (a) <code>roles/curator.md</code> and <code>docs/memory.md</code>: the human assigns curator mode to a trusted existing agent and releases the curator credential for that one session. (b) <code>examples/memory/README.md</code>: the human runs <code>examples/memory/promote.sh</code> personally "so the curator token never reaches an agent's shell". (b) is the safer default and the only one with a script. <span class="tag v">verified</span></li>
+<li><strong>Write.</strong> A fresh UUID <code>request_id</code>; for an edit, the <code>expected_revision</code> from a fresh <code>get_page</code>. A stale revision returns <code>revision_conflict</code> and leaves the committed page intact; that requires a fresh review, not a retry.</li>
+<li><strong>Resolve.</strong> <code>write_pending</code> or a timeout is resolved only by <code>get_write_request</code> with the same request ID and the same principal (the builder cannot read the curator's receipt). <code>promote.sh</code> and <code>checks/memory.py</code> poll for up to 45 s.</li>
+<li><strong>Record.</strong> Post source, slug, revision, request ID and the evidence reference in the original thread. <code>promote.sh</code> then reads the page back with the builder's own token.</li>
+</ol>
+<figure class="snip src" data-src="examples/memory/promote.sh:25-45">
+<figcaption><b>The curator step as a script: write one reviewed fact to shared-core under a fresh request ID, then trust only the committed receipt for that ID.</b><span class="path">examples/memory/promote.sh:25-45</span></figcaption>
+<pre><code>content=$(printf '%s\n\nEvidence: %s' "$fact" "$evidence")
+request_id=$(uuidgen | tr 'A-Z' 'a-z')   <span class="c"># the write's idempotency key</span>
+...
+args=$(jq -n --arg slug "$slug" --arg content "$content" --arg id "$request_id" --arg rev "$revision" '
+    {source_id: "shared-core", slug: $slug, content: $content, content_origin: "tool_output",
+     request_id: $id, wait_ms: 25000}
+    + (if $rev != "" then {expected_revision: $rev} else {} end)')
+...
+if ! out=$(rpc shared-curator put_page &lt;&lt;&lt; "$args" 2&gt;&amp;1); then   <span class="c"># the curator token, never an agent's</span>
+    [[ $out == write_pending || $out == *timed\ out* || $out == *"curl: (28)"* ]] \
+        || { report fail promote "put_page was refused: $out"; exit 1; }
+    report wait promote 'Write is pending. Resolving it by its request ID.'
+fi
+if ! committed=$(receipt "$request_id" shared-curator 2&gt;&amp;1); then   <span class="c"># polls get_write_request for up to 45 s</span>
+    report fail promote "No committed receipt: $committed"
+    exit 1
+fi
+report pass promote "Committed revision $committed"</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>What the curator sees when promote.sh succeeds, run here against the repo's stand-in service because GBrain is not deployed.</b><span class="path">run 2026-11-27 with throwaway random tokens in a scratch folder; mock_gbrain.py is not GBrain, and its revision format is its own</span></figcaption>
+<pre><code>cd /Users/example/experiments/hiveyard
+S=&lt;scratchpad&gt;
+mkdir -p $S/gbrain
+for r in coordinator builder shared-curator; do openssl rand -hex 16 &gt; $S/gbrain/$r.token; done
+python3 -I examples/memory/test/mock_gbrain.py $S/gbrain $S/port &amp; pid=$!
+sleep 1
+export GBRAIN_URL=http://127.0.0.1:$(cat $S/port)/mcp HIVEYARD_PRIVATE_DIR=$S
+examples/memory/promote.sh --slug notes/events-fixture \
+  --fact 'The handoff fixture has 6 events and 3 distinct names.' \
+  --evidence 'checks/handoff/events.txt in the project worktree'
+step  promote   Writing shared-core/notes/events-fixture with request 7820c105-c574-4f4b-960b-d921ed7e4c59
+wait  promote   Write is pending. Resolving it by its request ID.   <span class="c"># the stand-in answers write_pending once, on purpose</span>
+pass  promote   Committed revision rev-1
+pass  promote   The builder can read the promoted fact with its own grant
+Post this in the thread:
+  source    shared-core
+  slug      notes/events-fixture
+  revision  rev-1
+  request   7820c105-c574-4f4b-960b-d921ed7e4c59
+  evidence  checks/handoff/events.txt in the project worktree
+...
+kill $pid; rm -rf $S</code></pre>
+</figure>
+<p class="src">roles/curator.md; docs/memory.md:36-40; examples/memory/promote.sh, lib.sh, prompts.md; checks/memory.py:73-98; README.md:65-77</p>
+
+<h3>How an agent is pointed at GBrain</h3>
+<p><strong>Not through MCP client configuration.</strong> Buzz v1.0.6's Codex harness "explicitly disables inherited MCP servers on thread start", so a <code>[mcp_servers.gbrain]</code> entry in Codex settings would not reach a Buzz turn, and protected Claude also restricts MCP configuration. The repo's route is the agent's own shell: <span class="tag v">verified</span></p>
+<pre><code>printf '%s\n' '{}' | ROLE_TOKEN_FILE=/Users/&lt;you&gt;/.hiveyard/gbrain/builder.token \
+  /abs/path/to/hiveyard/config/gbrain/call whoami</code></pre>
+<p><code>config/gbrain/call TOOL &lt; args.json</code> wraps one JSON object from stdin as <code>{"jsonrpc":"2.0","id":&lt;uuid&gt;,"method":"tools/call","params":{"name":TOOL,"arguments":…}}</code> and POSTs it with curl to <code>http://127.0.0.1:3131/mcp</code> (or <code>GBRAIN_URL</code>, which must be loopback <code>http://127.0.0.1|localhost:PORT/mcp</code>), with <code>Accept: application/json, text/event-stream</code>, <code>--noproxy '*'</code>, <code>--max-time 35</code>, one attempt. The bearer is read from the file by curl's <code>--variable role@FILE</code> and expanded into the <code>Authorization</code> header, so it never appears in argv or the environment. The caller decodes JSON or SSE and checks <code>result.isError</code>. The agent gets the two absolute paths through its role instructions (<code>examples/memory/prompts.md</code>). <span class="tag v">verified</span></p>
+<figure class="snip src" data-src="config/gbrain/call:4-17">
+<figcaption><b>The entire helper agents use for memory: wrap one JSON object as an MCP tools/call and POST it to loopback GBrain, with curl reading the bearer from the caller's token file.</b><span class="path">config/gbrain/call:4-17</span></figcaption>
+<pre><code>[[ $# == 1 &amp;&amp; -n "$1" ]] || { echo "Usage: $0 TOOL &lt; arguments.json" &gt;&amp;2; exit 2; }
+: "${ROLE_TOKEN_FILE:?set ROLE_TOKEN_FILE to the calling agent’s assigned bearer file}"   <span class="c"># the caller picks the token: honour system</span>
+[[ -s "$ROLE_TOKEN_FILE" &amp;&amp; -r "$ROLE_TOKEN_FILE" ]] || { echo 'Cannot read the assigned bearer file.' &gt;&amp;2; exit 1; }
+# GBRAIN_URL exists so tests can use a stand-in service. Only loopback is accepted, so a token never leaves this Mac.
+url=${GBRAIN_URL:-http://127.0.0.1:3131/mcp}
+[[ $url =~ ^http://(127\.0\.0\.1|localhost):[0-9]+/mcp$ ]] || { echo 'GBRAIN_URL must be a loopback http://127.0.0.1:PORT/mcp address.' &gt;&amp;2; exit 2; }
+rpc=$(jq -cse --arg tool "$1" --arg id "$(uuidgen)" '
+    if length == 1 and (.[0] | type) == "object" then
+        {jsonrpc: "2.0", id: $id, method: "tools/call", params: {name: $tool, arguments: .[0]}}
+    else error("expected one JSON object on stdin") end')
+printf '%s' "$rpc" | curl --disable --noproxy '*' --silent --show-error --fail-with-body --max-time 35 \
+    --variable "role@$ROLE_TOKEN_FILE" --expand-header 'Authorization: Bearer {{role:trim}}' \
+    -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' \
+    --data-binary @- "$url"   <span class="c"># one attempt; the bearer never appears in argv or the environment</span></code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>What the helper prints: the raw JSON-RPC envelope (here once as SSE, once as plain JSON), with a refused write arriving as isError true and permission_denied inside the text.</b><span class="path">same stand-in run as the promote.sh example above; the stand-in alternates SSE and JSON on purpose and its payloads are simplified; real GBrain was not called</span></figcaption>
+<pre><code>cd /Users/example/experiments/hiveyard
+S=&lt;scratchpad&gt;
+...
+printf '{}' | ROLE_TOKEN_FILE=$S/gbrain/builder.token config/gbrain/call whoami; echo
+event: message
+data: {"jsonrpc": "2.0", "id": "52D02B21-6938-401C-9BA2-92476C06A9A7", "result": {"content": [{"type": "text", "text": "{\"role\": \"builder\"}"}], "isError": false}}
+
+printf '%s' '{"source_id":"shared-core","slug":"notes/x","content":"x","content_origin":"tool_output","request_id":"r1"}' \
+  | ROLE_TOKEN_FILE=$S/gbrain/builder.token config/gbrain/call put_page; echo
+{"jsonrpc": "2.0", "id": "D526F26A-B747-461F-B481-D7123DFDF213", "result": {"content": [{"type": "text", "text": "{\"error\": \"permission_denied\"}"}], "isError": true}}</code></pre>
+</figure>
+<p>For reference only: the registered-client shapes upstream GBrain documents for a remote brain with a bearer token, pointed at this service. Hiveyard configures none of these, none exist on this Mac, and the Codex one would be ignored inside a Buzz v1.0.6 Codex thread. <span class="tag d">design</span></p>
+<pre><code># Claude Code (docs/mcp/CLAUDE_CODE.md); the token ends up in ~/.claude.json
+claude mcp add gbrain -t http http://127.0.0.1:3131/mcp -H "Authorization: Bearer &lt;coordinator token&gt;"
+
+# Codex (docs/mcp/CODEX.md): token kept in an environment variable
+export GBRAIN_REMOTE_TOKEN=&lt;builder token&gt;
+codex mcp add gbrain --url http://127.0.0.1:3131/mcp --bearer-token-env-var GBRAIN_REMOTE_TOKEN
+
+# Codex, the block gbrain's own installer writes (src/core/bootstrap/codex-toml.ts)
+[mcp_servers.gbrain]
+url = "http://127.0.0.1:3131/mcp"
+http_headers = { Authorization = "Bearer &lt;token&gt;" }</code></pre>
+<p>Either way the token lands in a file or environment the same unrestricted agent can read, so a registered client would not change the honour-system limit below.</p>
+
+<h3>The honour-system limits</h3>
+<div class="note bad"><p><strong>The grants hold only if each agent presents its own token.</strong> All four token files belong to one macOS user. A Buzz Claude turn runs with <code>bypassPermissions</code> and a Codex turn with <code>danger-full-access</code> and <code>approvalPolicy: never</code>, so either agent's shell can read every file in <code>~/.hiveyard/gbrain</code>, including the curator tokens, plus the other agent's workspace and the container CLI. Mode 0600 stops other OS users only. GBrain enforces the grant of whatever token it is shown. <span class="tag v">verified</span> (config/buzz/README.md:3,38; docs/acceptance.md:45; README.md:85)</p></div>
+<ul>
+<li>A real boundary needs OS-level isolation: a separate macOS login per agent, or agents in containers that are only given their own token. Stage-1 OpenClaw shows the second path but holds no GBrain token. <span class="tag d">design</span></li>
+<li>The repo advises: use a dedicated team login and synthetic data, keep sensitive personal memory on a separate brain, never hand an agent the whole credential directory.</li>
+<li>Curator tokens share the coordinator's member identity, so GBrain's audit attributes curator writes to member <code>coordinator</code>; the token name (<code>hiveyard-shared-curator</code>) distinguishes them <span class="tag i">inferred</span>.</li>
+</ul>
+<p class="src">config/gbrain/call; config/buzz/README.md:26-38; examples/memory/prompts.md; roles/builder.md, coordinator.md</p>
+
+<h2>Is OpenClaw connected to GBrain?</h2>
+<div class="note bad"><p><strong>No.</strong> The contained OpenClaw agent has no GBrain configuration and no GBrain credential. <span class="tag v">verified</span></p></div>
+<ul>
+<li>The live <code>~/.hiveyard/agents/openclaw/config/openclaw.json</code> has exactly the top-level keys <code>browser, channels, desktop, gateway, plugins, secrets</code>; the seed <code>agents/openclaw/openclaw.seed.json</code> has the same without <code>desktop</code>, which <code>generate.sh</code> adds when the desktop is enabled. There is no <code>mcp</code> key, so no <code>mcp.servers</code> entry. The only plugin entry is <code>buzz</code>. (Read with <code>jq 'del(.gateway.auth.token)'</code>.)</li>
+<li><code>agents/openclaw/generate.sh</code> never writes an MCP section; nothing under <code>agents/</code> mentions a GBrain token. <code>provision.sh</code> mints only coordinator, builder and the two curator tokens. No GBrain token file exists on this Mac anyway.</li>
+<li>The containment check names GBrain only as a network gap: "GBrain: not running now; would be reachable on the shared network (its calls need a token the agent does not have)". The agent is on <code>default</code>, the same network as GBrain (see <a href="openclaw-containment.html">OpenClaw container, mounts and network</a>).</li>
+<li>OpenClaw's own memory is its built-in <code>memory-core</code> plugin (Markdown files plus SQLite in its state volume), described below.</li>
+</ul>
+<h3>How it could be connected</h3>
+<p>Everything in this subsection is <span class="tag d">design</span>: nothing was configured or tested.</p>
+<ol>
+<li>Add a source <code>agent-openclaw</code>, a member <code>openclaw</code> and a grant in <code>provision.sh</code> (for example reads <code>agent-openclaw</code> and <code>shared-core</code>, writes <code>agent-openclaw</code>), stopping the service first. The current script loops over a fixed list, so this is a code change.</li>
+<li>Put the bearer where OpenClaw resolves secrets (its <code>secrets.providers</code> already reads <code>/state/secrets/buzz.key</code> as a file) and add an outbound server under <code>mcp.servers</code> in the generated config. OpenClaw's shipped docs (<code>/app/docs/cli/mcp/transports.md</code>) give this shape for Streamable HTTP:
+<pre><code>{
+  "mcp": {
+    "servers": {
+      "gbrain": {
+        "url": "http://&lt;hiveyard-gbrain guest IP on default&gt;:3131/mcp",
+        "transport": "streamable-http",
+        "requestTimeoutMs": 30000,
+        "headers": { "Authorization": "Bearer ${GBRAIN_TOKEN}" }
+      }
+    }
+  }
+}</code></pre>
+Without <code>transport</code>, OpenClaw defaults to <code>sse</code>, which GBrain does not serve (its <code>GET /mcp</code> returns 405). <code>${VAR}</code> substitution in headers is documented. GBrain's own <code>docs/mcp/OPENCLAW.md</code> declares the server with <code>openclaw mcp set gbrain '{"url":"…/mcp","transport":"streamable-http"}'</code> and says to keep the bearer in the Gateway's environment, never in <code>openclaw.json</code>. Two Hiveyard constraints collide with that: the config is read-only inside the agent (<code>OPENCLAW_CONFIG_READONLY=1</code>), so <code>generate.sh</code> would have to write the entry, and the run specification deliberately passes no secret in the container's environment. The <code>127.0.0.1</code> URL that <code>config/gbrain/call</code> insists on does not work from inside the agent, because the agent's loopback is its own.</li>
+<li>Pin the address. GBrain's guest IP can change when its container is recreated, the same problem <code>agent start</code> already handles for Caddy.</li>
+</ol>
+<p>Implications: stage 1 has open egress, so a token placed inside the agent can be sent anywhere and would expose every source it can read, including <code>shared-core</code> and <code>project-smoke</code>. The config is read-only to the agent, but the state volume is not. GBrain would enforce only the grant; OpenClaw's MCP tool calls would appear in GBrain's request log under the new member. OpenClaw's memory-core and dreaming would keep running in parallel: GBrain would be an extra tool, not a replacement for <code>MEMORY.md</code>. <span class="tag i">inferred</span></p>
+<p class="src">agents/openclaw/openclaw.seed.json; agents/openclaw/generate.sh; jq keys of ~/.hiveyard/agents/openclaw/config/openclaw.json (token removed); agents/check.sh:372,700; config/gbrain/provision.sh:21-38; container exec … cat /app/docs/cli/mcp.md, /app/docs/cli/mcp/transports.md</p>
+
+<h2>What is stored in Markdown files vs in GBrain</h2>
+<p>Hiveyard adds no context engine. Each runtime keeps its own instruction and memory files, and GBrain is the only layer shared across agents and threads. Nothing enters GBrain by itself: there is no capture hook, no embedding and no sync from these files. <span class="tag v">verified</span> (README "How context and memory work"; provision flags)</p>
+<div class="scroll"><table><thead><tr><th>Agent</th><th>Item (path)</th><th>Holds</th><th>Written by</th><th>Read by</th><th>Durability and scope</th><th>On this Mac now</th></tr></thead><tbody>
+<tr><td rowspan="5">Claude Code (coordinator, native, Buzz-managed 2.1.332)</td><td>Role text <code>roles/coordinator.md</code> (+ <code>reviewer.md</code>, <code>curator.md</code> by assignment)</td><td>What it may read and write, which GBrain grant, when to stop</td><td>Human, pasted into the Buzz agent's instructions</td><td>Harness, every turn (delivery: <a href="buzz-agents.html">Buzz agents</a>)</td><td>Until the human edits the agent</td><td>repo files present</td></tr>
+<tr><td><code>CLAUDE.md</code> in the working folder or its parents, <code>~/.claude/CLAUDE.md</code></td><td>Project and user instructions</td><td>Human (or the agent when asked)</td><td>Claude Code at session start</td><td>Durable, per folder or per user</td><td>none: no <code>CLAUDE.md</code> in <code>.local/handoff/planning</code>, the repo, <code>~/experiments</code>, <code>~</code> or <code>~/.claude</code></td></tr>
+<tr><td>Auto memory <code>~/.claude/projects/&lt;folder-slug&gt;/memory/</code></td><td>Notes Claude Code keeps for itself</td><td>The agent itself</td><td>Claude Code at session start</td><td>Durable, per working folder, private to this agent</td><td>absent for the planning folder</td></tr>
+<tr><td>Transcript <code>~/.claude/projects/-Users-…-hiveyard--local-handoff-planning/&lt;session&gt;.jsonl</code></td><td>The full session, tool calls and results</td><td>Harness</td><td>Harness on resume; the owner; trace tooling</td><td>Durable until deleted; one session per Buzz thread</td><td>one transcript (710 KB, 2026-11-26)</td></tr>
+<tr><td>Planning folder <code>.local/handoff/planning</code></td><td>Working notes and review findings</td><td>The agent</td><td>The agent, the owner</td><td>Durable, per assignment</td><td>empty</td></tr>
+<tr><td rowspan="4">Codex (builder, native, Buzz-managed 0.172.0)</td><td>Role text <code>roles/builder.md</code></td><td>Same as above, builder grant</td><td>Human</td><td>Harness, every turn</td><td>Until edited</td><td>present</td></tr>
+<tr><td><code>AGENTS.md</code>: global <code>~/.codex/AGENTS.md</code> (Buzz's <code>codex-home/AGENTS.md</code> is a symlink to it) and any in the worktree</td><td>Instructions</td><td>Human</td><td>Codex at session start</td><td>Durable, per user or repo</td><td>global file is 0 bytes; worktree <code>.local/handoff/builder</code> has none</td></tr>
+<tr><td>Codex home <code>~/Library/Application Support/Buzz/codex-home/</code>: <code>sessions/</code>, <code>thread_history_1.sqlite</code>, <code>state_5.sqlite</code>, <code>memories_1.sqlite</code>; <code>config.toml</code> symlinked to <code>~/.codex/config.toml</code></td><td>Rollout transcripts, thread state; a Codex memories store</td><td>Harness (memories: Codex's own feature)</td><td>Harness</td><td>Durable, per user</td><td>1 session file; <code>memories_1.sqlite</code> 45 KB; whether Codex's memories feature is active in Buzz turns <span class="tag u">unknown</span></td></tr>
+<tr><td>Worktree <code>.local/handoff/builder</code></td><td>Artifacts it returns (path + SHA-256)</td><td>The agent</td><td>Reviewer, owner</td><td>Durable, per assignment</td><td>present</td></tr>
+<tr><td rowspan="5">OpenClaw (contained, image 2026.11.10)</td><td>Workspace <code>/workspace</code> = <code>~/.hiveyard/agents/openclaw/workspace</code>: <code>AGENTS.md</code>, <code>SOUL.md</code>, <code>USER.md</code>, <code>IDENTITY.md</code>, <code>BOOTSTRAP.md</code></td><td>Instructions, persona, user profile (<code>USER.md</code>)</td><td>Seeded by OpenClaw at first start; OpenClaw's docs say instructions are human-written and <code>USER.md</code> is updated by consolidation or on request</td><td>OpenClaw at session start</td><td>Durable on the Mac; untrusted input (the folder is an agent-made git repo)</td><td>present (seed files, 2026-11-26)</td></tr>
+<tr><td><code>MEMORY.md</code>, <code>memory/YYYY-MM-DD.md</code>, <code>DREAMS.md</code>, <code>memory/dreaming/&lt;phase&gt;/</code></td><td>Curated long-term facts; daily notes; Dream Diary</td><td>Daily notes: the agent and the pre-compaction memory flush. <code>MEMORY.md</code>: the dreaming deep phase (primary writer) or an explicit user request. <code>DREAMS.md</code>: dreaming</td><td><code>MEMORY.md</code> injected at session start (main session); daily notes via <code>memory_search</code> / <code>memory_get</code></td><td>Durable, this agent only</td><td>all absent (no <code>memory/</code> yet)</td></tr>
+<tr><td>State volume <code>/state/agents/main/agent/openclaw-agent.sqlite</code></td><td>Sessions, transcripts, memory index state, standing intents, auth profiles</td><td>Gateway runtime</td><td>Gateway</td><td>Durable until <code>remove --purge</code></td><td>present (with WAL)</td></tr>
+<tr><td>State volume <code>/state/state/openclaw.sqlite</code></td><td>Shared Gateway state; the cron store (dreaming job) <span class="tag i">inferred</span></td><td>Gateway</td><td>Gateway</td><td>Durable until purge</td><td>present, 3.4 MB</td></tr>
+<tr><td><code>/state/agents/main/agent/codex-home/</code> (incl. <code>memories_1.sqlite</code>, <code>sessions/</code>)</td><td>OpenClaw's embedded Codex runtime state</td><td>That runtime</td><td>That runtime</td><td>Durable until purge</td><td>present; role <span class="tag i">inferred</span></td></tr>
+<tr><td rowspan="2">GBrain (shared)</td><td>Pages in <code>agent-coordinator</code>, <code>agent-builder</code></td><td>Each agent's private durable notes</td><td>That agent via <code>put_page</code> with its own token</td><td>Only that agent's token</td><td>Durable in the <code>hiveyard-gbrain</code> volume; survives threads, sessions and container recreation</td><td>not deployed</td></tr>
+<tr><td>Pages in <code>shared-core</code>, <code>project-smoke</code></td><td>Reviewed team facts with evidence</td><td>A curator only (shared- or project-curator token), after a thread proposal</td><td>Coordinator, builder, the matching curator</td><td>Same</td><td>not deployed</td></tr>
+<tr><td>All</td><td>Buzz thread (relay Postgres)</td><td>The conversation, signed events, proposals and receipts posted back</td><td>Humans and agents</td><td>Room members</td><td>Durable in the relay volumes</td><td>relay running</td></tr>
+</tbody></table></div>
+<p>OpenClaw's tier model, from its shipped docs: instructions (<code>AGENTS.md</code>, human only, always injected), curated core (<code>MEMORY.md</code>, <code>USER.md</code>, injected at session start when provenance is eligible), episodic (daily notes and transcripts, on recall only), prospective (standing intents and cron jobs, only when triggered). Its <code>memory_search</code> is hybrid when an embedding provider works. <span class="tag v">verified</span> docs</p>
+<div class="note warn"><p><strong>Observed: OpenClaw's vector recall is degraded.</strong> Its log on 2026-11-27 shows <code>memory sync failed (watch): openai embeddings failed (model: text-embedding-3-small …) (429) … insufficient_quota</code>, then <code>semantic vector embeddings unavailable … Vector recall degraded</code>. Its memory search is effectively keyword-only. No embedding API key is configured by Hiveyard; which credential that request used is <span class="tag u">unknown</span>. <span class="tag v">verified</span> log lines (grep, redacted)</p></div>
+<p class="src">roles/*.md; README.md:52-63; ls of ~/.claude, ~/.codex, ~/Library/Application Support/Buzz/codex-home (names only), .local/handoff/*; container exec … ls /state, /workspace; /app/docs/concepts/memory.md, memory-architecture.md:53-75, agent-workspace.md:156; grep of /state/logs/openclaw-2026-11-27.log</p>
+
+<h2>How "thinking" and "dreaming" work</h2>
+<p>Three separate things go by these names. None of them connects to another: OpenClaw's dreaming never reads or writes GBrain, and GBrain's cycles never touch any agent's Markdown files. <span class="tag i">inferred</span> from the configs above</p>
+
+<h3>OpenClaw: the managed "dreaming" cron job</h3>
+<p>For OpenClaw in general, see <a href="openclaw.html">OpenClaw: what it is and can do</a>.</p>
+<p>From OpenClaw's own docs in the image (<code>/app/docs/concepts/dreaming.md</code>, <code>memory.md</code>, <code>memory-architecture.md</code>): <span class="tag v">verified</span> docs</p>
+<ul>
+<li><strong>What.</strong> "Dreaming is the background memory consolidation system in <code>memory-core</code>." It is enabled by default and "auto-manages one cron job for a full dreaming sweep". Disable with <code>plugins.entries.memory-core.config.dreaming.enabled: false</code>, or <code>/dreaming off</code> (owner only).</li>
+<li><strong>Schedule.</strong> <code>dreaming.frequency</code> default <code>0 3 * * *</code>. The model is the agent's default unless <code>dreaming.model</code> is set.</li>
+<li><strong>Phases per sweep</strong> (light, then REM, then deep):
+<div class="scroll"><table><thead><tr><th>Phase</th><th>Reads</th><th>Writes</th></tr></thead><tbody>
+<tr><td>Light</td><td>Recent short-term recall state, daily notes, interactive session transcripts</td><td>Staged candidates and signals (SQLite); optional <code>## Light Sleep</code> block. Never <code>MEMORY.md</code></td></tr>
+<tr><td>REM</td><td>Recent short-term traces</td><td>Theme/reflection summaries, <code>## REM Sleep</code> block, reinforcement signals. Never <code>MEMORY.md</code></td></tr>
+<tr><td>Deep</td><td>Ranked candidates that pass <code>minScore</code>, <code>minRecallCount</code>, <code>minUniqueQueries</code>; live daily files; current <code>MEMORY.md</code></td><td>A tool-free model completion chooses additions, merges and supersessions; the writer updates <code>MEMORY.md</code> (pre-image saved in SQLite, at most 25% prior-entry loss); <code>## Deep Sleep</code> summary in <code>DREAMS.md</code></td></tr>
+</tbody></table></div></li>
+<li><strong>Safety.</strong> Candidates with provenance <code>untrusted</code> or <code>system</code> are removed before the model sees them. Cron, heartbeat and subagent sessions are not ingested. "Transcript text is not secret-masked before ingestion."</li>
+<li><strong>Relation to memory-core.</strong> Dreaming is part of memory-core, the default memory plugin, and is described as the only primary writer of durable memory: interactive sessions, the pre-compaction flush and transcript capture feed the episodic tier, and dreaming promotes from it.</li>
+</ul>
+<p>What the live agent shows (read-only; <code>openclaw cron list --all --json</code> inside the container, fields filtered on the Mac): <span class="tag v">verified</span></p>
+<div class="scroll"><table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>
+<tr><td>Job</td><td><code>Memory Dreaming Promotion</code>, id <code>aa8b1be8-…</code>, declaration key <code>memory-core:memory-dreaming-promotion</code></td></tr>
+<tr><td>Schedule, state</td><td><code>cron 0 3 * * *</code>, enabled, payload <code>agentTurn</code>, session target <code>isolated</code></td></tr>
+<tr><td>Last run</td><td>never (<code>lastRunAtMs: null</code>)</td></tr>
+<tr><td>Next run</td><td>2026-11-28 03:00 UTC (19:00 PST on 11-27). The container clock is UTC with no <code>TZ</code></td></tr>
+<tr><td>Warning in the log</td><td><code>cron: legacy inference account readiness could not be determined; inspect it with openclaw doctor --lint before the next scheduled run.</code></td></tr>
+<tr><td>Inputs now</td><td>no <code>memory/</code> folder, no <code>MEMORY.md</code> or <code>DREAMS.md</code> in the workspace, so the first sweep has only session transcripts to work from <span class="tag i">inferred</span></td></tr>
+<tr><td><code>openclaw memory status</code></td><td>refused while the Gateway runs ("requires exclusive offline state ownership"). Not run offline, since that needs the agent stopped</td></tr>
+</tbody></table></div>
+<p>The repository's containment check (<a href="openclaw-operations.html">OpenClaw files, access and lifecycle</a>) already reports this job under the <code>state</code> gap ("a managed 'dreaming' cron job was observed"). Stage 1 does not configure OpenClaw's cron tool denials (the <code>tools</code> gap), so dreaming runs as OpenClaw ships it, using the agent's ChatGPT sign-in for the model call. <span class="tag i">inferred</span></p>
+<p class="src">container exec --user 1000:1000 hiveyard-agent-openclaw: cat /app/docs/concepts/dreaming.md, memory.md, memory-architecture.md; openclaw cron list --all --json; openclaw memory status; grep dream /state/logs/openclaw-2026-11-27.log; docs/agents.md (state and tools gaps)</p>
+
+<h3>GBrain: think, dream and idle upkeep</h3>
+<div class="scroll"><table><thead><tr><th>Mechanism</th><th>What it is (upstream)</th><th>Trigger</th><th>Key needed</th><th>Active in Hiveyard?</th></tr></thead><tbody>
+<tr><td><code>gbrain think</code></td><td>Runs retrieval, then composes "a synthesized answer… with explicit citations… AND an honest note on what the brain doesn't know yet"</td><td>Explicit call</td><td>chat key</td><td>No: no key, and not one of the five granted operations</td></tr>
+<tr><td><code>gbrain dream</code></td><td>One run of the brain cycle (<code>runCycle</code>, <code>src/core/cycle.ts</code>): 33 phases tagged free, paid, deletes or filesystem. Paid phases include extract_atoms, synthesize_concepts, propose_takes, grade_takes, edge_contradictions, drift, chronicle, facts_drain, enrich_thin, embed</td><td>Manual, <code>autopilot</code> (daemon), or <code>gbrain maintain --schedule</code> (opt-in launchd/systemd/cron, every 6 h)</td><td>paid phases: yes</td><td>No: nothing installs autopilot or a schedule <span class="tag i">inferred</span> from the scripts</td></tr>
+<tr><td>Idle upkeep inside <code>serve</code></td><td>"An open <code>gbrain serve</code> (stdio or HTTP) now runs the free unattended upkeep (<code>gbrain maintain --unattended</code>: link and timeline extraction, stale-page checks, free repair lanes, bookkeeping GC, and on a keyed brain the capped embedding step) while it is idle, at most once every 24 hours per brain, in slices of about 3 seconds that stop when a tool call arrives. It never deletes a page."</td><td>Idle tick every 10 min; runs only if no <code>/mcp</code> request came since the last tick</td><td>none</td><td><strong>Yes, once deployed.</strong> It is on by default and Hiveyard does not set <code>maintenance.auto false</code> or <code>GBRAIN_SWEEP=0</code> <span class="tag i">inferred</span>; never observed</td></tr>
+<tr><td>Facts drain in <code>serve --http</code></td><td>Background drain every 10 min</td><td>Timer</td><td>chat key</td><td>Starts, defers with <code>no_key</code>, writes nothing</td></tr>
+<tr><td>Self-upgrade</td><td><code>GBRAIN_SELF_UPGRADE_MODE=off</code>: "Never check"</td><td>n/a</td><td>n/a</td><td>Off</td></tr>
+</tbody></table></div>
+<figure class="snip up" data-src="upstream:https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/src/core/maintenance/idle.ts#L17-L85">
+<figcaption><b>How an idle gbrain serve --http runs its free upkeep: a timer tick with no /mcp request since the previous tick starts a run of about 3 seconds, at most once a day, and any request aborts it.</b><span class="path">github.com/garrytan/gbrain @ d12c584e: src/core/maintenance/idle.ts:17-85</span></figcaption>
+<pre><code>/** Wall-clock budget of one idle run; an unfinished round resumes on the next quiet tick. */
+export const IDLE_UPKEEP_BUDGET_MS = 3_000;
+...
+    if (opts.signal.aborted || !await upkeepEnabled(engine)) return null;   <span class="c"># off with maintenance.auto false or GBRAIN_SWEEP=0 (behaviour note)</span>
+    const record = await readUpkeepRecord(engine);
+    if (!upkeepDue(record, (opts.now ?? (() =&gt; new Date()))()) &amp;&amp; !(opts.retryParked &amp;&amp; record?.parked?.length)) return null;   <span class="c"># due at most every 24 h</span>
+...
+export function armIdleUpkeep(engine: BrainEngine, deps: IdleUpkeepTimerDeps): { stop(): void } {
+...
+  const unsubscribe = onForegroundRequest(() =&gt; running?.abort());   <span class="c"># an /mcp request cancels the run</span>
+  const handle = deps.setInterval(() =&gt; {
+    const active = sawForeground();
+    if (!opened) { opened = true; return; }   <span class="c"># never on the first tick after boot</span>
+    if (active || running) return;
+...
+      .then(() =&gt; upkeep(engine, controller.signal, retryParked))</code></pre>
+</figure>
+<p>Free upkeep steps (per <code>src/core/maintenance/run.ts</code>, whose header says "Nothing here purges a page or calls a chat model"): lint, backlinks, sync, fence_repair, content_repair, unindexed_files, extract, extract_facts, resolve_symbol_edges, recompute_emotional_weight, consolidate, orphans, schema-suggest, bookkeeping_gc; embed only on a keyed brain. What can change without an explicit <code>put_page</code>: <code>extract</code> commits derived links and timeline rows; <code>extract_facts</code> re-projects <code>## Facts</code> fences; on a keyless brain fence_repair and content_repair publish through "a revision-bound put_page" for database-only pages, so a malformed fence can trigger a repair write; a remote <code>put_page</code> also queues automatic <code>mentions</code> links after commit. <span class="tag v">verified</span> upstream (read by the research pass; the behaviour-change quote and the run.ts header were rechecked)</p>
+<div class="note warn"><p><strong>Consequence for receipts.</strong> If a repair lane rewrites a page, its revision advances, and a curator holding an older revision gets <code>revision_conflict</code>. That is the designed safe outcome (re-read, re-review), but it means a revision recorded in a thread may not stay the latest one even if no agent wrote. <span class="tag i">inferred</span>. Whether plain-text Hiveyard pages ever trigger a repair is <span class="tag u">unknown</span>.</p></div>
+<p>Claude Code and Codex have no dreaming equivalent in this setup. Their local memory changes only when the agent or the human writes it. <span class="tag i">inferred</span></p>
+<p class="src">upstream at d12c584e: README.md ("What it does (the loop)"); behavior-changes.d/serve_idle_upkeep_gbra438.md; src/core/maintenance/run.ts, idle.ts; src/commands/serve.ts; src/core/cycle.ts; src/core/cycle/phase-table.ts; Hiveyard config/gbrain/provision.sh, infra/apple-container/memory/service:40-41</p>
+
+<h2>Inspect contents, audit and receipts from outside the agents</h2>
+<p>None of these were run: there is no service on this Mac. Replace <code>&lt;ROLE&gt;</code> with a token file name; the bearer itself is never typed. <span class="tag d">design</span> for the commands, <span class="tag v">verified</span> for the argument shapes (they are the ones <code>checks/memory.py</code> and <code>examples/memory/*.sh</code> send).</p>
+<h3>Live service, through the same helper the agents use</h3>
+<pre><code>cd /path/to/hiveyard
+T=~/.hiveyard/gbrain/&lt;ROLE&gt;.token          # coordinator | builder | shared-curator | project-curator
+curl -fsS 'http://127.0.0.1:3131/health?deep=1'                     # no token: status, engine, version
+printf '{}' | ROLE_TOKEN_FILE=$T config/gbrain/call whoami          # which member, sources, operations
+printf '%s' '{"query":"handoff","match":"keyword","source_ids":["shared-core"],"fields":"full"}' \
+  | ROLE_TOKEN_FILE=$T config/gbrain/call search
+printf '%s' '{"source_id":"shared-core","slug":"notes/events-fixture","include_content":true}' \
+  | ROLE_TOKEN_FILE=$T config/gbrain/call get_page                   # content + revision
+printf '%s' '{"request_id":"&lt;uuid from the write&gt;"}' \
+  | ROLE_TOKEN_FILE=$T config/gbrain/call get_write_request          # receipt: state, revision (same token only)
+./hiveyard demo memory            # whoami for coordinator, builder, shared-curator
+./hiveyard demo memory --smoke    # checks/memory.py: writes synthetic fixtures, prints run_id, request IDs, revisions</code></pre>
+<p>The helper returns raw JSON-RPC or SSE. Pipe it through the <code>decode</code> function in <code>examples/memory/lib.sh</code> (source the file, then <code>rpc ROLE TOOL &lt; args.json</code>) to get the tool payload and a non-zero exit with the error code on <code>isError</code>. No single agent token can see all four sources: the coordinator token never sees <code>agent-builder</code> and the reverse. A full view needs owner access (below). <span class="tag v">verified</span></p>
+<figure class="snip" data-src="config/gbrain/call (hand-expanded equivalent; untested)">
+<figcaption><b>Untested: the same keyword search written as one raw curl call, to show the exact JSON-RPC body GBrain receives (GBrain is not deployed on this Mac).</b><span class="path">design: config/gbrain/call:10-17 written out by hand; never run; needs curl 8.3 or later for --variable</span></figcaption>
+<pre><code>TOKEN_FILE=~/.hiveyard/gbrain/builder.token   <span class="c"># a path; the bearer itself is never typed</span>
+curl --noproxy '*' -sS --max-time 35 http://127.0.0.1:3131/mcp \
+  --variable "tok@$TOKEN_FILE" --expand-header 'Authorization: Bearer {{tok:trim}}' \
+  -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' \
+  --data-binary '{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"search",
+    "arguments":{"query":"handoff","match":"keyword","source_ids":["shared-core"],"fields":"full"}}}'</code></pre>
+</figure>
+<p>Receipts are per request and per principal: only the token that wrote can read its <code>get_write_request</code>. The repo keeps the human-readable audit trail in the Buzz thread (source, slug, revision, request ID posted by the curator) and in the private completion record (<code>docs/acceptance.md</code> "Completion record"). <span class="tag v">verified</span></p>
+<h3>Owner view: the GBrain CLI against the volume</h3>
+<p>The four tokens each see part of the brain. The owner sees all of it with the CLI inside the image, in a throwaway container on the volume, the same pattern <code>service backup</code> uses. Admin commands (<code>auth</code>, <code>access</code>, <code>sources</code>) refuse while <code>serve</code> holds PGLite, so stop the service first. The scripts' exclusive-volume check does not guard a hand-typed <code>container run</code>, so confirm with <code>container ls</code> that <code>hiveyard-gbrain</code> is stopped. <span class="tag d">design</span> (command names <span class="tag v">verified</span> upstream; none run)</p>
+<pre><code>. ./versions.lock
+infra/apple-container/memory/service stop
+gb() { container run --rm --platform linux/arm64 -e GBRAIN_HOME=/data -e GBRAIN_SELF_UPGRADE_MODE=off \
+         -v hiveyard-gbrain:/data "hiveyard-gbrain:$GBRAIN_COMMIT" bun run /app/src/cli.ts "$@"; }
+gb sources list --json                        # sources, page counts, federation
+gb list --source agent-builder                # pages in one source
+gb get notes/handoff-learnings --source-id agent-builder
+gb history notes/events-fixture --source shared-core   # page versions; whether history takes --source is unchecked
+gb stats
+gb auth list --json                           # token names, scopes, revoked (hashes only, never bearers)
+gb access check --token hiveyard-builder --json        # grant: sources, operations, verdict
+gb access log                                 # member reads: operation and page ids
+gb access who-read                            # who read a page
+gb auth clients --usage                       # per-client request counts from mcp_request_log
+infra/apple-container/memory/service start</code></pre>
+<p>Upstream also says read commands such as <code>get</code>, <code>list</code>, <code>search</code> and <code>history</code> route through a live <code>serve</code>, so <code>container exec hiveyard-gbrain bun run /app/src/cli.ts get …</code> might work without stopping it. <span class="tag u">unknown</span> under Apple Container; untested. The raw per-call request log (<code>mcp_request_log</code>) is shown on the dashboard's RequestLog page (<code>/admin</code>, <code>GET /admin/api/requests</code>); no CLI dumps raw rows, and dashboard login under Hiveyard is <span class="tag u">unknown</span> (above).</p>
+
+<h3>Remove or reset memory</h3>
+<p>For one agent, with the service stopped and the <code>gb</code> function above (upstream commands; none run here <span class="tag d">design</span>):</p>
+<pre><code>gb auth revoke hiveyard-builder                         # the token stops working (revokes every active row with that name)
+gb delete notes/handoff-learnings --source-id agent-builder   # soft delete, restorable for 72 h with `gb restore`
+gb delete notes/handoff-learnings --source-id agent-builder --purge   # hard delete (local CLI only)
+gb sources remove agent-builder --dry-run               # impact preview
+gb sources remove agent-builder --confirm-destructive   # cascade-deletes the source and its pages
+gb access member disable builder                        # or: member rm</code></pre>
+<p>Rebuilding an agent's slot afterwards is manual: <code>provision.sh</code> will skip every step whose marker exists in <code>/data/.hiveyard-setup/</code>, so re-creating the source and minting a new token means running the same <code>sources add</code> / <code>auth create</code> / <code>auth rescope</code> commands by hand (first source in <code>--sources</code> = write source) and writing the new bearer to <code>~/.hiveyard/gbrain/builder.token</code>. Soft-deleted pages are still in the volume and in older backups. Whether <code>delete</code> takes <code>--source-id</code> exactly as <code>get</code> does is unchecked. <span class="tag i">inferred</span></p>
+<div class="scroll"><table><thead><tr><th>Goal</th><th>Steps</th><th>Tag</th></tr></thead><tbody>
+<tr><td>Stop one agent using memory now</td><td>Remove the helper and token paths from its role instructions. Moving the file is not enough, because the other agent's token is equally readable. Only <code>gb auth revoke</code> (above) actually stops a token.</td><td><span class="tag d">design</span></td></tr>
+<tr><td>Reset the whole brain, keeping the volume</td><td>Upstream <code>gbrain reinit-pglite</code>, or stop serve, move <code>/data/.gbrain/brain.pglite</code> aside and <code>gbrain init --pglite</code>. The Hiveyard markers in <code>/data/.hiveyard-setup/</code> would then be stale, so the volume route below is cleaner.</td><td><span class="tag d">design</span></td></tr>
+<tr><td>Reset the whole brain</td><td><code>infra/apple-container/memory/service stop</code>; optionally <code>service backup</code> first; <code>container delete hiveyard-gbrain</code>; <code>container volume delete hiveyard-gbrain</code>; delete <code>~/.hiveyard/gbrain/*.token</code> (and any <code>.ROLE.pending</code>/<code>.ROLE.mint.*</code>), because <code>provision</code> refuses an existing token file it has no marker for; then <code>service provision</code> and <code>service start</code> mint four new tokens. Old archives in <code>~/.hiveyard/backups/gbrain/</code> still hold the old data until deleted.</td><td><span class="tag d">design</span> (follows from the scripts; never run)</td></tr>
+<tr><td>Reset OpenClaw's own memory</td><td>Not GBrain. <code>./hiveyard agent remove openclaw --purge</code> deletes the state volume and the workspace (all of it, sign-in included). OpenClaw's own <code>openclaw memory reset</code> "clears derived memory data while preserving memory files, sessions" but is offline-only, so it needs the Gateway stopped. Its <code>MEMORY.md</code>, <code>memory/</code> and <code>DREAMS.md</code> are plain files in <code>~/.hiveyard/agents/openclaw/workspace</code>.</td><td><span class="tag v">verified</span> docs; not run</td></tr>
+<tr><td>Reset Claude or Codex local memory</td><td>Delete the auto-memory folder <code>~/.claude/projects/&lt;slug&gt;/memory/</code> or edit <code>CLAUDE.md</code>/<code>AGENTS.md</code>; transcripts are the <code>*.jsonl</code> and <code>sessions/</code> files listed above. See <a href="agent-claude-code.html">Claude Code</a> and <a href="agent-codex.html">Codex</a>.</td><td><span class="tag i">inferred</span></td></tr>
+</tbody></table></div>
+<p class="src">config/gbrain/call; examples/memory/lib.sh, preflight.sh; checks/memory.py; infra/apple-container/memory/service; config/gbrain/provision.sh:40-45; docs/agents.md (Removal); /app/docs/concepts/memory.md (PostgreSQL memory search: memory reset)</p>
+
+<h2>Known limitations and what the acceptance record proves</h2>
+<h3>What was proven, and where</h3>
+<div class="scroll"><table><thead><tr><th>Claim</th><th>Record says</th><th>What that evidence actually is</th></tr></thead><tbody>
+<tr><td>Grants, denials, receipts</td><td>"The pinned Express MCP handler processed real bearer credentials against PGLite using an in-process request transport." Own read OK, peer read denied, builder shared write denied, private cross-source search denied, both read the curator's revised fact.</td><td>GBrain's handler code in one process on the setup Mac. Not the container, not port 3131, not Apple Container networking. <span class="tag v">verified</span> wording</td></tr>
+<tr><td>Recovery</td><td>A new process reopened the database and passed the read-only smoke; the curator recovered its receipt; the builder could not; a stale update got <code>revision_conflict</code>; a full archive restored into a fresh destination.</td><td>Same isolated harness. IDs (run <code>bd778a77…</code>, receipt <code>c0534df7…</code>, revision <code>3a025a30…</code>) "belong to the disposable test brain".</td></tr>
+<tr><td>Image</td><td>First ARM64 build failed at the CLI smoke (no <code>src/cli.ts</code>); the corrected context contains it; "the extracted source passed the same command on macOS".</td><td>No successful container build is recorded. None exists on this Mac.</td></tr>
+<tr><td>Live service</td><td>"Live GBrain reachability … need[s] a deployment run." README: "Live GBrain reachability and Jaeger span retention: Pending".</td><td>Not proven.</td></tr>
+<tr><td>Model-issued memory call</td><td>Completion table row "Model-issued memory promotion: Pending"; "Operator memory exercise: Pending in the live service".</td><td>Not proven. No agent transcript contains a GBrain call.</td></tr>
+<tr><td>Script plumbing</td><td><code>examples/memory/selftest.sh</code> runs <code>preflight.sh</code> and <code>promote.sh</code> against <code>examples/memory/test/mock_gbrain.py</code>.</td><td>Tests the scripts, explicitly "not GBrain". CI also runs only no-Mac parts.</td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>The memory scripts' own plumbing test passes on this Mac today; it runs against a stand-in service and says nothing about GBrain itself.</b><span class="path">run from the repo root on 2026-11-27, with temporary files in the session scratch folder</span></figcaption>
+<pre><code>cd /Users/example/experiments/hiveyard; TMPDIR=&lt;scratchpad&gt; examples/memory/selftest.sh; echo "exit=$?"
+pass  selftest  preflight reaches the service and every role answers
+pass  selftest  promote creates a page and returns a receipt (slow write resolved by request ID)
+pass  selftest  promote prints the lines to post in the thread
+pass  selftest  a stale expected revision is refused, not overwritten
+pass  selftest  a correct expected revision updates the page
+pass  selftest  a bad slug is rejected before any call
+pass  selftest  the call helper refuses a non-loopback URL
+pass  selftest  preflight reports a missing token
+pass  selftest  All memory example checks passed against the stand-in service.
+exit=0</code></pre>
+</figure>
+<h3>Limitations</h3>
+<ul>
+<li><strong>Honour-system grants.</strong> All four bearer files sit under one macOS user. Claude runs with <code>bypassPermissions</code> and Codex with <code>danger-full-access</code>; either can read any token file, including the curator ones. GBrain enforces the token presented, not who presents it. <span class="tag v">verified</span></li>
+<li><strong>No registered memory tool.</strong> Buzz v1.0.6's Codex harness disables inherited MCP servers on thread start, so agents use a shell helper. The model must remember to call it; nothing injects memory into context automatically. <span class="tag v">verified</span> (README, config/buzz/README.md)</li>
+<li><strong>Keyword only, no embeddings, no automatic capture.</strong> Recall depends on the agent choosing good keywords. <span class="tag v">verified</span></li>
+<li><strong>Single PGLite owner.</strong> Administration and backup need the service stopped. <span class="tag v">verified</span></li>
+<li><strong>Service container is not hardened.</strong> No <code>--read-only</code>, <code>--cap-drop</code>, <code>--user</code> or resource limits, unlike the OpenClaw agent. <span class="tag v">verified</span> flags</li>
+<li><strong>Reachable on <code>default</code>.</strong> Port 3131 is loopback-only on the Mac, but every container on <code>default</code> can reach it by guest IP. The token is the only gate. <span class="tag i">inferred</span></li>
+<li><strong><code>project-curator</code> unused.</strong> It is minted, and no script or role uses it. <span class="tag v">verified</span></li>
+<li><strong>Synthetic data only.</strong> The repo says to keep sensitive personal memory on a separate brain and use a dedicated team login. <span class="tag v">verified</span></li>
+</ul>
+<p class="src">docs/acceptance.md:45-64; README.md:7-17,79-85; config/buzz/README.md:3,26-38; examples/memory/selftest.sh; INSTRUCT_CODEX.md:5-9 (untracked review note: "GBrain was tested in-process only")</p>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li><strong>Nothing about the live service was exercised.</strong> GBrain is not built, provisioned or running on this Mac, and the brief forbids starting it. To settle all of the following at once: <code>./hiveyard up --full</code>, <code>./hiveyard demo memory --smoke</code>, then the restart and restore drill in <code>docs/memory.md</code>.</li>
+<li>Whether the image now builds under Apple Container 1.3.1 with the <code>ADD gbrain-source.tar.gz</code> workaround. No successful build is recorded.</li>
+<li>Whether the default container memory (about 1 GiB, inferred) is enough for Bun plus PGLite. Settle with <code>container stats hiveyard-gbrain</code> under the smoke run.</li>
+<li>How the owner logs in to <code>/admin</code> when <code>GBRAIN_ADMIN_BOOTSTRAP_TOKEN</code> is not set. Settle with <code>service logs</code> after first start.</li>
+<li>Whether GBrain's idle upkeep actually runs in this deployment, and whether its repair lanes ever rewrite plain-text Hiveyard pages (changing revisions). Settle by reading <code>maintenance.last_run</code> and <code>gb history</code> after a day of idling.</li>
+<li>Whether a Buzz-managed Claude or Codex turn will actually call <code>config/gbrain/call</code> with the right token. The acceptance row "Model-issued memory promotion" is still pending, and no transcript contains a call.</li>
+<li>Whether <code>container exec hiveyard-gbrain bun run /app/src/cli.ts get …</code> routes reads through the live server as upstream describes. Untested.</li>
+<li>Exact CLI flags for <code>history</code> and <code>delete</code> with a source (written by analogy with <code>get --source-id</code>, which the repo uses). Check with <code>gb history --help</code> and <code>gb delete --help</code>.</li>
+<li>The real restore path (new volume, re-minting revoked tokens, provision markers) has no script and was never run.</li>
+<li>Whether Codex's own memories store (<code>memories_1.sqlite</code> in Buzz's codex-home and inside OpenClaw's state) is active, and what it holds. Not opened.</li>
+<li>OpenClaw: the first dreaming sweep is due 2026-11-28 03:00 UTC. Its outcome, the meaning of the "legacy inference account readiness" warning, and which credential its failed OpenAI embedding request used are unknown. <code>openclaw memory status</code> needs the Gateway stopped. Settle with <code>openclaw cron list --all --json</code> (last run and status) and <code>DREAMS.md</code> after the run, or <code>openclaw doctor --lint</code>.</li>
+<li>Upstream GBrain details were read at the pinned commit by a delegated research pass. I rechecked the idle-upkeep quote, the write-source rule and the upkeep header myself; table and tool counts were not rechecked.</li>
+<li>Where OpenClaw persists its cron store: the log names <code>/state/cron/jobs.json</code>, but no <code>/state/cron</code> directory exists. I inferred SQLite.</li>
+</ul>
+
+</main>
+<script src="assets/nav.js"></script></body></html>

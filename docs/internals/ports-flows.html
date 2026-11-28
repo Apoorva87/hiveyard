@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ports, flows &amp; exports | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Ports, flows &amp; exports</h1>
+<p class="lede">The exhaustive inventory: every port that exists (listening today or designed), every network flow with its encryption and authentication, every file that crosses the container boundary or that the containers leave on the Mac, every important file with what losing or leaking it costs, where telemetry and activity data lands, and secrets found in places they should not be. Checked live, read-only, on 2026-11-27.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note warn"><p><strong>Short answers.</strong></p>
+<ul>
+<li><b>Published to the Mac:</b> exactly one Hiveyard port, <code>127.0.0.1:8443</code> (Caddy). <b>But "not published" is not "unreachable":</b> the Mac reaches every relay-stack port directly on <code>192.168.128.x</code> (interface <code>bridge100</code>), and the OpenClaw container reaches them too, including two unauthenticated ones (relay <code>:8080</code> health and <code>:9102</code> Prometheus metrics) and the Silo web console <code>:9001</code>. <span class="tag v">verified</span> (TCP probes from the Mac and from the agent)</li>
+<li><b>The two Buzz loopback listeners</b> (<code>127.0.0.1:64873</code>, <code>:64874</code> today) are Buzz's own: <code>:64874/v1</code> is the local credential provider that lets a harness's <code>buzz</code> CLI act as its agent; <code>:64873</code> is most likely a plugin host MCP server. Both ports are OS-chosen and change at every Buzz launch. <span class="tag v">verified</span> (:64874) / <span class="tag i">inferred</span> (:64873)</li>
+<li><b>OpenClaw's third loopback listener</b> (<code>40527</code>) is <b>Xtigervnc</b>, the managed desktop's VNC server (<code>-localhost yes</code>, password auth, port chosen per session). <span class="tag v">verified</span> (process and socket inode)</li>
+<li><b>Telemetry:</b> nothing is exported to a trace store today. Jaeger is not deployed, the running Buzz harnesses carry no OTLP variables, and Codex's <code>[otel]</code> was never merged. The designed OTLP port <code>127.0.0.1:4318</code> is held by an unrelated Docker container (<code>narad-api-1</code>). Activity data lands in harness transcripts, the relay's Postgres, container log files under <code>~/Library</code> and OpenClaw's state volume. Vendor-side telemetry from Claude Code is not disabled. Details: <a href="#where-telemetry-and-activity-data-goes-today">telemetry table</a>, <a href="observability.html">observability</a>, <a href="jaeger.html">Jaeger</a>.</li>
+<li><b>Secrets in the wrong place:</b> every relay password and key is stored in plaintext twice per container in Apple Container's state folder (<code>config.json</code> and <code>runtime-configuration.json</code>, mode 0644) and printed by <code>container inspect</code>. <span class="tag v">verified</span> (names only). <a href="#secrets-in-places-they-should-not-be">List</a>.</li>
+</ul></div>
+
+<h2>Every port</h2>
+<p>Columns: <b>published?</b> means an Apple Container publish to the Mac's loopback. <b>Status</b> is what was seen on 2026-11-27 (lsof on the Mac, <code>/proc/net/tcp</code> plus socket inodes inside OpenClaw, container logs for the relay stack, TCP probes). Ports marked "per launch" or "per session" change.</p>
+<figure class="snip live" data-src="live">
+<figcaption><b>List the TCP listeners on the Mac that matter here (Hiveyard's ports, Buzz's two loopback listeners, and the 4318 conflict), with the owning process.</b><span class="path">run from anywhere; output as of 2026-11-27; the awk filter keeps command, pid and address</span></figcaption>
+<pre><code>$ lsof -nP -iTCP -sTCP:LISTEN | awk 'NR==1 || $9 ~ /^(127\.0\.0\.1|\*):(8443|64873|64874|4318|18789|3131|16686|4317)$/ {print $1, $2, $9}' | column -t
+COMMAND    PID    NAME
+Buzz       45801  127.0.0.1:64873
+Buzz       45801  127.0.0.1:64874
+com.docke  77842  127.0.0.1:4318
+container  82283  127.0.0.1:8443</code></pre>
+</figure>
+
+<h3>On the Mac</h3>
+<div class="scroll"><table><thead><tr><th>Port</th><th>Where</th><th>Protocol</th><th>Who listens</th><th>Who connects</th><th>Published?</th><th>Auth</th><th>Status today</th></tr></thead><tbody>
+<tr><td><code>127.0.0.1:8443/tcp</code></td><td>Mac loopback</td><td>HTTPS + WSS (HTTP/1.1, h2)</td><td><code>container-runtime-linux</code> (pid 82283), the publish of <code>hiveyard-buzz-tls</code></td><td>Buzz app (live connection <code>127.0.0.1:64891&rarr;8443</code>), host <code>buzz</code> CLI, <code>nscurl</code> trust probe, <code>relay.sh check</code></td><td>yes (this is the publish)</td><td>TLS (Caddy local CA, trusted in the login keychain for SSL host <code>localhost</code>); relay NIP-42 / NIP-98 + membership</td><td>listening <span class="tag v">verified</span></td></tr>
+<tr><td><code>127.0.0.1:64874/tcp</code> (per launch)</td><td>Mac loopback</td><td>HTTP, path <code>/v1</code></td><td>Buzz desktop (pid 45801): local credential provider</td><td>the <code>buzz</code> CLI run inside a Buzz-managed harness, which finds it via <code>BUZZ_CREDENTIAL_PROVIDER</code> (<code>{"url","token"}</code>) or <code>~/.buzz-foundation/credential-providers/xyz.block.buzz.desktop.json</code></td><td>n/a (native process)</td><td>per-process 256-bit token; <code>Host</code> must be the bound address; requests with <code>Origin</code> refused; nothing logged</td><td>listening <span class="tag v">verified</span> (lsof; advertisement file <code>{"url":"http://127.0.0.1:64874/v1"}</code>; buzz-app v1.0.6 <code>src-tauri/src/credential_service/mod.rs</code>, <code>loopback.rs</code>)</td></tr>
+<tr><td><code>127.0.0.1:64873/tcp</code> (per launch)</td><td>Mac loopback</td><td>HTTP; MCP Streamable HTTP <code>POST /mcp</code> <span class="tag i">inferred</span></td><td>Buzz desktop (pid 45801)</td><td>an agent harness Buzz runs <span class="tag i">inferred</span></td><td>n/a</td><td>per-server 256-bit bearer, one MCP session per token, refused requests get 404 (source)</td><td>listening <span class="tag v">verified</span>; role <span class="tag i">inferred</span>: Buzz's only other loopback servers are the plugin host MCP servers (<code>host_mcp.rs</code>, up to 64), which share <code>loopback.rs</code> with the credential provider</td></tr>
+<tr><td><code>127.0.0.1:18789/tcp</code> (or <code>--port N</code>)</td><td>Mac loopback</td><td>HTTP + WebSocket (plain)</td><td><code>viewer.py</code> (agent view)</td><td>your browser (any local program or web page can too)</td><td>n/a</td><td>none at the viewer; the OpenClaw Gateway token is the only gate</td><td>not listening (only while <code>./hiveyard agent view</code> runs) <span class="tag v">verified</span></td></tr>
+<tr><td><code>127.0.0.1:3131/tcp</code></td><td>Mac loopback</td><td>HTTP (MCP <code>/mcp</code>, <code>/health</code>)</td><td>would be the publish of <code>hiveyard-gbrain</code></td><td>native harness shells via <code>config/gbrain/call</code>; <code>checks/worker-reachability.sh</code></td><td>yes (designed)</td><td>bearer role token (health needs none)</td><td>designed, not deployed; nothing listening <span class="tag v">verified</span></td></tr>
+<tr><td><code>127.0.0.1:4317/tcp</code></td><td>Mac loopback</td><td>OTLP gRPC</td><td>would be <code>hiveyard-jaeger</code></td><td>nothing configured to use gRPC</td><td>yes (designed)</td><td>none</td><td>designed; free <span class="tag v">verified</span></td></tr>
+<tr><td><code>127.0.0.1:4318/tcp</code></td><td>Mac loopback</td><td>OTLP HTTP</td><td><b>today: Docker Desktop (<code>com.docker.backend</code>) for container <code>narad-api-1</code></b>, not Hiveyard</td><td>designed: Claude (<code>claude-traces.env</code>), Codex (<code>codex-traces.toml</code>), <code>checks/trace-smoke.py</code></td><td>Jaeger's publish would collide</td><td>none</td><td>conflict <span class="tag v">verified</span> (<code>lsof</code>, <code>docker ps</code>)</td></tr>
+<tr><td><code>127.0.0.1:16686/tcp</code></td><td>Mac loopback</td><td>HTTP (Jaeger UI and query API)</td><td>would be <code>hiveyard-jaeger</code></td><td>browser, <code>trace-smoke.py</code></td><td>yes (designed)</td><td>none</td><td>designed; free <span class="tag v">verified</span></td></tr>
+<tr><td><code>5900</code>, <code>6080</code></td><td>Mac</td><td>VNC / noVNC</td><td>nothing</td><td>&mdash;</td><td>no</td><td>&mdash;</td><td>not listening <span class="tag v">verified</span>. The agent's VNC lives only inside its VM (below); 5900/6080 are OpenClaw doc defaults for other modes.</td></tr>
+<tr><td><code>192.168.64.1:53</code> (udp/tcp)</td><td>Mac, <code>bridge101</code> (default network gateway)</td><td>DNS, plaintext</td><td>Apple Container's vmnet DNS</td><td>OpenClaw (its only <code>nameserver</code>), buildkit, one-shots on <code>default</code></td><td>n/a</td><td>none</td><td>in use <span class="tag v">verified</span> (<code>/etc/resolv.conf</code> in the agent)</td></tr>
+<tr><td>Mac services on all interfaces (<code>*:4321</code>, <code>*:5000</code>, <code>*:7000</code>, <code>*:8714</code>, <code>*:8743</code>, <code>*:9080</code>, <code>*:9081</code>)</td><td>Mac, every interface incl. <code>192.168.64.1</code></td><td>various</td><td>node, ControlCenter (AirPlay), Python processes: <b>not Hiveyard</b></td><td>anything on your LAN, and the OpenClaw container</td><td>n/a</td><td>theirs</td><td>reachable from OpenClaw <span class="tag v">verified</span> (TCP connect from the agent to 192.168.64.1 succeeded on all seven; loopback-only Mac ports such as 4318, 8000, 11434, 8443 were refused)</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:174-176">
+<figcaption><b>The only publish Hiveyard makes: Caddy's port 8443 on the Mac's loopback, never on a LAN address.</b><span class="path">infra/apple-container/relay/relay.sh:174-176</span></figcaption>
+<pre><code>    launch tls "$BUZZ_UPSTREAM" -e HIVEYARD_RELAY_HOST -e BUZZ_UPSTREAM -p 127.0.0.1:8443:8443 \
+        -v "$here/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$(name tls-data):/data" \
+        -v "$(name tls-config):/config" "$BUZZ_CADDY_IMAGE" <span class="c"># everything else stays inside the VMs; no other script passes -p except GBrain and Jaeger</span></code></pre>
+</figure>
+<p class="src">lsof -nP -iTCP -sTCP:LISTEN; lsof -a -i -p 45801; ps -o ppid; ~/.buzz-foundation/credential-providers/*.json (url and instance only); docker ps; github.com/block/buzz-app v1.0.6 src-tauri/src/{loopback.rs,host_mcp.rs,credential_service/mod.rs}; agents/openclaw/viewer.py; infra/apple-container/memory/service; observability/jaeger.sh; node net.connect probes from the agent</p>
+
+<h3>Relay stack (network <code>hiveyard-buzz</code>, host-only, 192.168.128.0/24)</h3>
+<p>None of these is published, yet all are reachable from the Mac itself (it is the network's gateway, <code>192.168.128.1</code> on <code>bridge100</code>) and from every container on <code>hiveyard-buzz</code>, including OpenClaw. <span class="tag v">verified</span> (<code>nc -z</code> from the Mac: all open; probes from the agent: all open except Caddy's admin port). Postgres also listens on IPv6 <code>::</code>, and every container has an IPv6 ULA address, so the same ports are probably reachable over IPv6 <span class="tag i">inferred</span>.</p>
+<div class="scroll"><table><thead><tr><th>Port</th><th>Where</th><th>Protocol</th><th>Who listens</th><th>Who connects</th><th>Published?</th><th>Auth</th><th>Status today</th></tr></thead><tbody>
+<tr><td><code>8443/tcp</code></td><td><code>hiveyard-buzz-tls</code> 192.168.128.8</td><td>HTTPS + WSS (h1, h2)</td><td>Caddy v2.11.9</td><td>the Mac publish; OpenClaw's forwarder; <code>relay.sh check</code>'s Linux client</td><td>yes, as <code>127.0.0.1:8443</code></td><td>TLS (<code>tls internal</code>, leaf for <code>localhost</code> renewed every ~8 h, 12 h lifetime)</td><td>listening <span class="tag v">verified</span></td></tr>
+<tr><td><code>8443/udp</code></td><td>same</td><td>HTTP/3 (QUIC)</td><td>Caddy (log: "enabling HTTP/3 listener")</td><td>nothing uses it</td><td>no (the publish is <code>proto: tcp</code> only)</td><td>TLS</td><td>enabled <span class="tag v">verified</span> (log); UDP reachability not probed</td></tr>
+<tr><td><code>localhost:2019/tcp</code></td><td>inside the Caddy VM</td><td>HTTP (Caddy admin API)</td><td>Caddy (log: "admin endpoint started", <code>enforce_origin: false</code>)</td><td>nothing</td><td>no</td><td>none; VM loopback only</td><td>listening <span class="tag v">verified</span> (log); refused from OpenClaw at 192.168.128.8:2019 <span class="tag v">verified</span></td></tr>
+<tr><td><code>3000/tcp</code></td><td><code>hiveyard-buzz-relay</code> 192.168.128.7</td><td>HTTP + WebSocket, plaintext</td><td>buzz-relay (<code>BUZZ_BIND_ADDR=0.0.0.0:3000</code>)</td><td>Caddy <code>reverse_proxy</code></td><td>no</td><td>relay-level: NIP-42 AUTH, NIP-98 HTTP auth, membership; no TLS</td><td>listening <span class="tag v">verified</span>; reachable from the Mac and OpenClaw <span class="tag v">verified</span></td></tr>
+<tr><td><code>8080/tcp</code></td><td>relay</td><td>HTTP <code>/_readiness</code></td><td>buzz-relay health probe listener</td><td><code>relay.sh ready</code> (in-VM 127.0.0.1)</td><td>no</td><td><b>none</b></td><td>listening; HTTP 200 from OpenClaw <span class="tag v">verified</span></td></tr>
+<tr><td><code>9102/tcp</code></td><td>relay</td><td>HTTP Prometheus <code>/metrics</code></td><td>buzz-relay ("Prometheus metrics exporter started", port 9102)</td><td><b>nothing scrapes it</b></td><td>no</td><td><b>none</b></td><td>listening; HTTP 200, ~196 KB from OpenClaw <span class="tag v">verified</span> (content not read)</td></tr>
+<tr><td><code>5432/tcp</code></td><td><code>hiveyard-buzz-pg</code> 192.168.128.2 (IPv4 <code>0.0.0.0</code> and IPv6 <code>::</code>)</td><td>Postgres wire, no TLS in <code>DATABASE_URL</code></td><td>PostgreSQL 17</td><td>relay</td><td>no</td><td>password (<code>POSTGRES_PASSWORD</code>); local socket in-VM is trust (as the observability recipes use)</td><td>listening <span class="tag v">verified</span> (log, probes)</td></tr>
+<tr><td><code>6379/tcp</code></td><td><code>hiveyard-buzz-redis</code> 192.168.128.3</td><td>RESP, plaintext</td><td>Redis 7.4</td><td>relay</td><td>no</td><td><code>requirepass</code></td><td>listening <span class="tag v">verified</span></td></tr>
+<tr><td><code>9000/tcp</code></td><td><code>hiveyard-buzz-silo</code> 192.168.128.4</td><td>S3 API over plain HTTP, path style</td><td>Silo (MinIO-style)</td><td>relay (<code>BUZZ_S3_ENDPOINT</code>); <code>mc</code> one-shot at each <code>up</code></td><td>no</td><td>S3 access/secret key</td><td>listening <span class="tag v">verified</span></td></tr>
+<tr><td><code>9001/tcp</code></td><td>silo</td><td>HTTP web console ("WebUI")</td><td>Silo (<code>--console-address :9001</code>)</td><td>nothing</td><td>no</td><td>console login with the root user/password</td><td>listening; HTTP 200 (login page) from OpenClaw <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>Probe the relay-stack ports straight from the Mac with a plain TCP connect, to see which are reachable although none is published.</b><span class="path">run from anywhere on the Mac; output as of 2026-11-27; connect-only, nothing is sent</span></figcaption>
+<pre><code>$ python3 -I - &lt;&lt;'P'
+import socket
+targets = [("192.168.128.2", 5432), ("192.168.128.3", 6379), ("192.168.128.4", 9000),
+           ("192.168.128.4", 9001), ("192.168.128.7", 3000), ("192.168.128.7", 8080),
+           ("192.168.128.7", 9102), ("192.168.128.8", 8443), ("192.168.128.8", 2019)]
+for host, port in targets:
+    s = socket.socket()
+    s.settimeout(2)
+    try:
+        s.connect((host, port)); state = "open"
+    except OSError as e:
+        state = "closed" if isinstance(e, ConnectionRefusedError) else type(e).__name__
+    finally:
+        s.close()
+    print(f"{host}:{port:&lt;5} {state}")
+P
+192.168.128.2:5432  open
+192.168.128.3:6379  open
+192.168.128.4:9000  open
+192.168.128.4:9001  open
+192.168.128.7:3000  open
+192.168.128.7:8080  open
+192.168.128.7:9102  open
+192.168.128.8:8443  open
+192.168.128.8:2019  closed</code></pre>
+</figure>
+<p class="src">infra/apple-container/relay/relay.sh up; Caddyfile; container logs hiveyard-buzz-{tls,relay,silo,pg,redis} (listener lines); nc -G 2 -z from the Mac; node net/http probes from hiveyard-agent-openclaw (status code and byte count only)</p>
+
+<h3>Inside the OpenClaw VM (<code>hiveyard-agent-openclaw</code>)</h3>
+<p>Nothing is published and nothing listens on a non-loopback address. Three TCP ports listen, each on <code>127.0.0.1</code> and <code>::1</code>. Mapped to processes by socket inode (<code>/proc/net/tcp</code> inode &harr; <code>/proc/PID/fd</code>). <span class="tag v">verified</span></p>
+<div class="scroll"><table><thead><tr><th>Port</th><th>Where</th><th>Protocol</th><th>Who listens</th><th>Who connects</th><th>Published?</th><th>Auth</th><th>Status today</th></tr></thead><tbody>
+<tr><td><code>127.0.0.1:8443</code>, <code>[::1]:8443</code></td><td>VM loopback</td><td>raw TCP forward (TLS passes through)</td><td><code>supervisor.mjs</code> (pid 2, inodes 2093/2094)</td><td>the OpenClaw Buzz plugin in the Gateway (live: <code>127.0.0.1:34950&rarr;8443</code>, upstream <code>192.168.128.24:57626&rarr;192.168.128.8:8443</code>)</td><td>no</td><td>none at the forwarder; TLS verified end to end against <code>/ca/root.crt</code></td><td>listening <span class="tag v">verified</span></td></tr>
+<tr><td><code>127.0.0.1:18789</code>, <code>[::1]:18789</code></td><td>VM loopback</td><td>HTTP + WebSocket (Gateway, Control UI)</td><td><code>openclaw-gateway</code> (pid 9, inodes 1015/1016)</td><td>in-container CLI clients; <code>agent view</code>'s per-connection <code>node -e</code> relay via <code>container exec</code></td><td>no</td><td>Gateway token (48 hex, <code>gateway.auth.mode: token</code>)</td><td>listening <span class="tag v">verified</span></td></tr>
+<tr><td><code>127.0.0.1:40527</code>, <code>[::1]:40527</code> (per session)</td><td>VM loopback</td><td>RFB (VNC)</td><td><code>Xtigervnc :99 -geometry 1920x1080 -depth 24 -localhost yes -rfbport 40527 -SecurityTypes VncAuth -PasswordFile /tmp/openclaw-managed-desktop-*/passwd</code> (pid 766, inodes 1736/1737)</td><td>the Gateway's desktop observer (Control UI Desktop panel)</td><td>no</td><td>VNC password, ephemeral per session, on tmpfs</td><td>listening <span class="tag v">verified</span>. The port is picked by OpenClaw's managed desktop; OpenClaw's documented <code>5900</code> default applies to attach mode. Started about 75 s after the Gateway today.</td></tr>
+<tr><td><code>127.0.0.1:18791</code></td><td>VM loopback</td><td>HTTP (browser control service)</td><td>Gateway browser plugin</td><td>the agent's browser tool</td><td>no</td><td>loopback only</td><td>not listening now; on demand <span class="tag i">inferred</span> (OpenClaw docs: gateway port + 2)</td></tr>
+<tr><td><code>127.0.0.1:18800</code>-<code>18899</code></td><td>VM loopback</td><td>Chrome DevTools Protocol</td><td>managed headless Chromium</td><td>the Gateway</td><td>no</td><td>loopback only</td><td>not listening now; <code>/state/logs</code> shows "openclaw browser started (chromium) ... on 127.0.0.1:18800" at 19:10 UTC (previous container) <span class="tag v">verified</span></td></tr>
+<tr><td>Unix sockets</td><td><code>/tmp</code> (tmpfs)</td><td>X11 <code>/tmp/.X11-unix/X99</code> (Xtigervnc runs with <code>-ac</code>: no X access control), ICE, D-Bus session <code>/tmp/openclaw-managed-desktop-*/bus</code>, an empty <code>ssh-agent</code>, browser bridge <code>/tmp/oc-br-*/resource.sock</code></td><td>desktop and browser processes</td><td>processes in the VM</td><td>no</td><td>file modes</td><td>present <span class="tag v">verified</span> (<code>/proc/net/unix</code>, names only)</td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>Show what the OpenClaw container publishes, which networks it is on and exactly what is mounted, without its environment.</b><span class="path">run from anywhere; output as of 2026-11-27; home prefix trimmed by the jq filter</span></figcaption>
+<pre><code>$ container inspect hiveyard-agent-openclaw | jq -r '.[0] | "ports:  \(.configuration.publishedPorts|length) published", "nets:   \(.status.networks|map("\(.network)=\(.ipv4Address)")|join("  "))", (.configuration.mounts[] | "mount:  \(.source|split("/")|.[-2:]|join("/")) -&gt; \(.destination) \(.options|join(","))")'
+ports:  0 published
+nets:   default=192.168.64.31/24  hiveyard-buzz=192.168.128.24/24
+mount:  tmpfs -&gt; /tmp 
+mount:  hiveyard-openclaw-state/volume.img -&gt; /state 
+mount:  openclaw/workspace -&gt; /workspace 
+mount:  openclaw/config -&gt; /config ro
+mount:  openclaw/ca -&gt; /ca ro</code></pre>
+</figure>
+<figure class="snip src" data-src="agents/openclaw/runspec.sh:119-137">
+<figcaption><b>The agent's container is started from this argument list; note what is missing: no -p or --publish, so nothing is published to the Mac.</b><span class="path">agents/openclaw/runspec.sh:119-137</span></figcaption>
+<pre><code>    printf '%s\n' \
+        run \
+        --name "$container" \
+        --label "org.hiveyard.upstream=$ip" \
+        --label "org.hiveyard.service=$container" \
+        --platform linux/arm64 \
+        --read-only \
+        --cap-drop ALL \
+        --user "$OPENCLAW_RUN_USER" \
+        --memory 4g \
+        --cpus 2 \
+        --tmpfs /tmp \
+        --init \
+        --network default \
+        --network hiveyard-buzz \
+        -v "hiveyard-$name-state:/state" \
+        --mount "type=bind,source=$dir/workspace,target=/workspace" \
+        --mount "type=bind,source=$dir/config,target=/config,readonly" \
+        --mount "type=bind,source=$dir/ca,target=/ca,readonly" \</code></pre>
+</figure>
+<p><code>--read-only</code> makes the root file system read-only, <code>--cap-drop ALL</code> drops every Linux capability, <code>--user</code> runs it unprivileged, <code>--tmpfs /tmp</code> gives it a RAM-backed scratch dir, <code>--init</code> reaps child processes, the two <code>--network</code> flags attach <code>default</code> (internet and DNS, listed first) then <code>hiveyard-buzz</code>, <code>-v NAME:/state</code> is the only writable named volume, and the <code>--mount ... readonly</code> bind mounts give it its config and the CA certificate read-only. <span class="tag v">verified</span> code; the first <code>--network</code> owns the default route <span class="tag v">verified</span> (infrastructure page).</p>
+<figure class="snip live" data-src="live">
+<figcaption><b>Find which loopback ports the agent VM listens on by decoding the kernel's table (state 0A = LISTEN, ports are hex).</b><span class="path">run from anywhere on the Mac; output as of 2026-11-27; read-only exec as the agent's own user</span></figcaption>
+<pre><code>$ container exec --user 1000:1000 hiveyard-agent-openclaw python3 -c '
+import re
+for l in open("/proc/net/tcp").read().splitlines()[1:]:
+    f = l.split()
+    if f[3] == "0A":
+        ip, port = f[1].split(":")
+        print(".".join(str(int(ip[i:i+2], 16)) for i in (6, 4, 2, 0)), int(port, 16), "inode", f[9])
+'
+127.0.0.1 8443 inode 2093
+127.0.0.1 40527 inode 1736
+127.0.0.1 18789 inode 1015</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>Turn each listening socket's inode into the process that owns it, then read that process's command line: this is how 40527 was identified as Xtigervnc.</b><span class="path">run from anywhere on the Mac; output as of 2026-11-27; the inode numbers come from the previous command and change on every restart</span></figcaption>
+<pre><code>$ container exec --user 1000:1000 hiveyard-agent-openclaw sh -c 'for p in /proc/[0-9]*; do for fd in $p/fd/*; do l=$(readlink $fd 2&gt;/dev/null); case $l in socket:\[1736\]|socket:\[2093\]|socket:\[1015\]) echo "pid ${p#/proc/} $l";; esac; done; done'
+pid 2 socket:[2093]
+pid 766 socket:[1736]
+pid 9 socket:[1015]
+$ container exec --user 1000:1000 hiveyard-agent-openclaw sh -c 'ps -o pid,args -p 766 | cut -c1-110; ps -o pid,args -p 2 | cut -c1-80; ps -o pid,args -p 9|cut -c1-80'
+    PID COMMAND
+    766 Xtigervnc :99 -geometry 1920x1080 -depth 24 -localhost yes -rfbport 40527 -SecurityTypes VncAuth -Pass
+    PID COMMAND
+      2 /usr/local/bin/node /config/supervisor.mjs
+    PID COMMAND
+      9 openclaw-gateway</code></pre>
+</figure>
+<p class="src">container exec --user 1000:1000 hiveyard-agent-openclaw: ps, /proc/PID/cmdline, ls -l /proc/PID/fd, /proc/net/{tcp,tcp6,unix}, grep of /state/logs/*.log; agents/openclaw/{supervisor.mjs,runspec.sh,openclaw.seed.json,generate.sh}; /app/docs/gateway/config-browser-ui-desktop.md and tools/browser/configuration.md in the image</p>
+
+<h3>Designed, not deployed</h3>
+<div class="scroll"><table><thead><tr><th>Port</th><th>Where</th><th>Protocol</th><th>Who listens</th><th>Who connects</th><th>Published?</th><th>Auth</th><th>Status today</th></tr></thead><tbody>
+<tr><td><code>0.0.0.0:3131</code> in the VM</td><td><code>hiveyard-gbrain</code> on <code>default</code></td><td>HTTP MCP</td><td><code>bun ... gbrain serve --http --bind 0.0.0.0 --port 3131</code></td><td>Mac via the publish; any <code>default</code> member (OpenClaw included) via the guest IP</td><td><code>127.0.0.1:3131</code></td><td>bearer role token</td><td><span class="tag d">design</span>; container, image, volume absent <span class="tag v">verified</span></td></tr>
+<tr><td><code>4317</code>, <code>4318</code>, <code>16686</code> in the VM</td><td><code>hiveyard-jaeger</code> on <code>hiveyard-traces</code> (<code>--internal</code>)</td><td>OTLP gRPC, OTLP HTTP, UI/API</td><td>Jaeger 2.23.0</td><td>Mac processes via the publish</td><td><code>127.0.0.1:4317/4318/16686</code></td><td>none</td><td><span class="tag d">design</span>; absent; 4318 would collide <span class="tag v">verified</span></td></tr>
+<tr><td>BuildKit</td><td><code>buildkit</code> 192.168.64.4 on <code>default</code></td><td>Apple's builder shim</td><td>Apple</td><td><code>container build</code></td><td>no</td><td>&mdash;</td><td>running; its listeners were not measured <span class="tag u">unknown</span></td></tr>
+</tbody></table></div>
+<p class="src">infra/apple-container/memory/service (serve_command, -p); observability/jaeger.sh; observability/jaeger.yaml; container ls --all</p>
+
+<h2>Communication flows</h2>
+<h3>Diagram</h3>
+<div class="diagram">
+<svg viewBox="0 0 980 650" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace,Menlo,monospace" font-size="11" role="img" aria-label="Hiveyard network flows">
+<defs>
+<marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6fcf97"/></marker>
+<marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9aa7ff"/></marker>
+<marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f2b66d"/></marker>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ef7b7b"/></marker>
+</defs>
+<!-- Mac host -->
+<rect x="10" y="40" width="335" height="410" rx="8" fill="#141922" stroke="#252e3b"/>
+<text x="22" y="58" fill="#d9dee5" font-weight="700">Mac host (one macOS user)</text>
+<rect x="24" y="68" width="306" height="96" rx="6" fill="#1a212c" stroke="#3b4278"/>
+<text x="34" y="86" fill="#d9dee5" font-weight="600">Buzz desktop 1.0.6 (pid 45801)</text>
+<text x="34" y="104" fill="#8a95a3">127.0.0.1:64874/v1  credential provider</text>
+<text x="34" y="120" fill="#8a95a3">127.0.0.1:64873  host MCP (inferred)</text>
+<text x="34" y="136" fill="#8a95a3">ports OS-chosen, new at every launch</text>
+<text x="34" y="154" fill="#8a95a3">profile …/xyz.block.buzz.desktop</text>
+<rect x="24" y="172" width="306" height="62" rx="6" fill="#1a212c" stroke="#252e3b"/>
+<text x="34" y="190" fill="#d9dee5" font-weight="600">managed Claude Code 2.1.332, Codex 0.172.0</text>
+<text x="34" y="207" fill="#8a95a3">children of Buzz, stdio; buzz CLI -&gt; :64874</text>
+<text x="34" y="223" fill="#8a95a3">claude also runs npx @playwright/mcp@latest</text>
+<rect x="24" y="242" width="306" height="40" rx="6" fill="#1a212c" stroke="#6a5430"/>
+<text x="34" y="259" fill="#d9dee5">viewer.py 127.0.0.1:18789</text>
+<text x="34" y="274" fill="#8a95a3">only while ./hiveyard agent view runs</text>
+<rect x="24" y="290" width="306" height="40" rx="6" fill="#1a212c" stroke="#6a3434"/>
+<text x="34" y="307" fill="#ef7b7b">Docker narad-api-1 holds 127.0.0.1:4318</text>
+<text x="34" y="322" fill="#8a95a3">designed Jaeger OTLP port; not Hiveyard</text>
+<rect x="24" y="338" width="306" height="40" rx="6" fill="#1a212c" stroke="#252e3b"/>
+<text x="34" y="355" fill="#d9dee5">non-Hiveyard services on all interfaces</text>
+<text x="34" y="370" fill="#8a95a3">*:4321 5000 7000 8714 8743 9080 9081</text>
+<rect x="24" y="386" width="306" height="52" rx="6" fill="#1a212c" stroke="#252e3b"/>
+<text x="34" y="403" fill="#d9dee5">bridge100 192.168.128.1 (hiveyard-buzz)</text>
+<text x="34" y="418" fill="#d9dee5">bridge101 192.168.64.1 (default, DNS :53)</text>
+<text x="34" y="432" fill="#8a95a3">publish 127.0.0.1:8443 to Caddy</text>
+<!-- hiveyard-buzz -->
+<rect x="372" y="40" width="292" height="262" rx="8" fill="#141922" stroke="#252e3b"/>
+<text x="384" y="58" fill="#d9dee5" font-weight="700">hiveyard-buzz  hostOnly  .128.0/24</text>
+<rect x="386" y="68" width="264" height="52" rx="6" fill="#1a212c" stroke="#2c5a43"/>
+<text x="396" y="86" fill="#d9dee5" font-weight="600">Caddy .8  :8443 tcp (+udp h3)</text>
+<text x="396" y="102" fill="#8a95a3">tls internal, CA in tls-data volume</text>
+<text x="396" y="115" fill="#8a95a3">admin localhost:2019 (VM only)</text>
+<rect x="386" y="140" width="264" height="52" rx="6" fill="#1a212c" stroke="#252e3b"/>
+<text x="396" y="158" fill="#d9dee5" font-weight="600">relay .7  :3000 ws/http (plain)</text>
+<text x="396" y="174" fill="#ef7b7b">:8080 health  :9102 metrics, no auth</text>
+<text x="396" y="187" fill="#8a95a3">vol git -&gt; /data/git</text>
+<rect x="386" y="212" width="82" height="44" rx="6" fill="#1a212c" stroke="#252e3b"/>
+<text x="394" y="230" fill="#d9dee5">pg .2</text><text x="394" y="246" fill="#8a95a3">:5432</text>
+<rect x="477" y="212" width="82" height="44" rx="6" fill="#1a212c" stroke="#252e3b"/>
+<text x="485" y="230" fill="#d9dee5">redis .3</text><text x="485" y="246" fill="#8a95a3">:6379</text>
+<rect x="568" y="212" width="82" height="44" rx="6" fill="#1a212c" stroke="#252e3b"/>
+<text x="576" y="230" fill="#d9dee5">silo .4</text><text x="576" y="246" fill="#8a95a3">:9000 :9001</text>
+<text x="386" y="276" fill="#8a95a3">not published; reachable from the Mac</text>
+<text x="386" y="292" fill="#8a95a3">(bridge100) and from every member</text>
+<!-- Internet -->
+<rect x="692" y="40" width="278" height="150" rx="8" fill="#141922" stroke="#252e3b"/>
+<text x="704" y="58" fill="#d9dee5" font-weight="700">Internet</text>
+<text x="704" y="77" fill="#6fcf97">api.openai.com, auth.openai.com</text>
+<text x="704" y="92" fill="#6fcf97">registry.npmjs.org  (OpenClaw, seen)</text>
+<text x="704" y="110" fill="#9aa7ff">api.anthropic.com, chatgpt.com</text>
+<text x="704" y="125" fill="#9aa7ff">(harness model calls, inferred)</text>
+<text x="704" y="143" fill="#9aa7ff">github.com, downloads.claude.ai,</text>
+<text x="704" y="158" fill="#9aa7ff">releases.openai.com (Buzz updates)</text>
+<text x="704" y="176" fill="#8a95a3" font-size="10">docker.io, ghcr.io, deb.debian.org (build)</text>
+<!-- OpenClaw -->
+<rect x="692" y="212" width="278" height="190" rx="8" fill="#141922" stroke="#3b4278"/>
+<text x="704" y="230" fill="#d9dee5" font-weight="700">hiveyard-agent-openclaw (VM)</text>
+<text x="704" y="246" fill="#8a95a3">eth0 default .64.31  eth1 .128.24</text>
+<text x="704" y="266" fill="#d9dee5">127.0.0.1:8443  forwarder</text>
+<text x="704" y="282" fill="#d9dee5">127.0.0.1:18789 Gateway + Control UI</text>
+<text x="704" y="298" fill="#d9dee5">127.0.0.1:40527 Xtigervnc (VNC)</text>
+<text x="704" y="314" fill="#8a95a3">:18791 ctl, :18800 CDP (on demand)</text>
+<text x="704" y="334" fill="#8a95a3">/state volume (rw)  /workspace (rw)</text>
+<text x="704" y="350" fill="#8a95a3">/config (ro)  /ca (ro)  /tmp tmpfs</text>
+<text x="704" y="370" fill="#8a95a3">no published ports, nothing on</text>
+<text x="704" y="386" fill="#8a95a3">a non-loopback address</text>
+<!-- designed -->
+<rect x="372" y="478" width="598" height="62" rx="8" fill="none" stroke="#6a5430" stroke-dasharray="6 4"/>
+<text x="384" y="497" fill="#f2b66d" font-weight="700">designed, not deployed</text>
+<text x="384" y="514" fill="#8a95a3">hiveyard-gbrain 0.0.0.0:3131 on default, published 127.0.0.1:3131 (bearer)</text>
+<text x="384" y="530" fill="#8a95a3">hiveyard-jaeger 4317/4318/16686 on hiveyard-traces, published 127.0.0.1 (no auth)</text>
+<!-- flows -->
+<path d="M330,92 H384" stroke="#6fcf97" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+<text x="334" y="84" fill="#6fcf97" font-size="10">TLS</text>
+<path d="M518,120 V138" stroke="#6fcf97" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+<text x="530" y="133" fill="#6fcf97" font-size="10">plain :3000</text>
+<path d="M427,192 V210" stroke="#6fcf97" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+<path d="M518,192 V210" stroke="#6fcf97" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+<path d="M609,192 V210" stroke="#6fcf97" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+<path d="M692,262 H676 V100 H652" stroke="#6fcf97" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+<text x="700" y="206" fill="#6fcf97" font-size="10">TLS via eth1</text>
+<path d="M830,212 V192" stroke="#6fcf97" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+<text x="840" y="206" fill="#6fcf97" font-size="10">open egress (eth0, NAT)</text>
+<path d="M300,68 V24 H820 V38" stroke="#9aa7ff" stroke-width="1.6" stroke-dasharray="5 4" fill="none" marker-end="url(#ab)"/>
+<text x="360" y="19" fill="#9aa7ff" font-size="10">harness model calls, Buzz update checks, npm (inferred / from source)</text>
+<path d="M330,262 H356 V392 H690" stroke="#f2b66d" stroke-width="1.6" stroke-dasharray="6 4" fill="none" marker-end="url(#aa)"/>
+<text x="400" y="385" fill="#f2b66d" font-size="10">agent view: container exec -i to Gateway :18789</text>
+<path d="M692,350 H620 V304" stroke="#ef7b7b" stroke-width="1.6" stroke-dasharray="2 4" fill="none" marker-end="url(#ar)"/>
+<text x="384" y="320" fill="#ef7b7b" font-size="10">OpenClaw also reaches</text>
+<text x="384" y="334" fill="#ef7b7b" font-size="10">:5432 :6379 :9000 :9001</text>
+<text x="384" y="348" fill="#ef7b7b" font-size="10">:3000 :8080 :9102 (unused)</text>
+<path d="M760,402 V430 H332" stroke="#ef7b7b" stroke-width="1.6" stroke-dasharray="2 4" fill="none" marker-end="url(#ar)"/>
+<text x="380" y="424" fill="#ef7b7b" font-size="10">OpenClaw reaches Mac all-interface services via 192.168.64.1</text>
+<!-- legend -->
+<g font-size="10.5">
+<path d="M20,575 H60" stroke="#6fcf97" stroke-width="2"/><text x="68" y="579" fill="#d9dee5">active, verified</text>
+<path d="M200,575 H240" stroke="#9aa7ff" stroke-width="1.6" stroke-dasharray="5 4"/><text x="248" y="579" fill="#d9dee5">inferred or from source, not observed on the wire</text>
+<path d="M20,600 H60" stroke="#f2b66d" stroke-width="1.6" stroke-dasharray="6 4"/><text x="68" y="604" fill="#d9dee5">on demand</text>
+<path d="M200,600 H240" stroke="#ef7b7b" stroke-width="1.6" stroke-dasharray="2 4"/><text x="248" y="604" fill="#d9dee5">reachable but unintended, or a conflict</text>
+<text x="20" y="632" fill="#8a95a3">Model calls from the Mac harnesses and Buzz's own update checks leave the Mac directly; nothing in Hiveyard proxies them.</text>
+</g>
+</svg>
+</div>
+
+<h3>Every flow</h3>
+<p>Status: <span class="tag v">verified</span> = seen live (socket, log, process) or read in the code path that runs; <span class="tag i">inferred</span> = from vendor docs or strings, not observed; <span class="tag d">design</span> = not deployed here.</p>
+<div class="scroll"><table><thead><tr><th>#</th><th>Source &rarr; destination</th><th>Protocol / port</th><th>Encryption</th><th>Authentication</th><th>Purpose</th><th>Status</th></tr></thead><tbody>
+<tr><td colspan="7"><b>Buzz chat path</b></td></tr>
+<tr><td>F1</td><td>Buzz desktop &rarr; Caddy (via <code>127.0.0.1:8443</code> publish)</td><td>WSS and HTTPS (NIP-11 discovery, REST, <code>/media</code>)</td><td>TLS, Caddy local CA, macOS trust (login keychain, SSL, host <code>localhost</code>)</td><td>NIP-42 AUTH for the socket; NIP-98 signed HTTP requests (relay access log <code>"method":"nip98"</code>); owner key and agent keys signed inside Buzz</td><td>all chat, membership, media</td><td><span class="tag v">verified</span> (lsof ESTABLISHED; access log)</td></tr>
+<tr><td>F2</td><td>Caddy &rarr; relay <code>192.168.128.7:3000</code></td><td>HTTP / WebSocket</td><td><b>none</b> on this hop</td><td>passes the client's relay auth through</td><td>reverse proxy</td><td><span class="tag v">verified</span> (Caddyfile; access log <code>peer_addr</code> 192.168.128.8)</td></tr>
+<tr><td>F3</td><td>relay &rarr; Postgres <code>.2:5432</code></td><td>Postgres wire</td><td>none (<code>postgres://</code> URL without <code>sslmode</code>)</td><td>password</td><td>events, members, audit log</td><td><span class="tag v">verified</span> (relay.sh, log "Postgres connected")</td></tr>
+<tr><td>F4</td><td>relay &rarr; Redis <code>.3:6379</code></td><td>RESP (command path + pub/sub)</td><td>none</td><td>password</td><td>fan-out, caches</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>F5</td><td>relay &rarr; Silo <code>.4:9000</code></td><td>S3 over HTTP, path style, bucket <code>buzz-media</code></td><td>none (TLS); requests are SigV4-signed</td><td>access/secret key</td><td>attachments</td><td><span class="tag v">verified</span> (relay.sh)</td></tr>
+<tr><td>F6</td><td><code>mc</code> one-shot &rarr; Silo <code>:9000</code> (each <code>up</code>)</td><td>S3 HTTP</td><td>none</td><td>root keys</td><td><code>mb --ignore-existing</code>, <code>anonymous set none</code></td><td><span class="tag v">verified</span> (relay.sh)</td></tr>
+<tr><td>F7</td><td>Relay outbound to the internet</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>none possible: host-only network, push disabled (<code>BUZZ_PUSH_ENABLED=false</code>)</td><td><span class="tag v">verified</span> (network mode check in relay.sh, env)</td></tr>
+<tr><td colspan="7"><b>Checks run by the scripts</b></td></tr>
+<tr><td>F8</td><td><code>relay.sh ready</code>: <code>container exec</code> into each service (pg_isready, redis-cli, curl 127.0.0.1:9000 and :8080)</td><td>in-VM loopback</td><td>n/a</td><td>local</td><td>readiness</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>F9</td><td><code>relay.sh check</code>: Mac curl &rarr; <code>127.0.0.1:8443</code>; one-shot Linux curl &rarr; Caddy IP:8443 with <code>--resolve</code></td><td>HTTPS <code>/_readiness</code></td><td>TLS with <code>--cacert root.crt</code></td><td>none</td><td>two-sided TLS proof</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>F10</td><td><code>start.command</code> trust probe: <code>nscurl</code> &rarr; <code>https://localhost:8443</code></td><td>HTTPS</td><td>TLS via macOS trust</td><td>none</td><td>decides whether to offer keychain trust</td><td><span class="tag v">verified</span></td></tr>
+<tr><td colspan="7"><b>Native agents on the Mac</b></td></tr>
+<tr><td>F11</td><td>Buzz &harr; managed Claude Code</td><td>stdio (<code>--input-format stream-json</code>); in-process SDK MCP server <code>buzz</code></td><td>pipe</td><td>process ownership</td><td>turns and Buzz tools</td><td><span class="tag v">verified</span> (command line)</td></tr>
+<tr><td>F12</td><td>Buzz &harr; managed Codex <code>app-server</code></td><td>stdio JSON-RPC; MCP hooks server <code>buzz_native_hooks</code></td><td>pipe</td><td>process ownership</td><td>turns, tool hooks</td><td><span class="tag v">verified</span> (command line)</td></tr>
+<tr><td>F13</td><td><code>buzz</code> CLI inside a harness &rarr; Buzz credential provider <code>127.0.0.1:64874/v1</code></td><td>HTTP loopback</td><td>none (loopback)</td><td>per-process token from <code>BUZZ_CREDENTIAL_PROVIDER</code></td><td>sign as that agent without its key</td><td>listener <span class="tag v">verified</span>; use <span class="tag i">inferred</span> (env name present on pid 73851)</td></tr>
+<tr><td>F14</td><td>harness &rarr; Buzz host MCP <code>127.0.0.1:64873</code></td><td>MCP Streamable HTTP</td><td>none (loopback)</td><td>bearer + session id</td><td>plugin tools for agents</td><td><span class="tag i">inferred</span></td></tr>
+<tr><td>F15</td><td>managed Claude Code &rarr; Anthropic API</td><td>HTTPS</td><td>TLS</td><td>Claude subscription OAuth</td><td>model calls (prompts, context, tool results)</td><td><span class="tag i">inferred</span> (idle at reading; no proxy variables <span class="tag v">verified</span>)</td></tr>
+<tr><td>F16</td><td>managed Claude Code &rarr; Anthropic operational telemetry / error reporting</td><td>HTTPS</td><td>TLS</td><td>&mdash;</td><td>vendor default usage and error events</td><td><span class="tag i">inferred</span>: nothing disables it (no <code>DISABLE_TELEMETRY</code>, <code>CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC</code> or <code>env</code> block in <code>~/.claude/settings.json</code> or the process environment <span class="tag v">verified</span>)</td></tr>
+<tr><td>F17</td><td>managed Claude Code &rarr; <code>registry.npmjs.org</code></td><td>HTTPS</td><td>TLS</td><td>none</td><td><code>npm exec @playwright/mcp@latest</code>: an <b>unpinned</b> MCP server from your user-level Claude plugins, started as a child of Buzz's claude</td><td><span class="tag v">verified</span> (process tree); download at each start <span class="tag i">inferred</span></td></tr>
+<tr><td>F18</td><td>managed Codex &rarr; OpenAI</td><td>HTTPS</td><td>TLS</td><td>ChatGPT login (<code>codex-home/auth.json</code> &rarr; symlink to <code>~/.codex/auth.json</code>)</td><td>model calls</td><td><span class="tag i">inferred</span> (host not observed)</td></tr>
+<tr><td>F19</td><td>Buzz desktop &rarr; <code>github.com/block/buzz-app/releases/download/stable-feed/latest.json</code></td><td>HTTPS</td><td>TLS; updates are signature-checked by the Tauri updater <span class="tag i">inferred</span></td><td>none</td><td>app update check at start and every 60 min</td><td><span class="tag v">verified</span> source (<code>src/features/updates/updates.ts</code>, <code>BACKGROUND_UPDATE_CHECK_INTERVAL_MS = 60*60*1000</code>) and URL string in the binary; traffic not observed</td></tr>
+<tr><td>F20</td><td>Buzz desktop &rarr; <code>downloads.claude.ai</code>, <code>releases.openai.com</code></td><td>HTTPS + SHA-256 check</td><td>TLS</td><td>none</td><td>managed harness downloads and updates (Codex checked every 6 h)</td><td><span class="tag v">verified</span> source (see <a href="agent-claude-code.html">Claude Code</a>, <a href="agent-codex.html">Codex</a>)</td></tr>
+<tr><td>F21</td><td>Buzz desktop &rarr; other compiled-in hosts: <code>api.github.com</code>, CloudFront CDNs in its CSP, <code>app.builderlab.xyz</code>, <code>api.typesafe.ai</code>, URLs posted in chat (link previews)</td><td>HTTPS</td><td>TLS</td><td>varies</td><td>enabled plugins <code>block.builderlab</code>, <code>buzz.github</code>, <code>buzz.typesafe</code>, <code>buzz.links</code></td><td><span class="tag i">inferred</span> (strings, CSP, <code>registry.json</code> flags); none observed. Only open connection at reading: F1.</td></tr>
+<tr><td colspan="7"><b>OpenClaw agent</b></td></tr>
+<tr><td>F22</td><td>Buzz plugin &rarr; <code>127.0.0.1:8443</code> (VM) &rarr; supervisor &rarr; Caddy <code>192.168.128.8:8443</code> (eth1)</td><td>TCP; WSS inside</td><td>TLS end to end, plugin &harr; Caddy (<code>NODE_EXTRA_CA_CERTS=/ca/root.crt</code>)</td><td>bot key (NIP-42), explicit relay membership, room Bot role</td><td>the bot's chat</td><td><span class="tag v">verified</span> (established sockets; log "Buzz connected to wss://localhost:8443")</td></tr>
+<tr><td>F23</td><td>OpenClaw &rarr; <code>auth.openai.com</code></td><td>HTTPS</td><td>TLS</td><td>device code</td><td>ChatGPT sign-in and token polling (<code>/codex/device</code>, <code>/api/accounts/deviceauth/token</code>)</td><td><span class="tag v">verified</span> (<code>/state/logs</code>)</td></tr>
+<tr><td>F24</td><td>OpenClaw &rarr; <code>api.openai.com</code></td><td>HTTPS <code>/v1/responses</code></td><td>TLS</td><td>ChatGPT tokens in <code>/state</code></td><td>model calls</td><td><span class="tag v">verified</span> (log records a <code>401</code> from <code>https://api.openai.com/v1/responses</code> at 06:02 UTC, before sign-in); <code>chatgpt.com</code> <span class="tag i">inferred</span> (docs)</td></tr>
+<tr><td>F25</td><td>OpenClaw &rarr; <code>registry.npmjs.org</code></td><td>HTTPS</td><td>TLS</td><td>none</td><td>installs <code>@openclaw/buzz</code> at first start (unpinned); npm update-notifier</td><td><span class="tag v">verified</span> (<code>package-lock.json</code> <code>resolved</code> host; <code>/state/.npm/_update-notifier-last-checked</code>)</td></tr>
+<tr><td>F26</td><td>OpenClaw &rarr; any internet host</td><td>any</td><td>&mdash;</td><td>&mdash;</td><td>open egress: the check connected to <code>1.1.1.1:443</code>; the browser opened <code>https://example.com/</code> at 19:10 UTC</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>F27</td><td>OpenClaw &rarr; DNS <code>192.168.64.1:53</code></td><td>DNS</td><td>none</td><td>none</td><td>name resolution, unfiltered</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>F28</td><td>OpenClaw &rarr; relay internals (<code>:5432 :6379 :9000 :9001 :3000 :8080 :9102</code>)</td><td>TCP</td><td>none</td><td>passwords for pg/redis/silo; <b>none</b> for :8080 and :9102</td><td>not used; reachable</td><td><span class="tag v">verified</span> (probes)</td></tr>
+<tr><td>F29</td><td>OpenClaw &rarr; Mac services on all interfaces via <code>192.168.64.1</code>, and the LAN through the Mac's NAT</td><td>TCP</td><td>theirs</td><td>theirs</td><td>not used; reachable</td><td><span class="tag v">verified</span> for the seven Mac ports; LAN <span class="tag i">inferred</span></td></tr>
+<tr><td>F30</td><td>Browser (owner) &rarr; <code>127.0.0.1:18789</code> <code>viewer.py</code> &rarr; <code>container exec -i --user 1000:1000 ... node -e</code> &rarr; Gateway <code>127.0.0.1:18789</code></td><td>HTTP/WS, carried over the exec channel</td><td>none on loopback; the exec channel stays on the Mac (CLI &rarr; Apple Container services over XPC &rarr; the VM's <code>vminitd</code>, over virtio vsock <span class="tag i">inferred</span>)</td><td>Gateway token only</td><td>Control UI</td><td><span class="tag v">verified</span> code; not running now</td></tr>
+<tr><td>F31</td><td><code>agent shell</code>, <code>agent check</code> (probe), <code>agent login</code>; <code>agent logs</code></td><td><code>container exec</code>; <code>container logs</code> reads <code>stdio.log</code> on the Mac</td><td>local</td><td>your macOS user</td><td>operate the agent</td><td><span class="tag v">verified</span></td></tr>
+<tr><td colspan="7"><b>Mac direct to containers</b></td></tr>
+<tr><td>F32</td><td>any Mac process &rarr; <code>192.168.128.2-8</code> relay-stack ports</td><td>TCP via <code>bridge100</code></td><td>none except Caddy</td><td>as in the port table</td><td>not used by Hiveyard; reachable</td><td><span class="tag v">verified</span> (<code>nc -z</code>)</td></tr>
+<tr><td colspan="7"><b>Designed, not deployed</b></td></tr>
+<tr><td>F33</td><td>native harness shell &rarr; <code>config/gbrain/call</code> &rarr; <code>http://127.0.0.1:3131/mcp</code> &rarr; <code>hiveyard-gbrain</code></td><td>HTTP JSON-RPC (MCP)</td><td>none (loopback)</td><td>bearer role token from a file (curl <code>--variable</code>, never argv)</td><td>scoped memory</td><td><span class="tag d">design</span> (see <a href="gbrain.html">GBrain</a>)</td></tr>
+<tr><td>F34</td><td>Claude &rarr; <code>http://127.0.0.1:4318/v1/traces</code></td><td>OTLP/HTTP protobuf</td><td>none</td><td>none</td><td>traces only (metrics and logs <code>none</code>; content variables unset)</td><td><span class="tag d">design</span>; not active (Buzz env lacks the variables <span class="tag v">verified</span>); today 4318 is <code>narad-api-1</code></td></tr>
+<tr><td>F35</td><td>Codex &rarr; <code>http://127.0.0.1:4318/v1/traces</code></td><td>OTLP/HTTP binary</td><td>none</td><td>none</td><td>traces</td><td><span class="tag d">design</span>; <code>[otel]</code> not merged <span class="tag v">verified</span></td></tr>
+<tr><td>F36</td><td><code>checks/trace-smoke.py</code> &rarr; <code>:4318</code> then <code>:16686/api/traces</code></td><td>HTTP</td><td>none</td><td>none</td><td>synthetic span round trip</td><td><span class="tag d">design</span>; never run live</td></tr>
+<tr><td colspan="7"><b>Supply chain (build and pull time)</b></td></tr>
+<tr><td>F37</td><td>Apple Container (Mac) &rarr; <code>docker.io</code> (postgres, redis, caddy, pgsty/silo, pgsty/mc, oven/bun, jaegertracing/jaeger), <code>ghcr.io</code> (block/buzz, openclaw/openclaw, apple/container-builder-shim)</td><td>HTTPS registry API</td><td>TLS</td><td>anonymous</td><td>image pulls, all Hiveyard images pinned by digest</td><td><span class="tag v">verified</span> (images.lock, versions.lock, <code>container image ls</code>)</td></tr>
+<tr><td>F38</td><td><code>buildkit</code> VM &rarr; <code>http://deb.debian.org</code></td><td><b>plain HTTP</b> (109 <code>Get:</code> lines)</td><td>none; integrity from apt's signed Release files <span class="tag i">inferred</span></td><td>none</td><td>desktop layer: tigervnc, xfce4, dbus (unpinned)</td><td><span class="tag v">verified</span> (<code>~/.hiveyard/agents/openclaw/desktop-build.log</code>)</td></tr>
+<tr><td>F39</td><td>GBrain build: <code>github.com</code> (git fetch of the pinned commit), <code>docker.io</code> (Bun image), Debian mirrors, npm registry (<code>bun install</code>)</td><td>HTTPS / HTTP</td><td>mixed</td><td>none</td><td>image build</td><td><span class="tag d">design</span> (never completed here)</td></tr>
+<tr><td>F40</td><td>One-time downloads: <code>relay.sh init-new</code> &rarr; GitHub release of <code>nak</code> (SHA-256 checked); <code>fetch-desktop.sh</code> &rarr; Buzz release archive (SHA-256 + codesign)</td><td>HTTPS (<code>--proto =https</code>)</td><td>TLS</td><td>none</td><td>bootstrap</td><td><span class="tag v">verified</span> code</td></tr>
+<tr><td>F41</td><td><code>admit.sh</code>: owner key in the env of one <code>buzz</code> process &rarr; <code>https://localhost:8443</code></td><td>HTTPS</td><td>TLS</td><td>owner key</td><td>create room, grant Bot role (setup steps 10&ndash;11)</td><td><span class="tag v">verified</span> code</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="agents/agent:830-831">
+<figcaption><b>agent view opens no port on any container network: a local Python forwarder runs one container exec per browser connection.</b><span class="path">agents/agent:830-831</span></figcaption>
+<pre><code>    python3 -I "$AGENT_HOME/openclaw/viewer.py" "$port" -- \
+        container exec --interactive --user "$OPENCLAW_RUN_USER" "$cname" node -e "$VIEW_RELAY_JS" "$OPENCLAW_GATEWAY_PORT" &amp; <span class="c"># node -e inside the VM connects to the Gateway on its loopback</span></code></pre>
+</figure>
+<p class="src">lsof -a -i -p (Buzz and harness pids); ps -o args, ps -E (variable names only); container logs; /proc/net/tcp in the agent; /state/logs/openclaw-2026-11-27.log (hostnames only); /state/npm/projects/*/package-lock.json; desktop-build.log; relay.sh; agents/agent cmd_view; agents/admit.sh; observability/*; buzz-app v1.0.6 src/features/updates/updates.ts and src-tauri/tauri.conf.json (CSP); strings of .local/Buzz.app/Contents/MacOS/Buzz</p>
+
+<h2>Files crossing the OpenClaw container boundary</h2>
+<h3>Mounted into the container</h3>
+<p>Exactly four Mac-side sources plus a tmpfs. Everything else (home, checkout, <code>~/.local/state/hiveyard/relay</code>, <code>~/.claude</code>, <code>~/.codex</code>, the Buzz profile) is not mounted. <span class="tag v">verified</span> (<code>container inspect</code>, check row <code>mounts</code>). Time Machine: every path below reports <code>[Included]</code> from <code>tmutil isexcluded</code>, but <b>no Time Machine destination is configured on this Mac</b> (<code>tmutil destinationinfo</code>), so nothing is backed up today. <span class="tag v">verified</span></p>
+<div class="scroll"><table><thead><tr><th>Mac path</th><th>In container</th><th>Direction</th><th>Mode</th><th>Who can read it on the Mac</th><th>Sensitivity</th><th>Never commit / never do</th></tr></thead><tbody>
+<tr><td><code>~/.hiveyard/agents/openclaw/workspace/</code> (0700; files 0600 as written; 108 KB)</td><td><code>/workspace</code></td><td>both</td><td>rw (virtiofs)</td><td>any process of your user</td><td>untrusted agent output; a git repo the agent created (<code>.git/</code>, hooks dir present)</td><td>never run git or repo tooling in it on the Mac; never commit its contents</td></tr>
+<tr><td><code>~/.hiveyard/agents/openclaw/config/</code> (0700; files 0600): <code>openclaw.json</code> 1,173 B, <code>supervisor.mjs</code>, <code>genkey.mjs</code>, <code>probe.mjs</code></td><td><code>/config</code></td><td>into</td><td>ro</td><td>your user; the agent can read it too</td><td><b>holds the Gateway token</b> (<code>gateway.auth.token</code>, 48 hex)</td><td>never commit <code>openclaw.json</code> (not matched by <code>.gitignore</code>)</td></tr>
+<tr><td><code>~/.hiveyard/agents/openclaw/ca/root.crt</code> (0600, 631 B)</td><td><code>/ca</code></td><td>into</td><td>ro</td><td>your user</td><td>public CA certificate</td><td>&mdash;</td></tr>
+<tr><td><code>~/Library/Application Support/com.apple.container/volumes/hiveyard-openclaw-state/volume.img</code> (0644 file, 0755 dirs, under <code>~/Library</code> 0700); <code>entity.json</code> 276 B beside it</td><td><code>/state</code> (block device <code>/dev/vdc</code>, ext4)</td><td>both (the Mac sees one opaque file)</td><td>rw</td><td>any process of your user, by reading the image file directly or via <code>container exec</code>; not other macOS users</td><td><b>high</b>: bot private key <code>/state/secrets/buzz.key</code> (0600, 65 B), ChatGPT sign-in, SQLite transcripts with usage, daily log, browser profile, OpenClaw credential stores, persistent cron jobs</td><td>never copy the image into the checkout or share it; 512 GiB apparent (sparse), 754 MB allocated, 170 MB used inside</td></tr>
+<tr><td>(none)</td><td><code>/tmp</code> tmpfs, 2 GB, RAM-backed</td><td>neither</td><td>rw</td><td>only via exec</td><td>VNC password file, D-Bus and X11 sockets, browser bridge socket, terminal upload staging</td><td>lost at every restart</td></tr>
+</tbody></table></div>
+
+<h3>Created on the Mac because the container exists (not mounts)</h3>
+<div class="scroll"><table><thead><tr><th>Path</th><th>Mode, size</th><th>What</th><th>Sensitivity</th><th>Lifetime</th></tr></thead><tbody>
+<tr><td><code>~/Library/Application Support/com.apple.container/containers/hiveyard-agent-openclaw/stdio.log</code></td><td>0644, 70 KB</td><td>the container's stdout/stderr: the Gateway console (what <code>agent logs</code> shows)</td><td>medium: session keys, conn ids, may include your account identifier</td><td><b>deleted with the container</b>: every <code>agent start</code> removes and recreates it</td></tr>
+<tr><td><code>.../containers/hiveyard-agent-openclaw/vminitd.log</code></td><td>0600, 160 KB</td><td>Apple's in-VM init log</td><td>low</td><td>same</td></tr>
+<tr><td><code>.../containers/hiveyard-agent-openclaw/{config.json,runtime-configuration.json}</code></td><td>0644, 2.8 KB / 3.8 KB</td><td>the run spec incl. environment</td><td>low: the agent's env holds no secret (names checked)</td><td>same</td></tr>
+<tr><td><code>.../containers/hiveyard-agent-openclaw/rootfs.ext4</code></td><td>0644, 4.2 GB allocated</td><td>the container's root disk (mounted read-only here)</td><td>image content only</td><td>same</td></tr>
+<tr><td><code>~/.hiveyard/agents/openclaw/setup.log</code></td><td>0600, 38 KB</td><td>narration of every add/start/desktop/login/view/shell; no secrets by design</td><td>low-medium: bot public key, room UUID, home path</td><td>until <code>remove --purge</code></td></tr>
+<tr><td><code>~/.hiveyard/agents/openclaw/desktop-build.log</code></td><td>0600, 51 KB</td><td>last desktop-layer build output</td><td>low</td><td>overwritten at the next build</td></tr>
+<tr><td><code>~/.hiveyard/agents/openclaw/agent.conf</code></td><td>0600, 144 B</td><td>runtime, auth mode, container, room UUID, desired state, desktop flag</td><td>low</td><td>until purge</td></tr>
+<tr><td><code>~/Library/Application Support/com.apple.container/content/</code></td><td>3.5 GB (all images)</td><td>image store incl. <code>hiveyard-openclaw-desktop:a778910715ed</code> and the pinned base</td><td>public content</td><td>until <code>container image delete</code></td></tr>
+<tr><td>the macOS clipboard</td><td>&mdash;</td><td><code>agent view</code> copies the Gateway token there (unless <code>--no-copy</code>)</td><td>secret; Universal Clipboard can sync it to your other Apple devices <span class="tag i">inferred</span></td><td>until overwritten</td></tr>
+</tbody></table></div>
+<p class="src">container inspect hiveyard-agent-openclaw; ls -la / stat / du of the paths (names, modes, sizes only); df inside the agent; tmutil isexcluded; tmutil destinationinfo; agents/openclaw/runspec.sh; agents/agent (open_log, ensure_desktop_image, cmd_view)</p>
+
+<h2>Relay stack and designed volumes</h2>
+<p>Every named volume is an ext4 image at <code>~/Library/Application Support/com.apple.container/volumes/NAME/volume.img</code> with a 512 GiB apparent size (sparse). About 66 MB is the empty-ext4 baseline. Files are 0644 and folders 0755, but <code>~/Library</code> and <code>Application Support</code> are 0700, so only your macOS user (and root) can read them. <span class="tag v">verified</span></p>
+<div class="scroll"><table><thead><tr><th>Volume</th><th>Container &rarr; mount</th><th>Allocated (du)</th><th>What is inside</th><th>Sensitivity</th></tr></thead><tbody>
+<tr><td><code>hiveyard-buzz-pg</code></td><td>pg &rarr; <code>/var/lib/postgresql/data</code> (PGDATA <code>…/pgdata</code>)</td><td>139 MB</td><td>every Buzz event in plaintext (with a full-text index), channels, members, hash-chained <code>audit_log</code></td><td><b>high</b></td></tr>
+<tr><td><code>hiveyard-buzz-redis</code></td><td>redis &rarr; <code>/data</code></td><td>75 MB</td><td>append-only file of the relay's Redis state (contents not read)</td><td>medium <span class="tag i">inferred</span></td></tr>
+<tr><td><code>hiveyard-buzz-silo</code></td><td>silo &rarr; <code>/data</code></td><td>143 MB</td><td>bucket <code>buzz-media</code> (uploaded attachments) and the server's own system data</td><td><b>high</b>; encryption at rest <span class="tag u">unknown</span></td></tr>
+<tr><td><code>hiveyard-buzz-git</code></td><td>relay &rarr; <code>/data/git</code> (chowned to 1000 by a root one-shot)</td><td>66 MB</td><td>relay-hosted git repositories (<code>BUZZ_GIT_REPO_PATH</code>); whether any exist <span class="tag u">unknown</span></td><td>medium-high</td></tr>
+<tr><td><code>hiveyard-buzz-tls-data</code></td><td>tls &rarr; <code>/data</code></td><td>66 MB</td><td>Caddy's local CA (root and intermediate <b>private keys</b>, <code>caddy/pki/authorities/local/</code>) and the leaf certificates</td><td><b>high</b>: your login keychain trusts this CA for SSL to <code>localhost</code></td></tr>
+<tr><td><code>hiveyard-buzz-tls-config</code></td><td>tls &rarr; <code>/config</code></td><td>66 MB</td><td><code>caddy/autosave.json</code></td><td>low</td></tr>
+<tr><td><code>hiveyard-openclaw-state</code></td><td>OpenClaw &rarr; <code>/state</code></td><td>754 MB</td><td>see above</td><td><b>high</b></td></tr>
+<tr><td><code>hiveyard-gbrain</code></td><td>gbrain &rarr; <code>/data</code></td><td>absent</td><td>PGLite brain, grants, <code>mcp_request_log</code>, <code>access_read_log</code></td><td><span class="tag d">design</span>; high</td></tr>
+<tr><td><code>hiveyard-jaeger-badger</code></td><td>jaeger &rarr; <code>/var/lib/jaeger</code></td><td>absent</td><td>7 days of spans</td><td><span class="tag d">design</span>; medium</td></tr>
+<tr><td><code>muster_postgres-data</code>, <code>muster_restate-data</code></td><td>(stopped <code>muster-*</code> containers)</td><td>114 MB, 68 MB</td><td>another project</td><td>not Hiveyard</td></tr>
+</tbody></table></div>
+<p><b>Bind mounts of the relay stack and the designs:</b> the repo's <code>infra/apple-container/relay/Caddyfile</code> &rarr; <code>/etc/caddy/Caddyfile</code> (ro, live); <code>relay.sh check</code>'s one-shot mounts <code>root.crt</code> at <code>/tmp/hiveyard-root.crt</code> (ro); designed: <code>observability/</code> &rarr; <code>/etc/hiveyard</code> (ro, Jaeger), <code>~/.hiveyard/gbrain</code> &rarr; <code>/credentials</code> and <code>config/gbrain</code> &rarr; <code>/bootstrap</code> (ro) for provision, <code>~/.hiveyard/backups/gbrain</code> &rarr; <code>/backup</code>. <span class="tag v">verified</span> code</p>
+<p><b>Per-container files on the Mac</b> (under <code>…/com.apple.container/containers/NAME/</code>): <code>stdio.log</code> 0644 (relay 5.26 MB of JSON access lines with pubkeys and routes; redis 107 KB; pg 9 KB; tls 9 KB; silo 643 B), <code>vminitd.log</code> 0600, <code>rootfs.ext4</code> (1.1&ndash;1.4 GB allocated each: these roots are writable), and <code>config.json</code> + <code>runtime-configuration.json</code> 0644, <b>which contain the relay secrets</b> (next sections). A stopped relay container is deleted by the next <code>up</code>, and its log with it. <span class="tag v">verified</span></p>
+<div class="note"><p><strong>Does <code>container volume ls</code> list every volume?</strong> Yes. On 2026-11-27 it listed nine volumes, including <code>hiveyard-openclaw-state</code>, <code>hiveyard-buzz-tls-data</code> and <code>hiveyard-buzz-tls-config</code>, and that equals the nine folders in <code>…/com.apple.container/volumes/</code>. Nothing is missing. GBrain's and Jaeger's volumes are absent because they were never created, and the two <code>muster_*</code> volumes belong to another project. <span class="tag v">verified</span></p></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>List every named volume Apple Container knows (the folders under .../com.apple.container/volumes/ match one to one).</b><span class="path">run from anywhere; output as of 2026-11-27</span></figcaption>
+<pre><code>$ container volume ls
+NAME                      TYPE   DRIVER  OPTIONS
+muster_postgres-data      named  local   
+hiveyard-buzz-silo        named  local   
+muster_restate-data       named  local   
+hiveyard-buzz-redis       named  local   
+hiveyard-buzz-git         named  local   
+hiveyard-buzz-pg          named  local   
+hiveyard-buzz-tls-config  named  local   
+hiveyard-buzz-tls-data    named  local   
+hiveyard-openclaw-state   named  local   </code></pre>
+</figure>
+<p class="src">container volume ls; ls and du of ~/Library/Application Support/com.apple.container/{volumes,containers}/*; entity.json; relay.sh up; infra/apple-container/memory/service; observability/jaeger.sh; ls -ld ~/Library ~/Library/Application\ Support</p>
+
+<h2>The very important files</h2>
+<p>Modes and sizes from <code>stat</code>; contents never read. "Your user" means any process running as your macOS user, including both native agents' shells.</p>
+<div class="scroll"><table><thead><tr><th>File</th><th>Owner / mode, size</th><th>Purpose</th><th>If lost</th><th>If leaked</th></tr></thead><tbody>
+<tr><td><code>~/.local/state/hiveyard/relay/owner-key.txt</code> (dir 0700)</td><td>you, 0600, 64 B</td><td>relay owner's Nostr private key (nsec), import file for Buzz; used by <code>agent add</code> steps 10&ndash;11</td><td>owner identity survives only if Buzz still holds it in the Keychain; <code>agent add</code> cannot manage rooms</td><td>full owner impersonation: sign as the owner, manage rooms and members, wake both native agents</td></tr>
+<tr><td><code>~/.local/state/hiveyard/relay/relay.env</code></td><td>you, 0600, 624 B</td><td>host, owner pubkey and six relay secrets</td><td>existing volumes keep the old passwords and relay key: the stack cannot be reconfigured without them <span class="tag i">inferred</span></td><td>DB, Redis and S3 access for anything on <code>hiveyard-buzz</code> or the Mac; the relay signing key</td></tr>
+<tr><td><code>~/.local/state/hiveyard/relay/root.crt</code></td><td>you, 0644, 631 B</td><td>public Caddy root certificate</td><td>re-exported at the next <code>up</code></td><td>harmless (public)</td></tr>
+<tr><td>Caddy CA private key (in <code>hiveyard-buzz-tls-data</code>)</td><td>inside a 0644 image</td><td>issues the <code>localhost</code> certificates</td><td>new CA: redo keychain trust, rerun <code>agent add</code> to refresh the agent's copy</td><td>can mint certificates your Mac trusts for SSL to <code>localhost</code>: intercept local relay traffic</td></tr>
+<tr><td>Login keychain items (names from Buzz source, not inspected): <code>xyz.block.buzz.desktop.identity</code> (owner key), <code>xyz.block.buzz.desktop.agents</code> / <code>agent-bundle-v1</code> (agent keys), relay CA trust (SSL, <code>localhost</code>), Claude Code login <span class="tag i">inferred</span></td><td>Keychain</td><td>signing keys and trust</td><td>agents must be recreated (new pubkeys); trust redone</td><td>impersonation of the owner or the agents</td></tr>
+<tr><td><code>~/Library/Application Support/xyz.block.buzz.desktop/</code> (the Buzz profile)</td><td>dirs 0755 under 0700 <code>Application Support</code>, 108 KB: <code>agents/identities.json</code> 0644 1,632 B; <code>agents/state/*</code> 0600 (session maps, session prompts ~24 KB each, agent config 7.4 KB); <code>profiles/default/registry.json</code> 0600</td><td>agent records (pubkey, owner, NIP-OA tag, type), session maps, plugin enablement</td><td>agents' local config and session continuity</td><td>pubkeys, attestations and agent prompts; no private keys (see <a href="buzz-auth.html">identity</a>)</td></tr>
+<tr><td><code>~/Library/Application Support/Buzz/</code></td><td>908 MB; <code>codex-home/</code> 0700</td><td>managed Claude/Codex binaries; Codex home (sessions, SQLite, symlinks into <code>~/.codex</code>)</td><td>re-downloaded; Codex history lost</td><td>builder transcripts</td></tr>
+<tr><td><code>~/.buzz-foundation/credential-providers/xyz.block.buzz.desktop.json</code></td><td>0600, 71 B</td><td>advertises the credential provider URL</td><td>rewritten at launch</td><td>no secret (URL only)</td></tr>
+<tr><td><code>~/.claude/projects/-Users-example-experiments-hiveyard--local-handoff-planning/56979a28-….jsonl</code></td><td>0600 (dir 0700), 711 KB</td><td>coordinator transcript: prompts with Buzz routing, tool calls and results, usage</td><td>history and evidence</td><td>everything the coordinator saw</td></tr>
+<tr><td><code>~/Library/Application Support/Buzz/codex-home/sessions/2026/11/26/rollout-…jsonl</code>; <code>logs_2.sqlite</code> (+WAL); <code>session_index.jsonl</code></td><td>0644 inside 0700, 311 KB; 1.2 MB + 1.4 MB; 180 B</td><td>builder transcript and Codex's log DB</td><td>history and evidence</td><td>everything the builder saw</td></tr>
+<tr><td><code>~/.codex/auth.json</code> (Buzz's <code>codex-home/auth.json</code> is a symlink to it)</td><td>0600, 4,008 B</td><td>your ChatGPT login, shared by PATH Codex and Buzz's builder</td><td>sign in again</td><td>use of your ChatGPT/Codex account</td></tr>
+<tr><td><code>~/.hiveyard/agents/openclaw/</code></td><td>0700; see the table above</td><td>agent config, Gateway token, CA copy, workspace, logs</td><td>rerun <code>agent add</code> (state volume kept)</td><td>Gateway token: control of the agent through <code>agent view</code> or exec</td></tr>
+<tr><td><code>volumes/hiveyard-openclaw-state/volume.img</code></td><td>0644, 754 MB</td><td>bot key, ChatGPT sign-in, transcripts</td><td>new bot identity (old key stays a relay member until removed) and a new sign-in</td><td>bot impersonation; use of the agent's ChatGPT account</td></tr>
+<tr><td><code>containers/hiveyard-buzz-{relay,pg,redis,silo}/{config.json,runtime-configuration.json}</code></td><td>0644</td><td>Apple Container's copy of each run spec</td><td>regenerated at the next <code>up</code></td><td>the relay secrets (next section)</td></tr>
+<tr><td><code>versions.lock</code>, <code>infra/apple-container/relay/images.lock</code></td><td>repo, 0644</td><td>every pin: images by digest, app archive SHA-256, nak SHA-256</td><td><code>git restore</code></td><td>public</td></tr>
+<tr><td><code>~/.config/container/config.toml</code></td><td>0600 (dir 0700)</td><td><code>[build] rosetta = false</code></td><td>a GBrain build may hit the Rosetta error again</td><td>harmless</td></tr>
+<tr><td>Evidence: <code>docs/acceptance.md</code> (repo); <code>.local/handoff/</code> (planning folder, builder worktree; gitignored)</td><td>0644 / 0755</td><td>acceptance record; agent workspaces</td><td>evidence trail</td><td>low</td></tr>
+<tr><td>Setup logs: <code>~/.hiveyard/agents/openclaw/setup.log</code>, <code>desktop-build.log</code>; GBrain <code>~/.hiveyard/gbrain-build.*</code> (absent)</td><td>0600</td><td>what setup did</td><td>diagnostics only</td><td>low (pubkeys, UUIDs, home path)</td></tr>
+</tbody></table></div>
+<p class="src">stat -f '%Sp %z' of each path; ls -la; readlink; jq paths (key names only) of identities.json, registry.json; relay.sh init/init_new; agents/openclaw/generate.sh; buzz-auth.html for the Keychain item names (from buzz-app source)</p>
+
+<h2>Where telemetry and activity data goes today</h2>
+<p><b>Tracing is not deployed.</b> No Jaeger container, volume or network exists; no process exports OTLP; the designed receiver port is taken by another project. <span class="tag v">verified</span> See <a href="observability.html">observability</a> for token recipes and <a href="jaeger.html">Jaeger</a> for what it would give you.</p>
+<div class="scroll"><table><thead><tr><th>Source</th><th>What is emitted</th><th>Where it lands</th><th>Who can read it</th><th>Retention</th></tr></thead><tbody>
+<tr><td>Buzz-managed Claude Code (coordinator)</td><td>full transcript with per-request usage; prompts and context to the model</td><td><code>~/.claude/projects/…planning/*.jsonl</code> (local); Anthropic (model provider)</td><td>your user; Anthropic</td><td>local: about 30 days by Claude Code's default cleanup <span class="tag i">inferred</span>; vendor: their policy</td></tr>
+<tr><td>same</td><td>OTLP traces</td><td><b>nowhere</b>: Buzz and its claude child carry no <code>OTEL_*</code> or <code>CLAUDE_CODE_ENABLE_TELEMETRY</code> <span class="tag v">verified</span>. If enabled as designed, spans would go to <code>127.0.0.1:4318</code>, today <code>narad-api-1</code>.</td><td>&mdash;</td><td>&mdash;</td></tr>
+<tr><td>same</td><td>vendor operational telemetry and error reports</td><td>Anthropic <span class="tag i">inferred</span> (default, not disabled); <code>~/.claude/telemetry/</code> exists and is empty</td><td>Anthropic</td><td>vendor policy</td></tr>
+<tr><td>Buzz-managed Codex (builder)</td><td>rollout transcript with <code>token_usage_record</code> and rate limits; log DB; model traffic</td><td><code>…/Buzz/codex-home/sessions/…</code>, <code>logs_2.sqlite</code>; OpenAI</td><td>your user; OpenAI</td><td><span class="tag u">unknown</span> locally</td></tr>
+<tr><td>same</td><td>OTLP traces</td><td>nowhere (<code>[otel]</code> not merged into <code>~/.codex/config.toml</code>) <span class="tag v">verified</span></td><td>&mdash;</td><td>&mdash;</td></tr>
+<tr><td>Buzz desktop</td><td>chat events (signed), Agent Activity frames (kind 24200, NIP-44 to the owner, ephemeral), typing; app and harness update checks</td><td>the relay (F1); GitHub, <code>downloads.claude.ai</code>, <code>releases.openai.com</code>; local profile and WebKit storage (<code>~/Library/WebKit/xyz.block.buzz.desktop</code> 7.5 MB, <code>~/Library/Caches/xyz.block.buzz.desktop</code> 272 KB)</td><td>relay members per room; your user</td><td>ephemeral frames not stored</td></tr>
+<tr><td>same</td><td>third-party analytics</td><td>none found: no analytics vendor host in the binary's strings; OTLP code paths read <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>, which is unset <span class="tag i">inferred</span>; no Buzz log folder under <code>~/Library/Logs</code> <span class="tag v">verified</span></td><td>&mdash;</td><td>&mdash;</td></tr>
+<tr><td>Relay</td><td>every message and profile as signed events; membership; hash-chained audit log</td><td>Postgres in <code>hiveyard-buzz-pg</code> (plaintext)</td><td>relay members via the relay's rules; your user via <code>container exec</code> or the volume file</td><td>no pruning configured <span class="tag i">inferred</span></td></tr>
+<tr><td>same</td><td>JSON access log (route, peer, pubkey, kind, event id, outcome), lifecycle events</td><td>stdout &rarr; <code>…/containers/hiveyard-buzz-relay/stdio.log</code> (0644, 5.26 MB)</td><td>your user (<code>container logs</code>)</td><td>until the container is deleted (next <code>up</code> after a stop)</td></tr>
+<tr><td>same</td><td>Prometheus metrics</td><td>served on <code>:9102</code>, pull only; nothing scrapes it</td><td><b>anyone on <code>hiveyard-buzz</code> and the Mac, no auth</b> <span class="tag v">verified</span></td><td>in memory</td></tr>
+<tr><td>same</td><td>OTLP</td><td>none (no <code>OTEL_*</code> in its env) <span class="tag v">verified</span></td><td>&mdash;</td><td>&mdash;</td></tr>
+<tr><td>Caddy</td><td>startup and certificate-renewal log; <b>no HTTP access log</b> (the Caddyfile has no <code>log</code> directive)</td><td><code>…/containers/hiveyard-buzz-tls/stdio.log</code></td><td>your user</td><td>container lifetime</td></tr>
+<tr><td>Postgres, Redis, Silo</td><td>service logs</td><td>their <code>stdio.log</code> files</td><td>your user</td><td>container lifetime</td></tr>
+<tr><td>OpenClaw</td><td>Gateway console; daily JSON log; SQLite transcripts with usage and cost estimates; audit events; model traffic</td><td>container <code>stdio.log</code> (70 KB); <code>/state/logs/openclaw-YYYY-MM-DD.log</code> (812 KB today); <code>/state/agents/main/agent/openclaw-agent.sqlite</code>, <code>/state/state/openclaw.sqlite</code>; OpenAI</td><td>your user (exec or the volume file); OpenAI</td><td>console: until the next <code>agent start</code>; state: until <code>remove --purge</code>; log rotation <span class="tag u">unknown</span></td></tr>
+<tr><td>same</td><td>OpenTelemetry (<code>diagnostics-otel</code>)</td><td>not enabled <span class="tag v">verified</span> (see <a href="observability.html">observability</a>)</td><td>&mdash;</td><td>&mdash;</td></tr>
+<tr><td>Hiveyard scripts</td><td>status lines; agent narration</td><td>stderr; <code>~/.hiveyard/agents/*/setup.log</code></td><td>your user</td><td>until purge</td></tr>
+<tr><td>Apple Container</td><td>per-VM init logs; service logs</td><td><code>vminitd.log</code> (0600) per container; <code>container system logs</code> (unified log)</td><td>your user</td><td>container lifetime / macOS log policy</td></tr>
+<tr><td>Jaeger, GBrain</td><td>spans; MCP request and read logs</td><td>would be their volumes</td><td>&mdash;</td><td><span class="tag d">design</span>: Jaeger 168 h</td></tr>
+</tbody></table></div>
+<p class="src">ps -E (names only) for pids 45801, 73851, 48832; ~/.claude/settings.json (key names); ~/.codex/config.toml (section headers); observability/claude-traces.env (endpoint values, no secrets); Caddyfile; container logs (message names); /state listing; strings of the Buzz binary; ls ~/Library/Logs</p>
+
+<h2>Secrets in places they should not be</h2>
+<p>Shapes only, from variable names, code and modes; no value was read. Each relay secret is created by <code>relay.sh init</code> as <code>openssl rand -hex 32</code> (64 hex characters). <span class="tag v">verified</span> code</p>
+<div class="scroll"><table><thead><tr><th>#</th><th>Where</th><th>What (shape)</th><th>Who can read it</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>S1</td><td>Apple Container's stored config for <code>hiveyard-buzz-relay</code>: <code>…/containers/hiveyard-buzz-relay/config.json</code> <b>and</b> <code>runtime-configuration.json</code> (0644), and every <code>container inspect hiveyard-buzz-relay</code></td><td><code>BUZZ_RELAY_PRIVATE_KEY</code>, <code>BUZZ_GIT_HOOK_HMAC_SECRET</code>, <code>BUZZ_S3_ACCESS_KEY</code>, <code>BUZZ_S3_SECRET_KEY</code> (64 hex each); <code>DATABASE_URL</code> = <code>postgres://buzz:&lt;password&gt;@&lt;ip&gt;:5432/buzz</code>; <code>REDIS_URL</code> = <code>redis://:&lt;password&gt;@&lt;ip&gt;:6379</code></td><td>any process of your user; Time Machine would include them</td><td><span class="tag v">verified</span> (env names in both files)</td></tr>
+<tr><td>S2</td><td>same files for <code>hiveyard-buzz-pg</code>, <code>-redis</code>, <code>-silo</code></td><td><code>POSTGRES_PASSWORD</code>; <code>REDIS_PASSWORD</code>; <code>MINIO_ROOT_USER</code> and <code>MINIO_ROOT_PASSWORD</code> (= the S3 keys). Silo's <code>MINIO_*_FILE</code> names are image defaults holding paths, not secrets.</td><td>same</td><td><span class="tag v">verified</span> (names)</td></tr>
+<tr><td>S3</td><td>the environment of <code>relay.sh up</code> and its <code>container run</code> children while <code>up</code> runs; the <code>mc</code> one-shot's argv inside its VM (<code>mc alias set local … "$KEY" "$SECRET"</code>)</td><td>all relay secrets</td><td>your user (<code>ps -E</code>) for the seconds it runs</td><td><span class="tag v">verified</span> code; transient</td></tr>
+<tr><td>S4</td><td><code>~/.hiveyard/agents/openclaw/config/openclaw.json</code>, mounted into the agent</td><td>Gateway token, 48 hex</td><td>you and <b>the agent itself</b>; the clipboard during <code>agent view</code></td><td><span class="tag v">verified</span> (mount, cmd_view)</td></tr>
+<tr><td>S5</td><td>the OpenClaw state image file (0644)</td><td>bot private key (65 B file), ChatGPT tokens, <code>credentials.sqlite</code>, <code>browser-extension-relay.secret</code> (65 B), <code>config-journal-fingerprint.key</code> (32 B)</td><td>any process of your user, reading the image directly</td><td><span class="tag v">verified</span> (names, modes)</td></tr>
+<tr><td>S6</td><td><code>owner-key.txt</code> left on disk after the Buzz import; copied into the env of one <code>buzz</code> process during <code>agent add</code></td><td>nsec</td><td>your user; that process's env for its lifetime</td><td><span class="tag v">verified</span> (relay README keeps it; admit.sh)</td></tr>
+<tr><td>S7</td><td>env of every Buzz-managed harness and every tool command they run</td><td><code>BUZZ_CREDENTIAL_PROVIDER</code> = <code>{"url","token"}</code>, a 256-bit token that acts as that agent through <code>127.0.0.1:64874</code></td><td>any process of your user (<code>ps -E</code>) while the harness lives</td><td><span class="tag v">verified</span> (name present on pid 73851; value not read)</td></tr>
+<tr><td>S8</td><td><code>…/Buzz/codex-home/auth.json</code> &rarr; symlink to <code>~/.codex/auth.json</code></td><td>your personal ChatGPT login, reused by the Buzz builder</td><td>your user</td><td><span class="tag v">verified</span> (readlink)</td></tr>
+<tr><td>S9</td><td>the checkout's <code>.gitignore</code></td><td>does <b>not</b> match <code>owner-key.txt</code>, <code>*.crt</code>, <code>*.log</code>, <code>openclaw.json</code>, <code>*.sqlite</code>, <code>volume.img</code> (it does match <code>.local/</code>, <code>relay.env</code>, <code>*.token</code>, <code>*.key</code>, <code>*.pem</code>, <code>*.jsonl</code>, <code>auth.json</code>, <code>*.gbrain-backup</code>)</td><td>anyone the repo is pushed to, if one is copied into the checkout</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>S10</td><td><code>container inspect</code> output, pasted anywhere</td><td>S1 and S2</td><td>wherever it is pasted</td><td>filter with <code>jq 'del(.[0].configuration.initProcess.environment)'</code></td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>Audit what a container's environment holds by printing variable NAMES only: the secret-bearing names are visible, their values never are.</b><span class="path">run from anywhere; output as of 2026-11-27 (compact JSON, one line, wrapped here); values are never printed</span></figcaption>
+<pre><code>$ container inspect hiveyard-buzz-relay | jq -c '[.[0].configuration.initProcess.environment[] | split("=")[0]]'
+["BUZZ_S3_ADDRESSING_STYLE","RELAY_URL","BUZZ_S3_ACCESS_KEY","BUZZ_S3_SECRET_KEY","BUZZ_CORS_ORIGINS","BUZZ_BIND_ADDR","BUZZ_GIT_HOOK_HMAC_SECRET","BUZZ_S3_BUCKET","BUZZ_REQUIRE_AUTH_TOKEN","BUZZ_ADMIN_WEB_DIR","BUZZ_PUSH_ENABLED","BUZZ_MEDIA_BASE_URL","BUZZ_WEB_DIR","BUZZ_AUTO_MIGRATE","REDIS_URL","BUZZ_ALLOW_NIP_OA_AUTH","BUZZ_S3_ENDPOINT","BUZZ_RELAY_PRIVATE_KEY","BUZZ_GIT_CONFORMANCE_PROBE","RELAY_OWNER_PUBKEY","BUZZ_MULTI_COMMUNITY_RELAY","BUZZ_GIT_REPO_PATH","BUZZ_REQUIRE_RELAY_MEMBERSHIP","BUZZ_MEDIA_SERVER_DOMAIN","PATH","DATABASE_URL","BUZZ_HEALTH_PORT"]</code></pre>
+</figure>
+<p>Not secrets but worth knowing: <code>identities.json</code> holds NIP-OA owner attestations (<code>["auth", owner-pubkey, "", signature]</code>), which are public by design; <code>setup.log</code> and the relay access log hold public keys and UUIDs. <span class="tag v">verified</span> (shapes)</p>
+<p class="src">jq '[.initProcess.environment[]|split("=")[0]]' and the same for .containerConfiguration in runtime-configuration.json (names only); infra/apple-container/relay/relay.sh; agents/agent cmd_view; agents/admit.sh; stat of the files; .gitignore</p>
+
+<h2>Corrections made to other pages</h2>
+<p>Minimal in-place edits, structure and tags kept. Each fact below was verified today unless marked.</p>
+<div class="scroll"><table><thead><tr><th>Page</th><th>What was wrong or missing</th><th>What it now says</th></tr></thead><tbody>
+<tr><td><a href="reference.html">reference</a></td><td>OpenClaw's <code>127.0.0.1:40527</code> was "unknown internal"; open question about it</td><td>Xtigervnc (VNC) of the managed desktop, port chosen per session; open question resolved</td></tr>
+<tr><td>reference</td><td>Host ports table did not list Buzz's two loopback listeners</td><td>rows for the credential provider (<code>:64874/v1</code>) and the host MCP listener (<code>:64873</code>, inferred), both per launch</td></tr>
+<tr><td>reference</td><td>Container ports: relay showed only 3000, 8080; Silo console "configured"; Caddy only 8443; reachability from the Mac "inferred"</td><td>relay adds <code>9102</code> (Prometheus, no auth); Silo <code>9001</code> listening; Caddy adds admin <code>localhost:2019</code> (VM only) and HTTP/3 on <code>8443/udp</code>; Mac reachability verified</td></tr>
+<tr><td><a href="infrastructure.html">infrastructure</a></td><td>Relay row listed only 3000 and 8080; Silo console "configured, not published"; Caddy row lacked its admin and UDP listeners; open question on 9001</td><td>adds <code>9102</code>; 9001 listening (log and probe); Caddy admin <code>localhost:2019</code> and <code>8443/udp</code>; open question resolved</td></tr>
+<tr><td><a href="overview.html">overview</a></td><td>Open questions: 40527 unknown; Buzz launch environment "unknown (could not be read)"; model hosts "not observed"</td><td>40527 = Xtigervnc; Buzz's environment was read (names): no telemetry variables; OpenClaw's log records <code>api.openai.com/v1/responses</code></td></tr>
+<tr><td>overview</td><td>OpenClaw model hosts "<code>chatgpt.com</code>, <code>api.openai.com</code> inferred" and "model hosts inferred" (two tables)</td><td><code>api.openai.com</code> seen in OpenClaw's log; <code>chatgpt.com</code> still inferred</td></tr>
+<tr><td>overview</td><td>Connection table had no row for the Buzz loopback listeners</td><td>row added: harness <code>buzz</code> CLI &rarr; credential provider <code>127.0.0.1:64874/v1</code> (token), host MCP <code>:64873</code> (inferred)</td></tr>
+<tr><td>overview</td><td>Native agent identities: "unknown storage"; owner key "also imported into Buzz's profile"</td><td>agent keys in the login keychain (<code>xyz.block.buzz.desktop.agents</code>) and records in <code>identities.json</code>; owner key in the Keychain item <code>xyz.block.buzz.desktop.identity</code> (per Buzz source, item not inspected)</td></tr>
+<tr><td><a href="observability.html">observability</a></td><td>Buzz relay row did not mention the relay's metrics endpoint</td><td>adds the unauthenticated Prometheus endpoint <code>:9102</code> that nothing scrapes (the <code>claude-traces.env</code> open question had already been resolved there by the Jaeger page's author)</td></tr>
+<tr><td><a href="openclaw-containment.html">openclaw-containment</a></td><td><code>api.openai.com</code> "docs, not verified here"; whole sentence tagged "inferred model hosts"</td><td>seen in OpenClaw's own log (a <code>/v1/responses</code> call); npm verified from <code>package-lock.json</code>; only <code>chatgpt.com</code> stays inferred</td></tr>
+<tr><td>openclaw-containment</td><td>The Mac at 192.168.64.1 "not measured"; open question</td><td>measured: seven all-interface Mac services reachable from the agent, loopback-only ones refused</td></tr>
+<tr><td>openclaw-containment</td><td>Reach table lacked relay <code>:8080</code>, <code>:9102</code> and Silo <code>:9001</code></td><td>rows added (all reachable; 8080 and 9102 need no auth)</td></tr>
+<tr><td>openclaw-containment, <a href="openclaw-operations.html">openclaw-operations</a></td><td>Time Machine inclusion "not checked"</td><td><code>tmutil isexcluded</code>: Included; no Time Machine destination configured, so nothing is backed up today</td></tr>
+<tr><td><a href="buzz-auth.html">buzz-auth</a></td><td><code>identities.json</code> "any local user (world-readable)"</td><td>file is 0644, but <code>~/Library/Application Support</code> is 0700: only your user's processes (and root) can read it</td></tr>
+<tr><td>buzz-auth</td><td>Credential token row named no listener and said only "that agent's process tree" can read the token</td><td>adds the listener <code>127.0.0.1:64874/v1</code> (new port at every launch), and that any process of your user can read the token from the harness environment with <code>ps -E</code></td></tr>
+<tr><td><a href="setup-examples.html">setup-examples</a></td><td>Agent keys "exact path or keychain item unknown"</td><td>login keychain item <code>xyz.block.buzz.desktop.agents</code> (per Buzz source, see identity page)</td></tr>
+</tbody></table></div>
+<p>Checked and found correct (no edit): relay-stack resources (4 CPUs, 1 GiB each; OpenClaw 2 CPUs, 4 GiB; buildkit 2 / 2 GiB) on <a href="infrastructure.html">infrastructure</a>, <a href="overview.html">overview</a> and <a href="gbrain.html">GBrain</a>; <code>hiveyard-buzz-git</code> &rarr; <code>/data/git</code>; the Buzz profile folder name (<code>xyz.block.buzz.desktop</code>, with <a href="reference.html">reference</a> already flagging the repo's stale "Buzz/" claim); IPs, mounts and modes on the OpenClaw pages; the 4318 conflict everywhere it appears. <code>index.html</code> belongs to the lead and was not edited; it had no port or path error.</p>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>The role of Buzz's <code>127.0.0.1:64873</code>: inferred to be a plugin host MCP server. Settle by watching <code>lsof -nP -iTCP:64873</code> during a Codex turn (which process connects).</li>
+<li>Live model-provider hosts of the Mac harnesses (Anthropic, OpenAI) and Claude Code's vendor telemetry were not captured: both harnesses were idle. Settle with <code>lsof -nP -a -p &lt;pid&gt; -iTCP</code> during a turn.</li>
+<li>Whether Buzz's hourly update check and plugin hosts (BuilderLab, Typesafe, link previews) actually generate traffic here: from source and strings only.</li>
+<li>Reachability of the relay-stack ports from another machine on the LAN (the Mac has <code>net.inet.ip.forwarding=1</code>; vmnet's packet filter rules were not read): <span class="tag u">unknown</span>.</li>
+<li>Whether the relay-stack ports answer over IPv6 on <code>hiveyard-buzz</code>: inferred from Postgres listening on <code>::</code>, not probed.</li>
+<li>What the relay's <code>/metrics</code> exposes (labels could include pubkeys or room ids): not read, deliberately.</li>
+<li>Caddy HTTP/3 on <code>8443/udp</code> from members: enabled per log, UDP not probed.</li>
+<li>BuildKit's listeners on 192.168.64.4: not measured.</li>
+<li>Exact file of OpenClaw's ChatGPT tokens inside <code>/state</code> (no <code>auth.json</code> in its Codex home; probably an OpenClaw SQLite store): not determined.</li>
+<li>Retention of Codex rollouts and OpenClaw daily logs: unknown.</li>
+<li>The exec transport of <code>container exec</code> (XPC to Apple's services, then vsock to <code>vminitd</code>) is from Apple Container's design, not traced.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

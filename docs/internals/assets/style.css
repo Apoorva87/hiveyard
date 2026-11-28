@@ -1,0 +1,71 @@
+/* Hiveyard technical docs: local reading copy. Dark, dense, no external resources. */
+:root{
+  --bg:#0e1116; --surface:#141922; --surface2:#1a212c; --border:#252e3b; --text:#d9dee5; --muted:#8a95a3;
+  --link:#7cc4ff; --accent:#f2b66d; --ok:#6fcf97; --warn:#f2b66d; --bad:#ef7b7b; --info:#9aa7ff;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 var(--sans);display:flex;min-height:100vh}
+a{color:var(--link);text-decoration:none} a:hover{text-decoration:underline}
+#side{width:290px;flex:none;background:var(--surface);border-right:1px solid var(--border);position:sticky;top:0;height:100vh;overflow:auto;padding:18px 0 40px}
+#side .brand{padding:0 20px 14px;border-bottom:1px solid var(--border);margin-bottom:10px}
+#side .brand a{color:var(--text);font-weight:650;font-size:16px;letter-spacing:.2px}
+#side .brand small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+#side .grp{padding:14px 20px 4px;color:var(--muted);font-size:11.5px;letter-spacing:.8px;text-transform:uppercase}
+#side a.pg{display:block;padding:5px 20px;color:var(--text);font-size:14px;border-left:3px solid transparent}
+#side a.pg:hover{background:var(--surface2);text-decoration:none}
+#side a.pg.cur{border-left-color:var(--accent);background:var(--surface2);font-weight:600}
+#side .toc{margin:2px 0 6px 0;padding:0 0 0 34px}
+#side .toc a{display:block;padding:2px 14px 2px 0;color:var(--muted);font-size:12.5px;line-height:1.35}
+#side .toc a:hover{color:var(--text)}
+#side .toc a.h3{padding-left:12px}
+main{flex:1;min-width:0;max-width:980px;padding:34px 44px 90px}
+h1{font-size:30px;line-height:1.2;margin:0 0 6px;letter-spacing:-.2px}
+h2{font-size:21px;margin:42px 0 10px;padding-top:14px;border-top:1px solid var(--border)}
+h3{font-size:16.5px;margin:26px 0 6px;color:#eef2f7}
+h4{font-size:14px;margin:18px 0 4px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+p{margin:8px 0 12px} ul,ol{padding-left:22px;margin:8px 0 14px} li{margin:3px 0}
+.lede{color:var(--muted);font-size:16.5px;margin:0 0 20px;max-width:72ch}
+.meta{color:var(--muted);font-size:12.5px;margin-bottom:18px}
+code{font:12.8px/1.45 var(--mono);background:var(--surface2);border:1px solid var(--border);padding:1px 5px;border-radius:4px;color:#e6edf5}
+pre{font:12.8px/1.5 var(--mono);background:#0a0d12;border:1px solid var(--border);border-radius:8px;padding:12px 14px;overflow:auto;margin:10px 0 16px;color:#dbe3ec}
+pre code{background:none;border:0;padding:0;font:inherit}
+table{border-collapse:collapse;width:100%;margin:10px 0 18px;font-size:13.8px}
+th,td{border:1px solid var(--border);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:var(--surface);color:var(--muted);font-weight:600;font-size:12.5px;text-transform:uppercase;letter-spacing:.4px}
+td code{white-space:nowrap}
+.scroll{overflow-x:auto}
+.note{border:1px solid var(--border);border-left:4px solid var(--info);background:var(--surface);padding:10px 14px;border-radius:6px;margin:14px 0}
+.note.warn{border-left-color:var(--warn)} .note.bad{border-left-color:var(--bad)} .note.ok{border-left-color:var(--ok)}
+.note p{margin:4px 0} .note strong:first-child{color:#fff}
+.tag{display:inline-block;font:600 10.5px/1 var(--mono);padding:3px 6px;border-radius:4px;border:1px solid;vertical-align:middle;margin:0 2px;text-transform:uppercase;letter-spacing:.4px}
+.tag.v{color:var(--ok);border-color:#2c5a43} .tag.i{color:var(--info);border-color:#3b4278}
+.tag.u{color:var(--bad);border-color:#6a3434} .tag.d{color:var(--warn);border-color:#6a5430}
+.src{color:var(--muted);font:12px var(--mono);margin:-6px 0 14px}
+.src::before{content:"source: "}
+.diagram{background:#0a0d12;border:1px solid var(--border);border-radius:8px;padding:14px;margin:14px 0 18px;overflow:auto}
+.diagram svg{max-width:100%;height:auto;display:block;margin:auto}
+.diagram pre{border:0;padding:0;margin:0;background:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin:14px 0 22px}
+.card{display:block;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px 14px;color:var(--text)}
+.card:hover{border-color:var(--accent);text-decoration:none} .card b{display:block;margin-bottom:3px;color:#fff} .card span{color:var(--muted);font-size:13px}
+.legend{color:var(--muted);font-size:12.5px;margin:6px 0 20px}
+.q{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:2px 14px 6px;margin:12px 0}
+.q>h3{margin-top:12px}
+hr{border:0;border-top:1px solid var(--border);margin:30px 0}
+.pn{display:flex;justify-content:space-between;gap:12px;margin-top:50px;padding-top:16px;border-top:1px solid var(--border);font-size:14px}
+@media(max-width:860px){body{display:block}#side{position:static;width:auto;height:auto;border-right:0;border-bottom:1px solid var(--border)}#side .toc{display:none}main{padding:22px 18px 70px}}
+
+/* Code snippets: a captioned figure. Caption = one-line purpose; .path = exact source. */
+figure.snip{margin:14px 0 20px;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#0a0d12}
+figure.snip figcaption{background:var(--surface);padding:8px 12px;border-bottom:1px solid var(--border);font-size:13.5px;line-height:1.4}
+figure.snip figcaption b{color:#fff;font-weight:600}
+figure.snip figcaption .path{display:block;margin-top:3px;color:var(--muted);font:11.5px var(--mono);word-break:break-all}
+figure.snip pre{border:0;border-radius:0;margin:0;background:none}
+figure.snip .c{color:#7e8b9a}              /* an added annotation (not source) */
+figure.snip .k{color:var(--accent)}         /* optional emphasis of the key token */
+figure.snip.live figcaption .path::before{content:"live command: ";color:#6fcf97}
+figure.snip.src figcaption .path::before{content:"source (verbatim): ";color:var(--info)}
+figure.snip.up figcaption .path::before{content:"upstream: ";color:var(--accent)}

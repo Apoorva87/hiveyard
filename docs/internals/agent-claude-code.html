@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Claude Code agent type | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Claude Code agent type</h1>
+<p class="lede">How Buzz v1.0.6 runs a Claude Code agent (Hiveyard's <b>coordinator</b>): which binary, how it is driven, what it shares with Buzz, what Buzz can control, where its sessions live and how to read them from a terminal. Same structure as the <a href="agent-codex.html">Codex</a>, <a href="agent-goose.html">Goose</a> and <a href="agent-pi.html">Pi</a> pages.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note warn"><p><strong>Two findings that contradict the repo docs.</strong> (1) The README still lists "Claude subscription turn: Pending in Buzz", but the local transcript store holds a Buzz-launched Claude session from 2026-11-26 19:11&ndash;19:13 UTC with 14 real model responses (<code>claude-opus-5-5</code>; stored as 30 assistant records, one per content block) and three successful <code>mcp__buzz__send</code> results, each <code>sent &lt;event-id&gt;</code> <span class="tag v">verified</span> (recounted 2026-11-27 by unique <code>message.id</code> and by <code>tool_use</code> name; an earlier version said 30 responses and four sends). (2) The Buzz process that is running now (started 2026-11-26 10:04 local) has none of the <code>observability/claude-traces.env</code> variable names in its environment, and Jaeger is absent, so no Claude traces are being produced <span class="tag v">verified</span>.</p></div>
+
+<h2>1. What it is</h2>
+<p>Buzz's Claude harness is the bundled plugin <code>buzz.claude-code</code> (enabled by default). It runs Anthropic's <b>Claude Code CLI</b>, but always <b>Buzz's own downloaded copy</b>, never the <code>claude</code> on PATH <span class="tag v">verified</span>. Upstream's <code>docs/view-claude-session.md</code> says Buzz runs Claude "through <code>claude-agent-acp</code>"; the v1.0.6 code does not: it drives the <code>claude</code> binary directly over its stream-json protocol <span class="tag v">verified</span> (the upstream doc is stale).</p>
+<div class="scroll"><table><thead><tr><th>Item</th><th>Value on this Mac</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Managed binary</td><td><code>~/Library/Application Support/Buzz/claude-code/2.1.332/claude</code> (383,795,280 bytes)</td><td>ls <span class="tag v">verified</span></td></tr>
+<tr><td>Release in use</td><td><code>claude-code/current</code> contains <code>2.1.332</code>; <code>.lock</code> serialises switches</td><td>ls/cat <span class="tag v">verified</span></td></tr>
+<tr><td>Download source</td><td><code>https://downloads.claude.ai/claude-code-releases/&lt;v&gt;/&lt;platform&gt;/claude</code>, checked against the release manifest's SHA-256, tested, then switched with a rename</td><td><code>claude.sh</code>, <code>setup.ts</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Update policy</td><td>Buzz checks "latest" when agents load and every 6 h (<code>UPDATE_MS</code>); minimum supported 2.1.267; keeps current, previous, any newer, and the protected pin 2.1.305</td><td><code>index.ts:33</code>, <code>setup.ts:41</code>, <code>claude.sh use</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Self-update</td><td>Disabled in the managed copy: <code>DISABLE_AUTOUPDATER=1</code></td><td><code>claude.ts:144-160</code> <span class="tag v">verified</span></td></tr>
+<tr><td>PATH copy</td><td><code>~/.local/bin/claude</code>, reports <code>2.1.332 (Claude Code)</code>; <code>versions.lock</code> records <code>HOST_CLAUDE_VERSION=2.1.332</code></td><td>ran <code>claude --version</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Difference from PATH copy</td><td>Separate binary and update channel. <b>Same</b> <code>~/.claude</code>: settings, enabled plugins and their hooks, sign-in, and the <code>projects/</code> transcript store ("shares their <code>~/.claude</code> settings")</td><td><code>setup.ts:1-4</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Protected variant</td><td>Agents contained by Buzz Security run a pinned 2.1.305 with <code>--setting-sources ""</code>, <code>--strict-mcp-config</code>, protection hooks. Not downloaded here (only <code>2.1.332/</code> exists); Hiveyard does not use it</td><td><code>security.ts:4</code>, <code>claude.ts:327-361</code> <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<p class="src">~/Library/Application Support/Buzz/claude-code/; https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/claude-code/claude.sh; .../setup.ts; .../index.ts; .../security.ts; config/buzz/runtime.sh (managed_binary)</p>
+
+<h2>2. How Buzz invokes it</h2>
+<h3>Process model</h3>
+<ul>
+<li><b>One <code>claude</code> process per conversation</b> (a thread under the default <i>thread</i> scope, a channel under <i>channel</i>, everything under <i>community</i>). It stays alive between turns; a message sent while it works is folded into the running turn at its next tool call <span class="tag v">verified</span> (<code>claude.ts:20-25</code>, <code>sessions.ts:1-7</code>).</li>
+<li><b>One shared "spare"</b> process is pre-started for the next new conversation and bound to an agent when taken <span class="tag v">verified</span>. Live: pid 73851, <code>--session-id e1778f96-…</code>, cwd <code>.local/handoff/planning</code>, running for about a day.</li>
+<li>A watch or timer wake gets a one-off session that is never saved or resumed <span class="tag v">verified</span> (<code>sessions.ts:5-7</code>).</li>
+<li>Spawned by Buzz's native process host (child of the <code>Buzz</code> process, pid 45801) <span class="tag v">verified</span> (ps).</li>
+</ul>
+<h3>Command line (live, pid 73851)</h3>
+<pre><code>~/Library/Application Support/Buzz/claude-code/2.1.332/claude \
+  --output-format stream-json --input-format stream-json --verbose \
+  --replay-user-messages --system-prompt-snapshot off --thinking-display summarized \
+  --permission-mode bypassPermissions \
+  --session-id &lt;new-uuid&gt;            # or --resume &lt;saved-session-id&gt;
+  --mcp-config '{"mcpServers":{"buzz":{"type":"sdk","name":"buzz"}}}'
+# optional, from agent settings: --model M  --effort E  --add-dir D</code></pre>
+<p class="src">ps -ww -o command= -p 73851; claude.ts:334-396</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/claude-code/claude.ts#L334-L391">
+<figcaption><b>Where every flag on that command line comes from in the Claude harness.</b><span class="path">block/buzz-app v1.0.6 src/bundled/claude-code/claude.ts:334-391</span></figcaption>
+<pre><code>    const process = await spawn(pinned ?? "claude", {  <span class="c"># id "claude" = claude.sh run, which execs Buzz's managed copy</span>
+      args: [
+        "--output-format",
+        "stream-json",
+        "--input-format",
+        "stream-json",
+        "--verbose",
+        "--replay-user-messages",
+        // A resumed session takes the system prompt it is launched with, not
+        // the one its session file saved when it began.
+        "--system-prompt-snapshot",  <span class="c"># resume takes today's system prompt</span>
+        "off",
+        // Recent models return empty thinking unless asked for summaries.
+        "--thinking-display",
+        "summarized",
+...
+          : ["--permission-mode", "bypassPermissions"]),  <span class="c"># every normal (non-discovery) launch</span>
+...
+        ...(launch.model ? ["--model", launch.model] : []),
+...
+        ...(launch.effort ? ["--effort", launch.effort] : []),
+        ...(launch.resume ? ["--resume", launch.resume] : []),  <span class="c"># a stopped conversation restarts here</span>
+        ...(!launch.resume &amp;&amp; launch.sessionId
+          ? ["--session-id", launch.sessionId]
+          : []),
+...
+              "--mcp-config",
+...
+                  [TOOL_SERVER]: { type: "sdk", name: TOOL_SERVER },  <span class="c"># Buzz tools served over the same pipe</span></code></pre>
+</figure>
+<h3>Protocol</h3>
+<p>Newline-delimited JSON on stdin/stdout: the same stream-json control protocol the Claude Agent SDK speaks to this binary, "so no Node runtime is needed" <span class="tag v">verified</span>. Not ACP, not JSON-RPC.</p>
+<div class="scroll"><table><thead><tr><th>Direction</th><th>Message</th><th>Used for</th></tr></thead><tbody>
+<tr><td>Buzz &rarr; claude</td><td><code>{"type":"user","uuid":…,"message":{"role":"user","content":TEXT}}</code></td><td>Each Buzz turn (prompt text with a <code>&lt;context&gt;</code> block)</td></tr>
+<tr><td>Buzz &rarr; claude</td><td><code>control_request</code> <code>initialize</code></td><td>Appended system prompt, SDK MCP server <code>buzz</code>, SDK hook callbacks; reply lists models and account/provider</td></tr>
+<tr><td>Buzz &rarr; claude</td><td><code>control_request</code> <code>interrupt</code>, <code>set_model</code>, <code>apply_flag_settings</code> (effort, attribution headers), <code>get_settings</code></td><td>Stop, model switch without restart, effort per turn</td></tr>
+<tr><td>claude &rarr; Buzz</td><td><code>control_request</code> <code>mcp_message</code></td><td>Calls to Buzz tools, answered by Buzz over the same pipe</td></tr>
+<tr><td>claude &rarr; Buzz</td><td>hook callbacks <code>buzz:&lt;event&gt;</code> for 12 events (PreToolUse, PostToolUse, PermissionRequest, UserPromptSubmit, Stop, SessionStart/End, …) plus a <code>final</code> PostToolUse matcher on the message tools</td><td>Buzz agent-tool hooks; a successful <code>send</code>/<code>reply_in_subthread</code> with <code>final:true</code> ends the turn</td></tr>
+</tbody></table></div>
+<p class="src">claude.ts:497-600, 780-920, 990-1210; hooks.ts:1-20</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/claude-code/claude.ts#L513-L805">
+<figcaption><b>The two kinds of message Buzz writes to claude's stdin: one initialize request, then one user message per turn.</b><span class="path">block/buzz-app v1.0.6 src/bundled/claude-code/claude.ts:513-805</span></figcaption>
+<pre><code>      const { written, answer } = this.request({
+        subtype: "initialize",
+        ...(!launch.protection
+          ? { appendSystemPrompt: launch.systemPrompt }  <span class="c"># agent instructions added to Claude's own prompt</span>
+          : {}),
+        ...(launch.tools || launch.protection
+          ? {
+              ...(launch.tools ? { sdkMcpServers: [TOOL_SERVER] } : {}),  <span class="c"># registers the in-process buzz MCP server</span>
+...
+    this.write({
+      type: "user",
+      uuid,
+      message: { role: "user", content: text },  <span class="c"># the turn text with its &lt;context&gt; block</span>
+      parent_tool_use_id: null,
+      session_id: "",
+    }).then(</code></pre>
+</figure>
+<h3>Working directory and environment</h3>
+<ul>
+<li><b>cwd</b> = the agent's <b>Workspace</b> (default <code>~/.buzz</code>; created if missing) <span class="tag v">verified</span>. Coordinator: <code>&lt;repo&gt;/.local/handoff/planning</code> (live cwd via <code>lsof</code>).</li>
+<li><b>Set by the plugin</b>: <code>CLAUDE_CODE_ENTRYPOINT=sdk-ts</code>, <code>CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1</code>, <code>DISABLE_AUTOUPDATER=1</code>; optional <code>CLAUDE_CODE_AUTO_COMPACT_WINDOW</code> <span class="tag v">verified</span>.</li>
+<li><b>Removed by the plugin</b>: <code>ANTHROPIC_API_KEY</code> (only Buzz's own key store may supply one), <code>CLAUDECODE</code>, <code>CLAUDE_CODE_SESSION_ID</code>, <code>CLAUDE_CODE_CHILD_SESSION</code>, <code>CLAUDE_CODE_MESSAGING_*</code>, <code>CLAUDE_CODE_SESSION_ATTENDED</code>, <code>CLAUDE_AGENT_SDK_VERSION</code>, <code>CLAUDE_PID</code> <span class="tag v">verified</span>.</li>
+<li><b>Set by native code</b>: <code>BUZZ_CREDENTIAL_PROVIDER</code> (a per-process token for Buzz's local credential service), <code>BUZZ_VERSION</code>; every other <code>BUZZ_*</code>/<code>NOSTR_*</code> is stripped <span class="tag v">verified</span> (<code>host_process.rs:582-660</code>; live env names of pid 73851).</li>
+<li><b>Inherited</b>: Buzz's own environment, plus the login shell's <code>PATH</code> and any names listed in <code>BUZZ_LOGIN_SHELL_ADDITIONAL_EXPORTS</code> <span class="tag v">verified</span>. This is why the launch environment of Buzz matters for tracing (section 7). Live, pid 73851 also carries <code>CODEX_*</code> names inherited from whatever launched Buzz <span class="tag v">verified</span>.</li>
+</ul>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/claude-code/claude.ts#L141-L160">
+<figcaption><b>The environment the plugin sets on every claude process; null means the variable is removed.</b><span class="path">block/buzz-app v1.0.6 src/bundled/claude-code/claude.ts:141-160</span></figcaption>
+<pre><code>/** What `claude` is started with: as the SDK starts it, reporting when it is
+ * idle, and never as part of a Claude session that started the app. Its
+ * credentials come from `ClaudeAuth`. */
+export const ENV: Readonly&lt;Record&lt;string, string | null&gt;&gt; = {
+  CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
+  CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1",
+  // Buzz keeps its own copy current; Claude must not install itself elsewhere.
+  DISABLE_AUTOUPDATER: "1",
+  // Only `ClaudeAuth` gives a key: one in the shell that launched the app
+  // would outrank it, and stream-json mode uses it without asking.
+  ANTHROPIC_API_KEY: null,  <span class="c"># removed from what Buzz itself inherited</span>
+  CLAUDECODE: null,
+  CLAUDE_CODE_SESSION_ID: null,
+  CLAUDE_CODE_CHILD_SESSION: null,
+  CLAUDE_CODE_MESSAGING_SOCKET: null,
+  CLAUDE_CODE_MESSAGING_TOKEN: null,
+  CLAUDE_CODE_SESSION_ATTENDED: null,
+  CLAUDE_AGENT_SDK_VERSION: null,
+  CLAUDE_PID: null,
+};</code></pre>
+</figure>
+<h3>Lifecycle</h3>
+<div class="scroll"><table><thead><tr><th>Event</th><th>Behaviour</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Start</td><td>On the first mention in a new conversation (takes the spare, else spawns). Mentions wait while Buzz installs or updates its copy</td><td><code>sessions.ts</code>, <code>setup.ts:478-520</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Idle</td><td>A conversation's process stops after <b>15 min</b> with no message or own activity (<code>IDLE_MS</code>); at the host's process limit Buzz stops the idlest one</td><td><code>sessions.ts:22-48</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Next message after stop</td><td>New process with <code>--resume &lt;saved id&gt;</code></td><td><code>claude.ts:380</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Settings/credential change</td><td>Idle sessions restart now, busy ones when they fall idle (name, team, core-memory changes too)</td><td><code>runtime.ts:191-196, 1103-1110</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Crash / exit</td><td>The running turn settles as failed with the last stderr line; the next mention starts and resumes again</td><td><code>claude.ts:295-311</code> <span class="tag v">verified</span>; restart path <span class="tag i">inferred</span></td></tr>
+<tr><td>Buzz quit or reload</td><td>Turns run "in the page", so they stop. On next start an <b>Interrupted</b> notice offers <b>Resume</b> (re-reads each mention, continues in the saved session) or <b>Don't resume</b>; tracked in <code>buzz.agents.interrupted.v1:&lt;pubkey&gt;</code></td><td>upstream <code>docs/agents.md</code> "Turns a close or reload stopped" <span class="tag v">verified</span> (doc)</td></tr>
+</tbody></table></div>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/claude-code/sessions.ts#L1-L52">
+<figcaption><b>The session model in the harness's own words, and the two limits behind it.</b><span class="path">block/buzz-app v1.0.6 src/bundled/claude-code/sessions.ts:1-52</span></figcaption>
+<pre><code>// One agent's Claude sessions: one per conversation (a thread, or a whole DM),
+// each continuing across messages and app restarts. A conversation in use keeps
+// its process; a quiet one is stopped and resumed from its saved session when it
+// is next addressed. One spare process, shared by every agent, waits for the
+// next new conversation, so that starts without a spawn. A one-off turn (a
+// watch or timer wake) gets a new session of its own, which is never saved,
+// resumed or shared.
+...
+/** A conversation's process stops after this long without a message or its
+ * own activity, such as background work. */
+export const IDLE_MS = 15 * 60_000;  <span class="c"># 15 minutes</span>
+...
+/** Saved sessions per agent; the least recently used are forgotten. */
+const SAVED_LIMIT = 200;  <span class="c"># least recently used forgotten</span></code></pre>
+</figure>
+<div class="diagram"><pre>
+ Buzz.app (Tauri)                                   ~/.claude (shared with PATH claude)
+ ┌───────────────────────────┐ stdin: user msgs,     ┌─────────────────────────────────┐
+ │ claude-code plugin (page) │ control_request ───▶ │ claude 2.1.332 (managed copy)   │
+ │  · prompt + &lt;context&gt;      │ ◀── stdout: stream-   │  cwd = agent Workspace          │
+ │  · buzz tools (SDK MCP)    │     json events,      │  --permission-mode bypass…      │
+ │  · hook callbacks          │     mcp_message,      │  writes projects/&lt;cwd&gt;/&lt;id&gt;.jsonl│
+ │ native: agent key (Keychain)│     hook callbacks    └───────────────┬─────────────────┘
+ │  signs + publishes events  │◀── local credential service ◀─ `buzz` CLI run by the agent
+ └─────────────┬─────────────┘    (BUZZ_CREDENTIAL_PROVIDER token, acts as this agent only)
+               │ wss://localhost:8443 (signed Nostr events as the agent)
+               ▼
+        hiveyard-buzz relay (project-smoke room)
+</pre></div>
+
+<h2>3. What it shares with Buzz</h2>
+<div class="scroll"><table><thead><tr><th>Shared thing</th><th>How</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Messages in</td><td>Buzz builds the turn text: base prompt sections, then a <code>&lt;context&gt;</code> block with <code>Scope</code>, <code>Session scope</code>, <code>Channel</code>, <code>Thread root</code>, <code>Agent</code>, plus <code>&lt;mention&gt;</code>/<code>&lt;attention&gt;</code> sections and up to 12 thread messages of context</td><td>observed keys in coordinator transcript lines 7 and 42; <code>prompt.ts:24-27</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Messages out</td><td>Only through Buzz tools (<code>mcp__buzz__send</code>, <code>reply_in_subthread</code>, <code>dm</code>…). Buzz native code signs with the agent's key and publishes</td><td><code>claude.ts:97-111</code>, <code>app_agents.rs:1-4</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Buzz tools</td><td>An in-process SDK MCP server named <code>buzz</code> served over the same stdio pipe. Offered in the coordinator session: about 50 tools (<code>send</code>, <code>read</code>, <code>search</code>, <code>channel_*</code>, <code>member_*</code>, <code>agent_create/read/update</code>, <code>mem_*</code>, <code>notes_*</code>, <code>canvas_*</code>, <code>repo</code>, <code>self_handoff</code>, …); deferred, loaded via ToolSearch unless marked always-load</td><td>api-request-shape tool names <span class="tag v">verified</span></td></tr>
+<tr><td>Native tools</td><td>Claude Code's own: Bash, Read, Edit, Write, Agent, Skill, Workflow, ToolSearch, ScheduleWakeup, …</td><td>same record <span class="tag v">verified</span></td></tr>
+<tr><td>Files</td><td>Whatever the macOS user can reach: no sandbox, no approvals (<code>bypassPermissions</code>)</td><td>process args <span class="tag v">verified</span></td></tr>
+<tr><td>Your MCP servers, plugins, hooks</td><td>Not isolated: a non-protected launch passes no <code>--setting-sources</code> and no <code>--strict-mcp-config</code>, so <code>~/.claude</code> settings and enabled plugins apply. In the coordinator session two personal plugin <code>SessionStart</code> hooks ran (<code>${CLAUDE_PLUGIN_ROOT}/hooks/…</code>)</td><td>args <span class="tag v">verified</span>; hook_success records <span class="tag v">verified</span>; user MCP servers loading <span class="tag i">inferred</span></td></tr>
+<tr><td>Identity</td><td>Each agent has its own Nostr keypair. Private key held natively in the macOS Keychain service <code>xyz.block.buzz.desktop.agents</code>; <code>agents/identities.json</code> holds pubkey, relay, owner, owner attestation (<code>auth</code>, 209 chars), type, name. The <code>claude</code> process never holds a Buzz key</td><td><code>crates/agent-controller/src/credentials.rs:16</code>; identities.json field names <span class="tag v">verified</span></td></tr>
+<tr><td><code>buzz</code> CLI as the agent</td><td><code>BUZZ_CREDENTIAL_PROVIDER</code>: loopback endpoint + 256-bit token bound once to the agent; profile, membership, deletion, moderation and agent-management kinds are refused</td><td>upstream <code>docs/identity.md</code> "Local credential service" <span class="tag v">verified</span> (doc)</td></tr>
+<tr><td>Model sign-in</td><td>Buzz first runs <code>claude auth status --json</code>; if <code>loggedIn</code>, it uses <b>your own Claude setup</b> (the <code>~/.claude</code> login, which for a claude.ai subscription keeps its OAuth credential in the login keychain). Otherwise it uses an Anthropic API key saved in Buzz's OS credential store and injected as <code>ANTHROPIC_API_KEY</code></td><td><code>auth.tsx:1-11, 58-90</code> <span class="tag v">verified</span>; keychain location of the OAuth credential <span class="tag i">inferred</span> (vendor behaviour)</td></tr>
+<tr><td>Whose account</td><td>The macOS user's own Claude login, shared with the PATH CLI and every other Claude Code session of that user</td><td><span class="tag i">inferred</span> from shared <code>~/.claude</code></td></tr>
+<tr><td>Permissions</td><td><code>--permission-mode bypassPermissions</code> for every normal (non-discovery, non-protected) launch</td><td><code>claude.ts:362-370</code>; transcript <code>permissionMode</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Model</td><td>Agent <b>Model</b> blank &rarr; device Harness default &rarr; blank leaves Claude Code's own default. Switched per turn with <code>set_model</code>, effort with <code>apply_flag_settings</code></td><td><code>defaults.ts:20-23</code>, <code>claude.ts:885-920</code> <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<p class="src">~/.claude/projects/-Users-…-hiveyard--local-handoff-planning/56979a28-….jsonl (metadata only); ~/Library/Application Support/xyz.block.buzz.desktop/agents/identities.json (field names only); auth.tsx; claude.ts</p>
+
+<h2>4. What Buzz controls from within Buzz</h2>
+<div class="scroll"><table><thead><tr><th>Control</th><th>Where in Buzz</th><th>Mechanism</th></tr></thead><tbody>
+<tr><td>Install / update / sign-in</td><td>Settings &rarr; Agent setup &rarr; Harness defaults &rarr; Claude; Settings &rarr; Claude (API key Replace/Remove; never revealed)</td><td><code>claude.sh install/use</code>; native key store</td></tr>
+<tr><td>Interrupt</td><td>Composer, while working</td><td><code>control_request interrupt</code> (protected: kill)</td></tr>
+<tr><td>New session / Compact</td><td>Composer, when idle</td><td>new <code>--session-id</code>; <code>/compact</code> as a user message</td></tr>
+<tr><td>Model, Thinking (effort)</td><td>Agent settings tab; per-message pick in the composer</td><td><code>--model</code>/<code>set_model</code>; <code>--effort</code>/<code>apply_flag_settings</code></td></tr>
+<tr><td>Workspace</td><td>Agent settings tab</td><td>process cwd</td></tr>
+<tr><td>Session scope</td><td>Agent settings: thread / channel / community</td><td>session key <code>&lt;channel&gt;/&lt;root&gt;</code>, <code>&lt;channel&gt;</code> or <code>@community</code></td></tr>
+<tr><td>Instructions</td><td>Agent settings (synced as its own signed artifact)</td><td>appended system prompt at <code>initialize</code></td></tr>
+<tr><td>Auto-compact threshold</td><td>Agent settings (this device only)</td><td><code>CLAUDE_CODE_AUTO_COMPACT_WINDOW</code></td></tr>
+<tr><td>Transcript view, usage</td><td>Agent tab "Recent conversations"; Settings &rarr; Usage (default off)</td><td>reads <code>~/.claude/projects</code> via declared read processes</td></tr>
+</tbody></table></div>
+<p>Synced across devices (signed kind-45010 <code>buzz.agent.settings</code> events): <code>model</code>, <code>effort</code>, <code>scope</code>. Coordinator's event content: <code>{"agentType":"buzz.claude-code/claude-code","settings":{"model":"","effort":"","scope":"thread"}}</code> <span class="tag v">verified</span>.</p>
+<h3>What Buzz cannot control</h3>
+<ul>
+<li>Permission mode: always <code>bypassPermissions</code> unless the agent is protected <span class="tag v">verified</span>.</li>
+<li>Your <code>~/.claude</code> settings, plugins, hooks, CLAUDE.md and MCP config: they apply to Buzz's Claude too <span class="tag v">verified</span>/<span class="tag i">inferred</span> (see section 3).</li>
+<li>No per-agent environment variables or extra CLI flags in the v1.0.6 Claude config type (<code>model, effort, instructions, workspace, scope, compactAt, preset</code>); <code>settings.ts</code> states no env vars live in it <span class="tag v">verified</span>. Upstream's view doc mentions an agent "Environment" with <code>CLAUDE_CONFIG_DIR</code>; not found in this code <span class="tag u">unknown</span> whether another surface provides it.</li>
+<li>Which account the CLI uses when your own setup is logged in: Buzz defers to Claude <span class="tag v">verified</span>.</li>
+</ul>
+<p class="src">runtime.ts:142-169; settings.ts; tabs.tsx (Model, Thinking, Workspace, Session scope, Recent conversations); ~/Library/Application Support/xyz.block.buzz.desktop/agents/state/buzz.agents.config.v1</p>
+
+<h2>5. Session and context</h2>
+<div class="scroll"><table><thead><tr><th>What</th><th>Where</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Buzz's map: conversation &rarr; Claude session id</td><td><code>~/Library/Application Support/xyz.block.buzz.desktop/agents/state/buzz.claude-code.sessions.v1%3A&lt;agent-pubkey&gt;</code>; JSON <code>{"&lt;channel-uuid&gt;/&lt;thread-root&gt;": {"id","seen","at"}}</code>; at most 200 per agent (LRU)</td><td>file field paths; <code>sessions.ts:51</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Coordinator's mapping today</td><td>one entry: channel <code>92b9ae96-…</code> / root <code>301bd256…</code> &rarr; session <code>56979a28-c57d-4d74-aa48-f10b32dd8d3a</code></td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Prompts each session started with</td><td><code>…/agents/state/buzz.session-prompts.v1%3Aclaude-code%3A&lt;pubkey&gt;</code></td><td>ls <span class="tag v">verified</span></td></tr>
+<tr><td>Transcript (Claude-owned)</td><td><code>~/.claude/projects/&lt;cwd with non-alphanumerics as -&gt;/&lt;session-id&gt;.jsonl</code>, plus <code>&lt;session-id&gt;/tool-results/</code> for large tool outputs</td><td>vendor docs; ls <span class="tag v">verified</span></td></tr>
+<tr><td>Coordinator transcript</td><td><code>~/.claude/projects/-Users-example-experiments-hiveyard--local-handoff-planning/56979a28-….jsonl</code> (710,788 bytes, mode 0600)</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Retention</td><td>30 days by default (<code>cleanupPeriodDays</code> in settings.json); Buzz Usage reads 30 days for this reason</td><td>code.claude.com/docs/en/sessions; upstream docs/agents.md Usage <span class="tag v">verified</span> (docs)</td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>Find the coordinator's transcript and confirm it was written by Buzz's managed copy in bypass mode.</b><span class="path">run in ~/.claude/projects/-Users-example-experiments-hiveyard--local-handoff-planning (2026-11-27)</span></figcaption>
+<pre><code>$ ls -lt
+total 1392
+-rw-------  1 user  staff  710788 Nov 26 11:28 56979a28-c57d-4d74-aa48-f10b32dd8d3a.jsonl
+drwxr-xr-x  3 user  staff      96 Nov 26 11:12 56979a28-c57d-4d74-aa48-f10b32dd8d3a
+$ jq -r 'select(.type=="user" or .type=="assistant") | [.entrypoint, .version, .permissionMode // "-"] | @tsv' 56979a28-c57d-4d74-aa48-f10b32dd8d3a.jsonl | sort | uniq -c
+  49 sdk-ts	2.1.332	-
+   2 sdk-ts	2.1.332	bypassPermissions</code></pre>
+</figure>
+<ul>
+<li><b>Resume</b>: on the next message to a conversation whose process stopped, Buzz relaunches with <code>--resume &lt;id&gt;</code>; <code>--system-prompt-snapshot off</code> makes the resumed session take the current system prompt, not the one saved at its start <span class="tag v">verified</span>.</li>
+<li><b>Lost on restart</b>: the in-flight turn (offered for Resume), background Bash/monitor tasks, any in-process state; the conversation history is kept <span class="tag i">inferred</span> from vendor "What a resumed session restores".</li>
+<li><b>Reset</b>: <b>Start a new session</b> in the composer (new session id). Deleting the mapping entry or the JSONL by hand also forces a fresh session <span class="tag i">inferred</span>; do it only with Buzz quit.</li>
+<li>Channel scope can put several threads in one session; a one-off wake session is never saved <span class="tag v">verified</span>.</li>
+</ul>
+
+<h2>6. Looking at the session from outside Buzz</h2>
+<p>All of these only read files; none starts Claude. JSONL schema is internal to Claude Code and may change.</p>
+<pre><code># 1. Find the session for a Buzz thread (thread root = 64-hex from the buzz://message link)
+root='&lt;thread-root-id&gt;'
+rg -l -F -e "Thread root: $root" ~/.claude/projects -g '*.jsonl'
+
+# 2. Or go straight from Buzz's own mapping (prints conversation key -&gt; session id)
+jq -r 'to_entries[] | "\(.key)  \(.value.id)"' \
+  "$HOME/Library/Application Support/xyz.block.buzz.desktop/agents/state/buzz.claude-code.sessions.v1%3A&lt;agent-pubkey&gt;"
+
+# 3. Who/where/which model
+s=~/.claude/projects/-Users-example-experiments-hiveyard--local-handoff-planning/&lt;session-id&gt;.jsonl
+jq -r 'select(.type=="user" or .type=="assistant") |
+  [.timestamp,.sessionId,.entrypoint,.version,.permissionMode // "-",.message.model // "-"] | @tsv' "$s"
+
+# 4. Tail activity live (tool calls and text, one line each)
+tail -n0 -F "$s" | jq -rc 'select(.type=="assistant") | .message.content[]? |
+  if .type=="tool_use" then "TOOL \(.name) \(.input|tostring|.[0:120])"
+  elif .type=="text" then "TEXT \(.text|.[0:160])" else empty end'
+
+# 5. Token use per assistant record (repeats per content block: see the de-duplicated total below), and Claude's own running cost estimate
+jq -c 'select(.type=="assistant") | {t:.timestamp, m:.message.model, u:.message.usage}' "$s"
+jq -c 'select(.type=="cost-state") | {totalCostUSD, models:(.modelUsage|keys)}' "$s"</code></pre>
+<p>Claude Code writes one <code>assistant</code> record per content block (thinking, text, each tool call) and repeats the response's <code>usage</code> on every one, so recipe 5 prints duplicates and a plain sum over-counts. Count each <code>message.id</code> once: <span class="tag v">verified</span> (records of one id carry identical usage)</p>
+<figure class="snip live" data-src="live">
+<figcaption><b>Total the coordinator's real token use, counting each model response once.</b><span class="path">run in the coordinator's transcript folder (2026-11-27)</span></figcaption>
+<pre><code>$ jq -s '[.[] | select(.type=="assistant")] | {records: length, responses: (map(.message.id) | unique | length)}' 56979a28-c57d-4d74-aa48-f10b32dd8d3a.jsonl
+{
+  "records": 30,
+  "responses": 14
+}
+$ jq -s '[.[] | select(.type=="assistant")] | unique_by(.message.id) | map(.message.usage) | {input: (map(.input_tokens) | add), cache_read: (map(.cache_read_input_tokens) | add), cache_write: (map(.cache_creation_input_tokens) | add), output: (map(.output_tokens) | add)}' 56979a28-c57d-4d74-aa48-f10b32dd8d3a.jsonl
+{
+  "input": 30,
+  "cache_read": 843945,
+  "cache_write": 65712,
+  "output": 7160
+}</code></pre>
+</figure>
+<ul>
+<li>Buzz-launched sessions record <code>entrypoint: "sdk-ts"</code>, managed <code>version</code>, <code>permissionMode: "bypassPermissions"</code> <span class="tag v">verified</span>. The coordinator session also has a <code>cost-state</code> record (<code>totalCostUSD</code> about 0.84, models <code>claude-opus-5-5</code> and <code>claude-haiku-5-5</code>): an API-price estimate, not a subscription bill <span class="tag v">verified</span>/<span class="tag i">inferred</span>.</li>
+<li><b>Live viewer</b> (from a buzz-app checkout, not installed here): <code>bin/node scripts/session-debug.mjs '&lt;thread id or buzz:// link&gt;'</code>; static export: <code>bin/node scripts/export-claude-session.mjs "$s" /tmp/x.html</code> <span class="tag d">design</span> (upstream docs, not run).</li>
+<li><b>Index the evidence</b> (Hiveyard): <code>observability/transcript-ref.py "$s" LINE</code> prints session id, line number, record SHA-256, tool ids and the Buzz root/agent from the prompt's <code>&lt;context&gt;</code>, never content <span class="tag v">verified</span> (read).</li>
+<li><b>Resume in a terminal</b>: <code>cd &lt;workspace&gt; &amp;&amp; claude --resume &lt;session-id&gt; --fork-session</code>. SDK sessions are hidden from the picker but resumable by id. Without <code>--fork-session</code> both writers append to one transcript and messages can go missing; a terminal resume of a <code>bypassPermissions</code> session starts in your default mode; the <code>buzz</code> SDK MCP server is not available outside Buzz <span class="tag i">inferred</span> from vendor docs, not exercised. Upstream warns never to use <code>claude -p --resume</code> just to look: it sends a prompt and can run tools.</li>
+</ul>
+<figure class="snip live" data-src="live">
+<figcaption><b>Confirm the two flags the terminal resume recipe relies on exist in this Claude Code (help text only; nothing resumed).</b><span class="path">run on the Mac with the PATH claude 2.1.332</span></figcaption>
+<pre><code>$ claude --help | grep -A2 -E -- '^ +(-r, --resume|--fork-session)'
+  --fork-session                        When resuming, create a new session ID
+                                        instead of reusing the original (use
+                                        with --resume or --continue)
+--
+  -r, --resume [value]                  Resume a conversation by session ID or
+                                        name, or pick from a list (optionally
+                                        with a search term)</code></pre>
+</figure>
+<p class="src">upstream docs/view-claude-session.md, docs/session-debugging.md; https://code.claude.com/docs/en/sessions; observability/transcript-ref.py</p>
+
+<h2>7. How Hiveyard configures and uses it today</h2>
+<div class="scroll"><table><thead><tr><th>Setting</th><th>Value</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Role</td><td><b>coordinator</b> (also acts as reviewer for the trial); role text from <code>roles/coordinator.md</code> pasted into Instructions (stored instructions are 1,361 chars vs the 1,215-byte role file)</td><td>config/buzz/README.md step 4; identities.json; agent state <span class="tag v">verified</span>; "pasted then edited" <span class="tag i">inferred</span></td></tr>
+<tr><td>Identity</td><td>name <code>coordinator</code>, type <code>buzz.claude-code/claude-code</code>, relay <code>wss://localhost:8443</code>, pubkey <code>fddab804…</code>, same owner as builder</td><td>identities.json <span class="tag v">verified</span></td></tr>
+<tr><td>Workspace / scope</td><td><code>&lt;repo&gt;/.local/handoff/planning</code> (empty folder) / thread</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Model / effort</td><td>blank (inherits); the recorded session ran <code>claude-opus-5-5</code> although <code>~/.claude/settings.json</code> sets <code>model: "sonnet"</code></td><td><span class="tag v">verified</span>; why opus <span class="tag u">unknown</span></td></tr>
+<tr><td>Permissions</td><td><code>bypassPermissions</code>; unrestricted shell as your macOS user</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Memory grant</td><td>Design: shell calls <code>config/gbrain/call</code> with <code>ROLE_TOKEN_FILE=~/.hiveyard/gbrain/coordinator.token</code> (reads agent-coordinator, shared-core, project-smoke; writes agent-coordinator). Today <code>~/.hiveyard/</code> holds only <code>agents/</code> (no <code>gbrain/</code>) and <code>hiveyard-gbrain</code> is absent</td><td>README; ls; <code>./hiveyard status</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Tracing</td><td>Design: <code>start.command</code> sources <code>observability/claude-traces.env</code> and passes it to Buzz with <code>open --env</code>. Today: not in effect (see below), Jaeger absent</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Checks</td><td><code>checks/host.sh</code> (managed binary present, <code>claude auth status</code> is first-party claude.ai Pro/Max/Team/Enterprise); <code>checks/subscription.sh --managed claude</code> (one no-tools turn, expects <code>1,3,4 8</code>, refuses if <code>ANTHROPIC_*</code>/provider overrides are set)</td><td>read <span class="tag v">verified</span>; not run here</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="config/buzz/runtime.sh:1-22">
+<figcaption><b>How the checks find Buzz's managed Claude and what counts as a first-party subscription login.</b><span class="path">config/buzz/runtime.sh:1-22</span></figcaption>
+<pre><code># Sourced by the Mac checks. These paths follow the packaged v1.0.6 harness launchers.
+buzz_data="$HOME/Library/Application Support/Buzz"
+managed_binary() {
+    local runtime=$1 dir release suffix
+    case "$runtime" in
+        claude) dir="$buzz_data/claude-code"; suffix=claude ;;
+        codex)  dir="$buzz_data/codex"; suffix=bin/codex ;;
+        *) return 1 ;;
+    esac
+    [[ -f "$dir/current" ]] || return 1
+    release=$(cat "$dir/current") || return 1
+    [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ &amp;&amp; -x "$dir/$release/$suffix" ]] || return 1  <span class="c"># the release current names, with its executable</span>
+    printf '%s\n' "$dir/$release/$suffix"
+}
+
+claude_plan() {
+    "$1" auth status --json 2&gt;/dev/null | jq -e '
+        .loggedIn == true and .authMethod == "claude.ai" and .apiProvider == "firstParty"  <span class="c"># claude.ai login, Anthropic first party</span>
+        and (.subscriptionType == "max" or .subscriptionType == "pro"  <span class="c"># Pro, Max, Team or Enterprise only</span>
+             or .subscriptionType == "team" or .subscriptionType == "enterprise")
+    ' &gt;/dev/null
+}</code></pre>
+</figure>
+<figure class="snip src" data-src="checks/subscription.sh:49-52">
+<figcaption><b>The isolated one-turn Claude test: no tools, no settings files, no MCP servers, nothing saved.</b><span class="path">checks/subscription.sh:49-52</span></figcaption>
+<pre><code>    claude)
+        claude_plan "$binary" || fail 'Claude subscription login unavailable to this executable. Check it from Terminal.app in the owner’s macOS login.'
+        args=(-p --output-format text --tools '' --setting-sources '' --strict-mcp-config
+              --mcp-config '{"mcpServers":{}}' --no-session-persistence)  <span class="c"># the turn leaves no session behind</span></code></pre>
+</figure>
+
+<h3>Telemetry env (observability/claude-traces.env)</h3>
+<p>Variable names below; the file itself, which holds no secret, is shown after the table. Per <code>observability/README.md</code> the file "enables traces and disables prompt text, tool contents, raw API bodies, logs and metrics", exporting OTLP/HTTP to the loopback Jaeger receiver (4318) <span class="tag v">verified</span> (doc and names).</p>
+<div class="scroll"><table><thead><tr><th>Variable</th><th>Role</th></tr></thead><tbody>
+<tr><td><code>CLAUDE_CODE_ENABLE_TELEMETRY</code></td><td>Turns on Claude Code's OpenTelemetry</td></tr>
+<tr><td><code>CLAUDE_CODE_ENHANCED_TELEMETRY_BETA</code></td><td>Enables the (beta) trace/span output</td></tr>
+<tr><td><code>OTEL_TRACES_EXPORTER</code>, <code>OTEL_METRICS_EXPORTER</code>, <code>OTEL_LOGS_EXPORTER</code></td><td>Exporter per signal (traces on; metrics and logs off per README)</td></tr>
+<tr><td><code>OTEL_EXPORTER_OTLP_TRACES_PROTOCOL</code>, <code>OTEL_EXPORTER_OTLP_TRACES_ENDPOINT</code></td><td>Trace transport and endpoint</td></tr>
+<tr><td><code>OTEL_EXPORTER_OTLP_PROTOCOL</code>, <code>OTEL_EXPORTER_OTLP_ENDPOINT</code></td><td>Generic OTLP transport and endpoint</td></tr>
+<tr><td><code>OTEL_LOG_USER_PROMPTS</code>, <code>OTEL_LOG_TOOL_DETAILS</code>, <code>OTEL_LOG_TOOL_CONTENT</code>, <code>OTEL_LOG_RAW_API_BODIES</code></td><td><code>unset</code> in the file and passed as empty by <code>start.command</code>, so prompt/tool content and raw bodies are not exported</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="observability/claude-traces.env:1-11">
+<figcaption><b>The trace settings file itself (it holds no secret): traces to the loopback Jaeger receiver, everything else off.</b><span class="path">observability/claude-traces.env:1-11</span></figcaption>
+<pre><code># Source before launching Buzz in the dedicated team login.
+export CLAUDE_CODE_ENABLE_TELEMETRY=1
+export CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1
+export OTEL_TRACES_EXPORTER=otlp
+export OTEL_METRICS_EXPORTER=none  <span class="c"># metrics off</span>
+export OTEL_LOGS_EXPORTER=none  <span class="c"># logs off</span>
+export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces  <span class="c"># Jaeger's OTLP/HTTP receiver on the Mac</span>
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+unset OTEL_LOG_USER_PROMPTS OTEL_LOG_TOOL_DETAILS OTEL_LOG_TOOL_CONTENT OTEL_LOG_RAW_API_BODIES  <span class="c"># no prompt or tool content</span></code></pre>
+</figure>
+
+<h3>Why launching Buzz via <code>open</code> matters</h3>
+<ul>
+<li>Buzz is a GUI app; Claude processes inherit <b>Buzz's own environment</b> (plus login-shell <code>PATH</code> and <code>BUZZ_LOGIN_SHELL_ADDITIONAL_EXPORTS</code> names), not the environment of the Terminal you are typing in <span class="tag v">verified</span> (<code>host_process.rs set_environment</code>; <code>docs/plugin-architecture.md</code>).</li>
+<li><code>start.command</code> therefore launches Buzz with <code>open --env KEY=VALUE … "$app"</code> for the nine telemetry names and empty values for the four content-logging names, but <b>only when Buzz is not already running</b>. If it is running, <code>open "$app"</code> just activates it with its original environment and the script warns "quit when idle and rerun --core" <span class="tag v">verified</span> (<code>start.command:69-86</code>).</li>
+<li>Launching through LaunchServices also gives Buzz (and its <code>claude</code> children) the normal GUI login session, whose login keychain holds the Claude subscription credential; a restricted automation shell may not <span class="tag i">inferred</span>.</li>
+<li>Observed now: the running <code>Buzz</code> (pid 45801, parent launchd, started 2026-11-26 10:04) has <b>none</b> of the telemetry names, but does have <code>CODEX_*</code> names; its <code>claude</code> child shows the same. So the current coordinator would export no traces even if Jaeger ran <span class="tag v">verified</span> (env names only). That Buzz was opened from a Codex-run shell rather than by <code>start.command</code>'s fresh-launch branch <span class="tag i">inferred</span>.</li>
+<li>Alternative not used by Hiveyard: list the names in <code>BUZZ_LOGIN_SHELL_ADDITIONAL_EXPORTS</code> in your login shell profile so a Finder/Dock launch forwards them <span class="tag d">design</span>.</li>
+</ul>
+<figure class="snip src" data-src="start.command:69-86">
+<figcaption><b>Launch Buzz with the trace variables only when it is not already running, because a running Buzz keeps the environment it started with.</b><span class="path">start.command:69-86</span></figcaption>
+<pre><code>if pgrep -u "$(id -u)" -x Buzz &gt;/dev/null; then  <span class="c"># already open: environment cannot change</span>
+    open "$app"
+    report warn buzz 'Buzz is already open with its existing environment. For native Claude traces, quit when idle and rerun --core.'
+else
+    . observability/claude-traces.env  <span class="c"># load the values from the trace file</span>
+    # LaunchServices needs explicit values on the first launch of this app.
+    launch=()
+    for key in CLAUDE_CODE_ENABLE_TELEMETRY CLAUDE_CODE_ENHANCED_TELEMETRY_BETA \
+        OTEL_TRACES_EXPORTER OTEL_METRICS_EXPORTER OTEL_LOGS_EXPORTER \
+        OTEL_EXPORTER_OTLP_TRACES_PROTOCOL OTEL_EXPORTER_OTLP_TRACES_ENDPOINT \
+        OTEL_EXPORTER_OTLP_PROTOCOL OTEL_EXPORTER_OTLP_ENDPOINT; do
+        launch+=(--env "$key=${!key}")
+    done
+    for key in OTEL_LOG_USER_PROMPTS OTEL_LOG_TOOL_DETAILS OTEL_LOG_TOOL_CONTENT OTEL_LOG_RAW_API_BODIES; do
+        launch+=(--env "$key=")  <span class="c"># content logging forced empty</span>
+    done
+    open "${launch[@]}" "$app"  <span class="c"># values reach Buzz and its claude children</span>
+fi</code></pre>
+</figure>
+<pre><code># Check what a running Buzz and its claude child carry (names only, no values)
+ps -wwE -o command= -p "$(pgrep -x Buzz)" | tr ' ' '\n' | grep -oE '^(OTEL|CLAUDE_CODE)[A-Z0-9_]*=' | sort -u</code></pre>
+<figure class="snip live" data-src="live">
+<figcaption><b>Run that check on the live Buzz: no telemetry names at all, but CODEX_* names from the shell that launched it.</b><span class="path">run on the Mac, names only (no values are printed)</span></figcaption>
+<pre><code>$ ps -o pid=,lstart= -p "$(pgrep -x Buzz)"
+45801 Thu Nov 26 10:04:24 2026
+$ ps -wwE -o command= -p "$(pgrep -x Buzz)" | tr ' ' '\n' | grep -oE '^(OTEL|CLAUDE_CODE)[A-Z0-9_]*=' | sort -u | wc -l
+       0
+$ ps -wwE -o command= -p "$(pgrep -x Buzz)" | tr ' ' '\n' | grep -oE '^CODEX_[A-Z0-9_]*=' | sort -u
+CODEX_APP_TOOLS_PIPE_PATH=
+CODEX_SAGE_BACKFILL_TRACKER_TAB_REUSE=
+CODEX_SHELL=
+CODEX_TASK_WORKSPACE_VERIFYING_IDENTITY=
+CODEX_TECTONIC_PATH=</code></pre>
+</figure>
+
+<h3>Known issues</h3>
+<ul>
+<li><b>"Not logged in under Buzz"</b>: README says the PATH CLI reported a first-party login, then its test turn returned "Not logged in"; <code>docs/acceptance.md</code> says the managed check "could not confirm account access" in the restricted automation shell. The local transcript shows a later successful Buzz-run turn (2026-11-26 11:11 local) <span class="tag v">verified</span>. Likely cause of the failures: keychain context of the shell that ran the check <span class="tag i">inferred</span>. Settle it by running <code>checks/subscription.sh --managed claude</code> from Terminal.app in the owner login.</li>
+<li>README/acceptance status is stale for Claude (see top note) <span class="tag v">verified</span>.</li>
+<li>Personal <code>~/.claude</code> plugins and hooks run inside the coordinator; its context is not the role alone <span class="tag v">verified</span>.</li>
+<li>Same-user boundary: the coordinator's unrestricted shell can read the builder's token file and every other file of your user (README "What this does not protect") <span class="tag v">verified</span> (doc).</li>
+<li>Telemetry not active for the running Buzz; GBrain and Jaeger not running <span class="tag v">verified</span>.</li>
+</ul>
+<p class="src">start.command; observability/claude-traces.env (names); observability/README.md; config/buzz/README.md; README.md; docs/acceptance.md; checks/host.sh; checks/subscription.sh; config/buzz/runtime.sh; ps/lsof on pids 45801, 73851</p>
+
+<h2>8. How to add another Claude Code agent</h2>
+<ol>
+<li>In Buzz: <b>Agents &rarr; New agent &rarr; Create a new agent</b>, Harness <b>Claude</b>. Give it a unique name (it is how mentions resolve), its own <b>Workspace</b> folder, Instructions (a role file) and <b>Session scope: thread</b> <span class="tag v">verified</span> (README, config/buzz/README.md).</li>
+<li>Buzz generates a new Nostr keypair for it (Keychain service <code>xyz.block.buzz.desktop.agents</code>), records it in <code>agents/identities.json</code> with the owner attestation, and publishes its settings/instructions as signed events <span class="tag v">verified</span>. All Claude agents share the one managed binary, the one <code>~/.claude</code> and the same Claude login <span class="tag v">verified</span>.</li>
+<li>Add it as a member of the room (e.g. <b>project-smoke</b>). Same-owner sibling mentions are admitted by checking the sender's owner attestation, so handoffs must use real Buzz mentions <span class="tag v">verified</span> (config/buzz/README.md).</li>
+<li>Whether the closed Hiveyard relay needs a separate <code>buzz-admin add-member</code> for a desktop-created agent (as OpenClaw's bot does) <span class="tag u">unknown</span>; the existing two agents work. Settle with <code>container exec hiveyard-buzz-relay buzz-admin list-members</code> (not run: outside this page's allowed commands).</li>
+<li>For memory, it needs its own GBrain grant; only coordinator, builder and two curator credentials are defined today (<code>config/gbrain/provision.sh</code>) <span class="tag v">verified</span>/<span class="tag d">design</span>.</li>
+</ol>
+
+<h2>Compare with the other three</h2>
+<div class="scroll"><table><thead><tr><th>Aspect</th><th>Claude Code (this page)</th><th><a href="agent-codex.html">Codex</a></th><th><a href="agent-goose.html">Goose</a></th><th><a href="agent-pi.html">Pi</a></th></tr></thead><tbody>
+<tr><td>Engine</td><td>Claude Code CLI</td><td>Codex CLI <code>app-server</code></td><td><code>goose-acp</code></td><td>Pi durable SDK in a Node host (not the <code>pi</code> CLI)</td></tr>
+<tr><td>Copy / version here</td><td>Downloaded, 2.1.332, auto-updates</td><td>Downloaded, 0.172.0, auto-updates</td><td>Bundled in Buzz.app, 1.60.1</td><td>npm-installed on first use, 1.5.0 pins; not installed</td></tr>
+<tr><td>Processes</td><td>One per conversation + one spare; 15 min idle stop</td><td>One app-server shared by all local agents</td><td>One per agent; sessions close after 15 min idle</td><td>One host for all Pi agents</td></tr>
+<tr><td>Protocol</td><td>stream-json control protocol</td><td>app-server JSON-RPC (JSONL)</td><td>ACP JSON-RPC 2.0</td><td>Buzz's own JSON-lines RPC</td></tr>
+<tr><td>Buzz tools as</td><td>SDK MCP server <code>buzz</code> on the same pipe</td><td>Dynamic tools <code>buzz__*</code></td><td>Loopback HTTP MCP <code>buzz</code> per session</td><td>Pi extension, <code>buzz_&lt;name&gt;</code></td></tr>
+<tr><td>Default permissions</td><td><code>bypassPermissions</code></td><td><code>danger-full-access</code>, approval <code>never</code></td><td><code>GOOSE_MODE=auto</code>, requests auto-allowed</td><td>No sandbox, no approvals</td></tr>
+<tr><td>Model sign-in</td><td>Own <code>~/.claude</code> login, else Buzz-stored API key</td><td>Shared <code>~/.codex/auth.json</code> (ChatGPT)</td><td>Goose config and secret store</td><td><code>~/.pi/agent/auth.json</code> (API keys)</td></tr>
+<tr><td>Transcript</td><td><code>~/.claude/projects/…/&lt;id&gt;.jsonl</code></td><td><code>Buzz/codex-home/sessions/…/rollout-*.jsonl</code></td><td><code>~/.local/share/goose/sessions/sessions.db</code></td><td><code>Buzz/pi/agents/&lt;pubkey&gt;.sqlite</code></td></tr>
+<tr><td>After Buzz restart</td><td>Resumes saved session</td><td>Resumes saved thread</td><td>New session, re-shown the thread</td><td>Durable; continues</td></tr>
+<tr><td>Holds a Buzz key</td><td>No (all four)</td><td>No</td><td>No</td><td>No</td></tr>
+<tr><td>Used by Hiveyard</td><td>Yes: coordinator</td><td>Yes: builder</td><td>No</td><td>No (stage-3 idea)</td></tr>
+</tbody></table></div>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>Whether the coordinator's Buzz replies actually reached the relay and room: only local tool results (event ids, no error) were checked, not the relay history <span class="tag u">unknown</span>. Settle by opening the thread in Buzz or querying the relay.</li>
+<li>Which credential the managed Claude used for that turn (claude.ai OAuth vs a Buzz-saved API key): the transcript has an account-owner record, suggesting an OAuth login <span class="tag i">inferred</span>; the Keychain was not inspected by rule. Settle with <code>checks/host.sh</code> from Terminal.app.</li>
+<li>Why the session ran <code>claude-opus-5-5</code> with a blank agent model and <code>model: "sonnet"</code> in user settings (device Harness default in Buzz's WebView storage was not read) <span class="tag u">unknown</span>.</li>
+<li>Whether user/project MCP servers from <code>~/.claude.json</code> or <code>.mcp.json</code> load into Buzz's Claude (no strict flag is passed, so they should) <span class="tag i">inferred</span>, not observed.</li>
+<li>Terminal resume of a Buzz session (<code>--fork-session</code> advice) is from vendor docs, not exercised.</li>
+<li>Telemetry span content and service names with the trace env in effect: never observed on this Mac (Buzz lacks the env, Jaeger absent) <span class="tag u">unknown</span>.</li>
+<li>Relay membership requirement for additional desktop-created agents <span class="tag u">unknown</span> (see section 8).</li>
+<li>Exact Buzz UI wording is from v1.0.6 source/README, not from screenshots of this install.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

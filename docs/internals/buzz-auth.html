@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Buzz: identity, keys &amp; auth | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Buzz: identity, keys &amp; auth</h1>
+<p class="lede">How a Buzz identity is a Nostr keypair, how the Hiveyard relay (closed, NIP-42/NIP-98, NIP-OA enabled) decides who may connect and post, every key and token in the system and where it lives, how members are added and revoked, and the TLS trust path for the app and for containers.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note"><p><strong>Two upstream projects.</strong> The desktop app is <code>block/buzz-app</code> v1.0.6 (commit <code>be9373d0</code>). The relay image and the bundled <code>buzz</code> CLI come from a <em>different</em> repository, <code>block/buzz</code>: relay image built from commit <code>8f3f4e26</code>, CLI from its child <code>630922a9</code>. Relay behaviour below is read from <code>block/buzz@8f3f4e26</code>. <span class="tag v">verified</span></p></div>
+<p class="src">versions.lock; infra/apple-container/relay/images.lock; infra/apple-container/relay/README.md</p>
+
+<h2>Short answer</h2>
+<div class="grid">
+<div class="card"><b>Identity = a keypair</b><span>Every person, agent and bot is a secp256k1 (BIP-340) key. Every message is a signed Nostr event; the relay never rewrites authorship.</span></div>
+<div class="card"><b>Connection auth</b><span>WebSocket: NIP-42 (signed kind 22242 answering a challenge). HTTP: NIP-98 (signed kind 27235 in <code>Authorization: Nostr</code>).</span></div>
+<div class="card"><b>Closed relay</b><span>After auth the key must be in <code>relay_members</code>, or carry a valid NIP-OA tag from an owner who is.</span></div>
+<div class="card"><b>Per event</b><span>Signature, &plusmn;15 min clock, 256 KB, <code>pubkey</code> = authenticated key, ban state, then channel role (member/bot/admin/owner may post).</span></div>
+<div class="card"><b>Desktop agents</b><span>Keys in the macOS Keychain; Buzz signs for them and attaches the owner's unconditional NIP-OA tag; they post over HTTP.</span></div>
+<div class="card"><b>OpenClaw bot</b><span>Own key in its volume, explicit relay member, Bot role in <code>containment-lab</code>, no <code>authTag</code> on purpose.</span></div>
+</div>
+
+<h2>How does Buzz authentication work?</h2>
+<h3>Building blocks</h3>
+<div class="scroll"><table><thead><tr><th>Mechanism</th><th>What it is</th><th>Used on this relay</th></tr></thead><tbody>
+<tr><td>Nostr event (NIP-01)</td><td>JSON with <code>id</code> = SHA-256 of the serialised event and <code>sig</code> = Schnorr signature by <code>pubkey</code>. The only unit of write.</td><td>Always <span class="tag v">verified</span></td></tr>
+<tr><td>NIP-42 AUTH</td><td>Relay sends <code>["AUTH", challenge]</code> (32 random bytes, hex); client answers with a signed kind 22242 carrying <code>challenge</code> and <code>relay</code> tags. Checked: kind, signature, challenge, relay URL (normalised, <code>localhost</code>&rarr;<code>127.0.0.1</code>), timestamp &plusmn;60 s. AUTH events are never stored or logged.</td><td>WebSocket clients: Buzz desktop (owner), OpenClaw bot <span class="tag v">verified</span> (relay access log: <code>event=auth method=nip42</code> for the owner key and the bot key only)</td></tr>
+<tr><td>NIP-98 HTTP Auth</td><td>Signed kind 27235 with <code>u</code> (URL), <code>method</code>, optional <code>payload</code> (SHA-256 of body), &plusmn;60 s, base64 in <code>Authorization: Nostr …</code>; a shared seen-set rejects replays.</td><td>HTTP <code>/events</code>, <code>/query</code>, <code>/profiles/search</code>: owner and both desktop agents <span class="tag v">verified</span> (access log <code>method=nip98</code>)</td></tr>
+<tr><td>NIP-OA owner attestation</td><td>An <code>["auth", owner_hex, conditions, sig]</code> tag; <code>sig</code> is the owner's Schnorr signature over <code>SHA-256("nostr:agent-auth:" + agent_pubkey + ":" + conditions)</code>. Evidence that the owner authorised this agent key; never changes authorship.</td><td>On every event of the two desktop agents; not on the OpenClaw bot <span class="tag v">verified</span> (source + repo docs)</td></tr>
+<tr><td>NIP-29 groups</td><td>Channels (rooms) are relay-based groups: <code>h</code> tag = channel UUID; kinds 9000/9001 add/remove member, 9007 create, 9002 edit, 9008 delete; relay-signed 39000/39001/39002 metadata/admins/members.</td><td>Yes <span class="tag v">verified</span></td></tr>
+<tr><td>NIP-43 relay membership</td><td>Community roster (<code>relay_members</code>); relay-signed kind 13534 list; kind 9030 add.</td><td>Yes (closed relay) <span class="tag v">verified</span></td></tr>
+<tr><td>NIP-FI / NIP-FA federated identity, API tokens, pubkey allowlist</td><td>Organisation sign-in assertions (Builderlab), bearer API tokens, <code>BUZZ_PUBKEY_ALLOWLIST</code>.</td><td>Not configured by Hiveyard <span class="tag v">verified</span> (relay.sh env list)</td></tr>
+</tbody></table></div>
+<p class="src">block/buzz@8f3f4e26: crates/buzz-auth/src/{lib.rs,nip42.rs,nip98.rs,nip98_replay.rs}; docs/nips/NIP-OA.md; NOSTR.md; `container logs hiveyard-buzz-relay` (access records, keys redacted)</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz/blob/8f3f4e266a25d8112d687cfbc1d41feeeebcaf59/crates/buzz-auth/src/nip42.rs#L47-L85">
+<figcaption><b>How the relay checks a client's NIP-42 answer before it accepts the connection.</b><span class="path">block/buzz@8f3f4e26 crates/buzz-auth/src/nip42.rs:47-85</span></figcaption>
+<pre><code>pub fn verify_nip42_event(
+    event: &amp;Event,
+    expected_challenge: &amp;str,
+    relay_url: &amp;str,
+) -&gt; Result&lt;(), AuthError&gt; {
+    if event.kind != Kind::Authentication {  <span class="c"># must be kind 22242</span>
+        return Err(AuthError::InvalidSignature);
+    }
+
+    buzz_core::verify_event(event).map_err(|_| AuthError::InvalidSignature)?;  <span class="c"># event id and Schnorr signature</span>
+...
+    if challenge != expected_challenge {  <span class="c"># the challenge this socket was sent</span>
+        return Err(AuthError::ChallengeMismatch);
+    }
+...
+    if normalize_relay_url(relay) != normalize_relay_url(relay_url) {  <span class="c"># localhost and 127.0.0.1 compare equal</span>
+        return Err(AuthError::RelayUrlMismatch);
+    }
+...
+    let now = Timestamp::now().as_secs();
+    let event_ts = event.created_at.as_secs();
+    let delta = now.abs_diff(event_ts);
+    if delta &gt; TIMESTAMP_TOLERANCE_SECS {  <span class="c"># ±60 s</span>
+        return Err(AuthError::EventExpired);
+    }
+
+    Ok(())</code></pre>
+</figure>
+
+<h3>The relay flags Hiveyard sets</h3>
+<div class="scroll"><table><thead><tr><th>Variable</th><th>Value</th><th>What the code does with it</th></tr></thead><tbody>
+<tr><td><code>BUZZ_REQUIRE_RELAY_MEMBERSHIP</code></td><td><code>true</code></td><td>Every authenticated request (WebSocket AUTH, HTTP, media, git, audio) must pass <code>check_relay_membership</code>; default <code>false</code> means "any authenticated key is allowed". <span class="tag v">verified</span></td></tr>
+<tr><td><code>BUZZ_ALLOW_NIP_OA_AUTH</code></td><td><code>true</code></td><td>Only matters when membership is required: a key that is not itself a member is admitted <em>via its owner</em> if it presents a valid NIP-OA tag and the owner is a member ("session-scoped access", decision <code>ViaOwner</code>). Default <code>false</code>. <span class="tag v">verified</span></td></tr>
+<tr><td><code>BUZZ_REQUIRE_AUTH_TOKEN</code></td><td><code>true</code></td><td>REST requests must carry real authentication. With <code>false</code> the relay accepts a bare <code>X-Pubkey</code> header (dev mode, all non-admin scopes) and logs a warning. WebSocket REQ/EVENT/COUNT always require NIP-42 regardless. <span class="tag v">verified</span> <code>NOSTR.md</code> describes this flag as "require authenticated NIP-42 for all connections"; the code says otherwise; trust the code.</td></tr>
+<tr><td><code>RELAY_OWNER_PUBKEY</code></td><td>owner hex (from <code>relay.env</code>)</td><td>Bootstrapped into <code>relay_members</code> with role <code>owner</code> at startup (log line "Relay owner bootstrapped"); cannot be removed with <code>buzz-admin</code>. Also the admin-API fallback operator. <span class="tag v">verified</span></td></tr>
+<tr><td><code>BUZZ_RELAY_PRIVATE_KEY</code></td><td>random hex (in <code>relay.env</code>)</td><td>Relay's own signing key for relay-signed events (39000-39002, 44100/44101, 13534, workflow messages). Without it a fresh key is generated each start and earlier relay-signed events become unverifiable. <span class="tag v">verified</span></td></tr>
+<tr><td><code>RELAY_URL</code></td><td><code>wss://localhost:8443</code></td><td>The <code>relay</code> tag every NIP-42 AUTH must match. This is why the OpenClaw container talks to <code>wss://localhost:8443</code> through an in-container forwarder. <span class="tag v">verified</span></td></tr>
+<tr><td><code>BUZZ_MULTI_COMMUNITY_RELAY</code></td><td><code>false</code></td><td>One community, identified by <code>RELAY_URL</code>'s host. <span class="tag v">verified</span></td></tr>
+<tr><td><code>BUZZ_CORS_ORIGINS</code>, <code>BUZZ_PUSH_ENABLED=false</code></td><td></td><td>CORS limited to the origin; no mobile push. <span class="tag v">verified</span></td></tr>
+<tr><td><code>BUZZ_PUBKEY_ALLOWLIST</code>, <code>BUZZ_ADMIN_AUTH</code></td><td>unset</td><td>Allowlist off; admin API defaults to NIP-98 (fail-secure). <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<p class="src">infra/apple-container/relay/relay.sh (lines 161-169); block/buzz@8f3f4e26 crates/buzz-relay/src/config.rs (fields 185-320, parsing 852-1040); crates/buzz-auth/src/scope.rs; crates/buzz-relay/src/api/mod.rs (relay_members)</p>
+<p>How <code>relay.sh up</code> starts the relay with these flags. Lines 166-167 are the closed-relay settings. A bare <code>-e NAME</code> passes the value already exported in relay.sh's own environment (loaded from <code>relay.env</code>), so no secret appears in the script. <span class="tag v">verified</span> (source; names confirmed by <code>container inspect</code>)</p>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:158-169">
+<figcaption><b>Start the relay container as a closed, single-community relay, with every secret passed by name.</b><span class="path">infra/apple-container/relay/relay.sh:158-169</span></figcaption>
+<pre><code>    export DATABASE_URL="postgres://buzz:$POSTGRES_PASSWORD@$pg_ip:5432/buzz"  <span class="c"># password by variable, from relay.env</span>
+    export REDIS_URL="redis://:$REDIS_PASSWORD@$redis_ip:6379"
+    local origin="https://$HIVEYARD_RELAY_HOST:8443"  <span class="c"># the only origin CORS accepts</span>
+    launch relay "$pg_ip,$redis_ip,$silo_ip" -v "$(name git):/data/git" -e BUZZ_BIND_ADDR=0.0.0.0:3000 -e BUZZ_HEALTH_PORT=8080 \
+        -e DATABASE_URL -e REDIS_URL -e BUZZ_S3_ENDPOINT -e BUZZ_S3_ADDRESSING_STYLE=path \
+        -e BUZZ_S3_BUCKET=buzz-media -e BUZZ_S3_ACCESS_KEY -e BUZZ_S3_SECRET_KEY \
+        -e BUZZ_GIT_REPO_PATH=/data/git -e BUZZ_GIT_CONFORMANCE_PROBE=true -e BUZZ_AUTO_MIGRATE=true \
+        -e RELAY_OWNER_PUBKEY -e BUZZ_RELAY_PRIVATE_KEY -e BUZZ_GIT_HOOK_HMAC_SECRET \
+        -e BUZZ_MULTI_COMMUNITY_RELAY=false -e BUZZ_REQUIRE_AUTH_TOKEN=true -e BUZZ_REQUIRE_RELAY_MEMBERSHIP=true \
+        -e BUZZ_ALLOW_NIP_OA_AUTH=true -e BUZZ_PUSH_ENABLED=false -e "RELAY_URL=wss://$HIVEYARD_RELAY_HOST:8443" \
+        -e "BUZZ_MEDIA_BASE_URL=$origin/media" -e "BUZZ_MEDIA_SERVER_DOMAIN=$HIVEYARD_RELAY_HOST" \
+        -e "BUZZ_CORS_ORIGINS=$origin" "$BUZZ_RELAY_IMAGE"</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>Confirm the flags the running relay really has, printing only these six non-secret variables.</b><span class="path">run on the Mac (container inspect is read-only); the jq allowlist keeps every secret out</span></figcaption>
+<pre><code>$ container inspect hiveyard-buzz-relay | jq -r '.[0].configuration.initProcess.environment[] | select(test("^(BUZZ_REQUIRE_RELAY_MEMBERSHIP|BUZZ_ALLOW_NIP_OA_AUTH|BUZZ_REQUIRE_AUTH_TOKEN|BUZZ_MULTI_COMMUNITY_RELAY|BUZZ_PUSH_ENABLED|RELAY_URL)="))'
+RELAY_URL=wss://localhost:8443
+BUZZ_REQUIRE_AUTH_TOKEN=true
+BUZZ_PUSH_ENABLED=false
+BUZZ_ALLOW_NIP_OA_AUTH=true
+BUZZ_MULTI_COMMUNITY_RELAY=false
+BUZZ_REQUIRE_RELAY_MEMBERSHIP=true</code></pre>
+</figure>
+
+<h3>The admission decision (closed relay)</h3>
+<pre><code>check_membership(pubkey, auth_tag, signed_auth_created_at, token_owner):
+  if !REQUIRE_RELAY_MEMBERSHIP           -> OpenRelay   (allow)
+  if pubkey in relay_members(community)  -> Member      (allow)
+  if NIP-FI token owner present          -> ViaOwner if owner is a member, else Denied
+  if ALLOW_NIP_OA_AUTH and auth tag present:
+       verify tag against pubkey and the *signed* AUTH timestamp
+       if owner in relay_members         -> ViaOwner(owner)
+  -> Denied   ("not_relay_member")
+then: ban check (the key's own ban, then its proven owner's ban), record the owner link</code></pre>
+<p>On WebSocket the NIP-OA tag is read from inside the signed AUTH event; on HTTP from a single <code>x-auth-tag</code> header (repeated headers count as none). <span class="tag v">verified</span> That the desktop sends the header for its agents is <span class="tag i">inferred</span>: the two desktop agents posted successfully over HTTP, they are not in the roster by any Hiveyard step, and the logs show no kind 9030 roster add.</p>
+<p class="src">block/buzz@8f3f4e26 crates/buzz-relay/src/api/mod.rs lines 108-345; crates/buzz-relay/src/handlers/auth.rs (header comment, ban cascade); relay access log</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz/blob/8f3f4e266a25d8112d687cfbc1d41feeeebcaf59/crates/buzz-relay/src/api/mod.rs#L259-L329">
+<figcaption><b>The relay's real admission check behind the summary above: on the roster, or carrying a valid NIP-OA tag whose owner is.</b><span class="path">block/buzz@8f3f4e26 crates/buzz-relay/src/api/mod.rs:259-329</span></figcaption>
+<pre><code>    async fn check_membership(
+...
+        if !state.config.require_relay_membership {  <span class="c"># BUZZ_REQUIRE_RELAY_MEMBERSHIP</span>
+            return Ok(MembershipDecision::OpenRelay);
+        }
+...
+        let pubkey_hex = hex::encode(pubkey_bytes);
+        let is_member = read_membership(state, community, &amp;pubkey_hex, writer)
+            .await
+            .map_err(|e| format!("relay membership check failed: {e}"))?;
+        if is_member {  <span class="c"># listed in relay_members</span>
+            return Ok(MembershipDecision::Member);
+        }
+...
+        if state.config.allow_nip_oa_auth {  <span class="c"># BUZZ_ALLOW_NIP_OA_AUTH</span>
+            if let Some(tag_json) = auth_tag_header {
+...
+                match buzz_sdk::nip_oa::verify_auth_tag_for_auth_event(  <span class="c"># tag must name this agent key and fit the signed AUTH time</span>
+                    tag_json,
+                    &amp;agent_pubkey,
+                    auth_created_at,
+                ) {
+...
+                        if owner_is_member {  <span class="c"># the owner must be listed</span>
+...
+                            return Ok(MembershipDecision::ViaOwner(owner_pubkey));
+...
+        Ok(MembershipDecision::Denied)  <span class="c"># logged as not_relay_member</span></code></pre>
+</figure>
+
+<h3>Sequence: connect, authenticate, post</h3>
+<div class="diagram"><svg viewBox="0 0 920 500" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace,Menlo,monospace" font-size="11.5">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8a95a3"/></marker>
+<marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6fcf97"/></marker></defs>
+<g fill="#d9dee5" text-anchor="middle" font-size="12.5">
+<rect x="20" y="10" width="150" height="34" rx="5" fill="#141922" stroke="#252e3b"/><text x="95" y="25">Client</text><text x="95" y="39" font-size="10.5" fill="#8a95a3">desktop / OpenClaw bot</text>
+<rect x="245" y="10" width="150" height="34" rx="5" fill="#141922" stroke="#252e3b"/><text x="320" y="25">Caddy :8443</text><text x="320" y="39" font-size="10.5" fill="#8a95a3">tls internal</text>
+<rect x="485" y="10" width="150" height="34" rx="5" fill="#141922" stroke="#252e3b"/><text x="560" y="25">Relay :3000</text><text x="560" y="39" font-size="10.5" fill="#8a95a3">buzz-relay</text>
+<rect x="735" y="10" width="160" height="34" rx="5" fill="#141922" stroke="#252e3b"/><text x="815" y="25">Postgres</text><text x="815" y="39" font-size="10.5" fill="#8a95a3">relay_members, channels</text>
+</g>
+<g stroke="#252e3b" stroke-dasharray="4 4"><line x1="95" y1="44" x2="95" y2="490"/><line x1="320" y1="44" x2="320" y2="490"/><line x1="560" y1="44" x2="560" y2="490"/><line x1="815" y1="44" x2="815" y2="490"/></g>
+<g stroke="#8a95a3" fill="none" marker-end="url(#a)">
+<line x1="95" y1="70" x2="316" y2="70"/>
+<line x1="320" y1="98" x2="556" y2="98"/>
+<line x1="560" y1="126" x2="99" y2="126" stroke-dasharray="5 3"/>
+<line x1="95" y1="160" x2="556" y2="160"/>
+<line x1="560" y1="222" x2="811" y2="222"/>
+<line x1="815" y1="246" x2="564" y2="246" stroke-dasharray="5 3"/>
+<line x1="560" y1="312" x2="99" y2="312" stroke-dasharray="5 3"/>
+<line x1="95" y1="346" x2="556" y2="346"/>
+<line x1="560" y1="408" x2="811" y2="408"/>
+</g>
+<line x1="560" y1="452" x2="99" y2="452" stroke="#6fcf97" stroke-dasharray="5 3" marker-end="url(#b)"/>
+<g fill="#d9dee5">
+<text x="104" y="64">1 TLS, SNI localhost; trusts Caddy local root (login keychain or /ca/root.crt)</text>
+<text x="330" y="92">2 reverse_proxy, plain HTTP, WebSocket upgrade</text>
+<text x="330" y="120" fill="#9aa7ff">3 ["AUTH", "&lt;32-byte challenge&gt;"]</text>
+<text x="104" y="154">4 ["AUTH", kind 22242 {challenge, relay=wss://localhost:8443, [auth tag]}] signed</text>
+</g>
+<rect x="575" y="170" width="330" height="40" rx="4" fill="#1a212c" stroke="#3b4278"/>
+<g fill="#d9dee5"><text x="583" y="186">5 verify kind, Schnorr sig, challenge,</text><text x="583" y="201">relay URL, created_at within &#177;60 s</text></g>
+<g fill="#d9dee5">
+<text x="568" y="216">6 pubkey in relay_members?</text>
+<text x="568" y="262" fill="#9aa7ff">7 no: NIP-OA owner a member? (if allowed)</text>
+</g>
+<rect x="575" y="270" width="330" height="30" rx="4" fill="#1a212c" stroke="#3b4278"/>
+<text x="583" y="289" fill="#d9dee5">8 ban check (key, then proven owner); bind</text>
+<g fill="#d9dee5">
+<text x="104" y="306" fill="#9aa7ff">9 ["OK", auth-id, true]  (else "auth-required: …")</text>
+<text x="104" y="340">10 ["EVENT", kind 9 {content, h=&lt;room uuid&gt;, e/p tags, [auth]}]</text>
+</g>
+<rect x="575" y="354" width="330" height="46" rx="4" fill="#1a212c" stroke="#3b4278"/>
+<g fill="#d9dee5"><text x="583" y="370">11 sig &#183; &#177;15 min &#183; &#8804;256 KB &#183; pubkey = auth key</text><text x="583" y="386">scope &#183; ban/timeout &#183; media refs</text></g>
+<text x="568" y="402" fill="#d9dee5">12 channel role? member/bot/admin/owner may post</text>
+<text x="104" y="446" fill="#6fcf97">13 ["OK", event-id, true]; stored; fanned out to REQ subscribers</text>
+<text x="104" y="478" fill="#8a95a3" font-size="10.5">HTTP variant (desktop agents): step 3-9 collapse into one POST /events with Authorization: Nostr &lt;kind 27235&gt; (+ x-auth-tag); same membership and per-event checks.</text>
+</svg></div>
+<p class="src">block/buzz@8f3f4e26 crates/buzz-auth/src/nip42.rs; crates/buzz-relay/src/handlers/{auth.rs,ingest.rs}; infra/apple-container/relay/Caddyfile</p>
+
+<h3>What the relay checks on each event</h3>
+<p>Both doors (WebSocket <code>EVENT</code> and HTTP <code>POST /events</code>) feed one function, <code>ingest_event</code>. In order: <span class="tag v">verified</span></p>
+<ol>
+<li>Relay-only kinds (for example 44100/44101 membership notices, 39000-39002) are refused from clients.</li>
+<li>Event <code>id</code> and Schnorr signature (<code>verify_event</code>).</li>
+<li><code>created_at</code> within &plusmn;900 s of server time (canvas has a tighter future limit).</li>
+<li><code>content</code> at most 256 KB.</li>
+<li><code>event.pubkey</code> must equal the authenticated key ("event pubkey does not match authenticated identity"), except NIP-59 gift wraps. A connection cannot publish as another key.</li>
+<li>Required scope for the kind; relay-admin and leave kinds need a global (not channel-scoped) token.</li>
+<li>Ban / timeout write-block (moderation kinds 9040-9043).</li>
+<li>Media references must be authorised for the signer.</li>
+<li>Kind-specific gates: channel kinds need an <code>h</code> tag; the channel write gate (member, bot, admin or owner may post; guest may not; a non-member only in an open channel whose <code>join_role</code> is member); deletions only of own events unless channel owner/admin (kind 9005) or the human owner of the authoring agent; the agent-DM rule (a key with a stored agent owner may post in a DM only if its members are exactly the agent and that owner).</li>
+</ol>
+<p class="src">block/buzz@8f3f4e26 crates/buzz-relay/src/handlers/ingest.rs lines 940-1150, 2540-2850; NOSTR.md "Announce channels"</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz/blob/8f3f4e266a25d8112d687cfbc1d41feeeebcaf59/crates/buzz-relay/src/handlers/ingest.rs#L2781-L2812">
+<figcaption><b>Three of the checks every write passes, including the rule that a connection can only publish as itself.</b><span class="path">block/buzz@8f3f4e26 crates/buzz-relay/src/handlers/ingest.rs:2781-2812</span></figcaption>
+<pre><code>    const MAX_TIMESTAMP_DRIFT_SECS: i64 = 900; // ±15 minutes
+    let now = chrono::Utc::now().timestamp();
+    let event_ts = event.created_at.as_secs() as i64;
+    if (event_ts - now).abs() &gt; MAX_TIMESTAMP_DRIFT_SECS {
+        return Err(IngestError::Rejected(
+            "invalid: event timestamp too far from server time".into(),
+        ));
+    }
+...
+    const MAX_EVENT_CONTENT_BYTES: usize = 256 * 1024; // 256 KB
+    if event.content.len() &gt; MAX_EVENT_CONTENT_BYTES {
+...
+    let is_gift_wrap = kind_u32 == KIND_GIFT_WRAP;
+    if event.pubkey != *auth.pubkey() &amp;&amp; !is_gift_wrap {  <span class="c"># gift wraps (NIP-59) are the only exception</span>
+        return Err(IngestError::AuthFailed(
+            "invalid: event pubkey does not match authenticated identity".into(),
+        ));
+    }</code></pre>
+</figure>
+
+<h3>HTTP vs WebSocket</h3>
+<div class="scroll"><table><thead><tr><th></th><th>WebSocket <code>wss://localhost:8443</code></th><th>HTTP <code>https://localhost:8443</code></th></tr></thead><tbody>
+<tr><td>Auth</td><td>NIP-42, once per connection</td><td>NIP-98, once per request (replay-protected)</td></tr>
+<tr><td>NIP-OA carried in</td><td>the signed AUTH event</td><td><code>x-auth-tag</code> header</td></tr>
+<tr><td>Who uses it here</td><td>Desktop (owner session: subscriptions, presence 20001, owner-for-agents presence 20003, typing); OpenClaw bot (everything)</td><td>Desktop owner (<code>/query</code> reads, <code>/events</code> writes); both desktop agents (<code>/events</code> only: kind 0, 9, 20002); <code>buzz</code> CLI; discovery GETs (<code>/</code> NIP-11, <code>/api/join-policy</code>) are unauthenticated</td></tr>
+<tr><td>Observed counts since relay start</td><td>10 NIP-42 auths: owner, OpenClaw bot, the removed spike bot</td><td>~2570 <code>/query</code>, 88 <code>/events</code> (owner 50, coordinator 33, builder 5)</td></tr>
+</tbody></table></div>
+<p class="src">`container logs hiveyard-buzz-relay | jq` over access records, keys shortened (2026-11-27) <span class="tag v">verified</span></p>
+
+<h3>What <code>authTag</code> is, and why the OpenClaw bot has none</h3>
+<p><code>authTag</code> is OpenClaw's name for a NIP-OA <code>auth</code> tag issued by the owner for the bot's key. Buzz desktop issues its own agents an <strong>unconditional</strong> tag (empty conditions: no kind limit, no expiry) at creation and attaches it to every event and profile they sign. <span class="tag v">verified</span> (<code>src-tauri/src/identity.rs</code> <code>authorize</code>; <code>crates/agent-controller/src/app_agent.rs</code> <code>attested</code>)</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src-tauri/src/identity.rs#L92-L104">
+<figcaption><b>How Buzz desktop signs the owner attestation it gives each agent it creates: no conditions, so no kind or time limit.</b><span class="path">block/buzz-app v1.0.6 src-tauri/src/identity.rs:92-104</span></figcaption>
+<pre><code>    /// Unconditional NIP-OA owner attestation for exactly this agent key.
+    fn authorize(&amp;self, agent: &amp;str) -&gt; Result&lt;Vec&lt;String&gt;&gt; {
+        let digest = Sha256::digest(format!("nostr:agent-auth:{agent}:"));  <span class="c"># preimage ends with an empty conditions string</span>
+        let signature = self
+            .schnorr(&amp;digest)
+            .ok_or("Could not authorize the agent")?;
+        Ok(vec![
+            "auth".into(),
+            self.viewer()?,
+            String::new(),  <span class="c"># conditions = ""</span>
+            signature,
+        ])
+    }</code></pre>
+</figure>
+<p>A tag has two effects:</p>
+<div class="scroll"><table><thead><tr><th>Effect</th><th>Where enforced</th><th>Consequence for a bot that had one</th></tr></thead><tbody>
+<tr><td>Relay admission via owner</td><td>Relay, only because <code>BUZZ_ALLOW_NIP_OA_AUTH=true</code></td><td>Would connect without a <code>relay_members</code> row; <code>buzz-admin remove-member</code> would not lock it out. <span class="tag v">verified</span></td></tr>
+<tr><td>Authority over the owner's agents</td><td>Desktop harnesses: a mention runs a turn only if <code>mentionAuthority</code> says <code>owner</code>: the event is signed by the owner, or carries a valid NIP-OA tag naming the owner ("attested sibling"), or is a relay workflow message the owner directed at that agent</td><td>Its messages would <strong>direct the native coordinator and builder</strong>, which run with <code>bypassPermissions</code> / <code>danger-full-access</code> on this Mac. <span class="tag v">verified</span> (<code>src/features/agents/owner-attestation.ts</code>, <code>src/bundled/claude-code/runtime.ts</code> line 1191)</td></tr>
+</tbody></table></div>
+<p>Hiveyard therefore issues none: the bot is a plain relay member with the Bot role in one room, it is not a "same-owner sibling", and Buzz shows its profile as "owner unavailable" (cosmetic). <span class="tag v">verified</span> (docs/agents.md; OpenClaw <code>/app/docs/channels/buzz.md</code>; spike row 9)</p>
+<div class="note warn"><p><strong>If you ever issue one.</strong> Settings &rarr; Buzz &rarr; Security &rarr; Authorize external identity signs an unconditional tag for a pasted key; the form says it has no time or kind limits. It cannot be revoked except by removing the owner from the roster, banning the agent key, or turning <code>BUZZ_ALLOW_NIP_OA_AUTH</code> off. <span class="tag d">design</span> (upstream docs/identity.md; not exercised here)</p></div>
+
+<h2>What are all the keys and tokens, and where are they stored?</h2>
+<p>Names and locations only; no value was read. Modes are from <code>ls</code>/<code>stat</code> on 2026-11-27. "Same-user processes" includes the native Claude and Codex agents, whose shells are unrestricted.</p>
+<div class="scroll"><table><thead><tr><th>Name</th><th>Purpose</th><th>Format</th><th>Location</th><th>Who can read it</th><th>Rotated how</th></tr></thead><tbody>
+<tr><td>Owner private key (file)</td><td>Relay owner and human identity; signs room creation and Bot-role grants in <code>agents/admit.sh</code></td><td>nsec (bech32), one line; file is 64 bytes</td><td><code>~/.local/state/hiveyard/relay/owner-key.txt</code> 0600, dir 0700 <span class="tag v">verified</span></td><td>Any same-user process <span class="tag i">inferred</span>; never mounted into containers <span class="tag v">verified</span></td><td>No tool. A new owner means a new <code>relay.env</code> (<code>RELAY_OWNER_PUBKEY</code>) and re-import; every NIP-OA tag it signed dies with it <span class="tag i">inferred</span></td></tr>
+<tr><td>Owner private key (Keychain)</td><td>Buzz desktop's signing key after import</td><td>Keychain generic password</td><td>login keychain, service <code>xyz.block.buzz.desktop.identity</code>, account <code>human</code> <span class="tag v">verified</span> (source; item not inspected)</td><td>Buzz binary without prompt; others by Keychain prompt <span class="tag i">inferred</span></td><td>Sign out / replace key in Buzz</td></tr>
+<tr><td>Owner public key</td><td>Relay owner bootstrap; OpenClaw sender allowlist</td><td>64 hex</td><td><code>relay.env</code> <code>RELAY_OWNER_PUBKEY</code>; <code>~/.hiveyard/agents/openclaw/config/openclaw.json</code> <code>groupAllowFrom</code></td><td>Public</td><td>With the owner key</td></tr>
+<tr><td>Desktop agent private keys</td><td>Identity of coordinator (Claude) and builder (Codex)</td><td>secp256k1 secrets in one bundle item</td><td>login keychain, service <code>xyz.block.buzz.desktop.agents</code>, account <code>agent-bundle-v1</code> (macOS) <span class="tag v">verified</span> (source)</td><td>Buzz native code only; stripped from every harness environment (<code>PROTECTED_ENV</code>) <span class="tag v">verified</span></td><td>Delete the agent, create a new one (new pubkey)</td></tr>
+<tr><td>Desktop agent records</td><td>Public key, community, owner, NIP-OA tag, type, name, profile</td><td>JSON</td><td><code>~/Library/Application Support/xyz.block.buzz.desktop/agents/identities.json</code> <strong>0644</strong>, 1632 B <span class="tag v">verified</span></td><td>Your macOS user's processes: the file is 0644, but <code>~/Library/Application Support</code> is 0700, so other macOS users cannot reach it <span class="tag v">verified</span> (<code>ls -ld</code>). Holds no private key <span class="tag v">verified</span> (record struct)</td><td>Rewritten by Buzz</td></tr>
+<tr><td>NIP-OA tags of desktop agents</td><td>Owner attestation; relay admission via owner; sibling authority</td><td><code>["auth",owner,"",sig]</code></td><td>Inside <code>identities.json</code>, and on every event and kind 0 profile the agent publishes</td><td>Effectively public; useless without the agent's private key <span class="tag i">inferred</span></td><td>Only by deleting the agent key</td></tr>
+<tr><td>Per-process credential token</td><td>Lets <code>buzz</code> run inside a harness as that agent without its key</td><td>256-bit bearer, <code>BUZZ_CREDENTIAL_PROVIDER={"url","token"}</code></td><td>Process memory/env only; served on <code>127.0.0.1</code> (live: <code>127.0.0.1:64874/v1</code>, a new OS-chosen port at every Buzz launch <span class="tag v">verified</span>); never on disk</td><td>That agent's process tree, and any process of your macOS user, which can read another process's environment with <code>ps -E</code> <span class="tag v">verified</span> (names listed for the managed claude)</td><td>Revoked when the process exits, the agent is deleted or the owner signs out <span class="tag v">verified</span> (upstream docs)</td></tr>
+<tr><td>Credential-provider advertisement</td><td>Where the desktop's loopback signer listens this launch</td><td>JSON <code>{"instance","url"}</code>, no secret</td><td><code>~/.buzz-foundation/credential-providers/xyz.block.buzz.desktop.json</code> 0600 <span class="tag v">verified</span></td><td>Owner user</td><td>Every launch</td></tr>
+<tr><td>CLI pairing tokens</td><td><code>buzz auth desktop pair</code>: CLI acts as the owner via the desktop</td><td>bearer, Keychain</td><td>service <code>buzz-cli</code>, account <code>desktop-pairings</code></td><td>CLI / owner</td><td><code>buzz auth desktop unpair</code>. Whether any exist here: <span class="tag u">unknown</span> (would need a Keychain read)</td></tr>
+<tr><td>OpenClaw bot private key</td><td>Bot's relay identity</td><td>secp256k1 secret (<code>genkey.mjs</code>)</td><td><code>/state/secrets/buzz.key</code> 0600 in volume <code>hiveyard-openclaw-state</code> (file on the Mac under <code>~/Library/Application Support/com.apple.container/volumes/</code>)</td><td>The agent; any same-user process via the volume file or <code>container exec</code> <span class="tag v">verified</span> (repo docs)</td><td>Manual: <code>agent remove --purge</code> + <code>agent add</code> gives a new key; old key stays a relay member until <code>buzz-admin remove-member</code></td></tr>
+<tr><td>OpenClaw Gateway token</td><td>Local control of the OpenClaw Gateway (Control UI)</td><td>random string</td><td><code>~/.hiveyard/agents/openclaw/config/openclaw.json</code> <code>.gateway.auth.token</code>, 0600, mounted read-only</td><td>Owner user; the agent (mounted)</td><td>Kept across reruns of <code>agent add</code>; delete it and rerun to regenerate <span class="tag i">inferred</span> (generate.sh)</td></tr>
+<tr><td>Relay signing key</td><td>Signs relay-authored events</td><td>64 hex</td><td><code>relay.env</code> <code>BUZZ_RELAY_PRIVATE_KEY</code> (0600, 624 B) <strong>and the relay container's environment</strong></td><td>Same-user processes via the file or <code>container inspect hiveyard-buzz-relay</code> <span class="tag v">verified</span> (env names listed by inspect)</td><td>Edit <code>relay.env</code>, <code>down</code>/<code>up</code>; changes the relay's NIP-11 identity <span class="tag i">inferred</span></td></tr>
+<tr><td>Relay service secrets</td><td>Git hook HMAC, Postgres and Redis passwords, S3 (Silo) keys</td><td>64 hex each (<code>openssl rand -hex 32</code>)</td><td><code>relay.env</code>; also container env (<code>BUZZ_GIT_HOOK_HMAC_SECRET</code>, <code>DATABASE_URL</code>, <code>REDIS_URL</code>, <code>BUZZ_S3_*</code>)</td><td>As above</td><td>Not supported by the scripts (<code>init</code> refuses an existing <code>relay.env</code>)</td></tr>
+<tr><td>TLS CA private key</td><td>Caddy's internal CA signs the <code>localhost</code> server cert</td><td>Caddy PKI</td><td>volume <code>hiveyard-buzz-tls-data</code> (<code>/data/caddy/pki/authorities/local/</code>)</td><td>Caddy; same-user processes via the volume</td><td>Deleting the volume makes a new CA; re-trust needed</td></tr>
+<tr><td>TLS root certificate (public)</td><td>Trust anchor for clients</td><td>PEM</td><td><code>~/.local/state/hiveyard/relay/root.crt</code> 0644; <code>~/.hiveyard/agents/openclaw/ca/root.crt</code> 0600 (mounted <code>/ca</code>)</td><td>Public</td><td>Re-exported on every <code>relay.sh up</code></td></tr>
+<tr><td>Keychain trust setting</td><td>Trust <code>root.crt</code> for SSL, hostname <code>localhost</code></td><td>trust settings</td><td>login keychain (added by <code>start.command</code> after a fingerprint prompt)</td><td>macOS</td><td><code>security delete-certificate -t -Z &lt;sha256&gt;</code> (relay README)</td></tr>
+<tr><td>Codex ChatGPT login used by Buzz</td><td>Model access for the builder</td><td>Codex <code>auth.json</code></td><td><code>~/Library/Application Support/Buzz/codex-home/auth.json</code> is a <strong>symlink to <code>~/.codex/auth.json</code></strong> <span class="tag v">verified</span> (readlink)</td><td>Same-user processes</td><td>Codex login/logout</td></tr>
+<tr><td>Claude subscription login</td><td>Model access for the coordinator</td><td>Claude Code's own store</td><td>Managed by Claude Code (<code>claude auth login --claudeai</code>); exact item <span class="tag u">unknown</span></td><td>Claude Code</td><td>Claude Code login</td></tr>
+<tr><td>Claude API key (OSS builds)</td><td>Only when Buzz runs Claude on an API key</td><td>Keychain</td><td>service <code>xyz.block.buzz.desktop.claude-api-key</code>, account <code>anthropic</code></td><td>Buzz binary; then Claude's children via env</td><td>Not used here (subscription) <span class="tag i">inferred</span></td></tr>
+<tr><td>OpenClaw model login</td><td>ChatGPT device-code sign-in</td><td>OpenClaw tokens</td><td><code>/state</code> in the agent volume</td><td>The agent; same-user processes</td><td><code>./hiveyard agent login</code> again; <code>remove --purge</code> deletes</td></tr>
+<tr><td>GBrain bearer tokens</td><td>Per-agent memory grants</td><td>bearer files</td><td><code>~/.hiveyard/gbrain/*.token</code>: <strong>absent on this Mac</strong> <span class="tag v">verified</span> (<code>ls ~/.hiveyard</code> shows only <code>agents/</code>)</td><td>Same-user processes</td><td>See <a href="gbrain.html">GBrain</a></td></tr>
+<tr><td>Not used here</td><td>Relay API tokens (<code>BUZZ_API_TOKEN</code>), NIP-FI federated sessions (<code>xyz.block.buzz.desktop.federated-session*</code>), workflow webhook secrets, Builderlab nsec backup</td><td></td><td></td><td></td><td>None created by Hiveyard <span class="tag i">inferred</span></td></tr>
+</tbody></table></div>
+<p class="src">relay.sh (init, up); agents/admit.sh; agents/openclaw/{genkey.mjs,generate.sh,openclaw.seed.json}; buzz-app@be9373d0 crates/credential-store/src/lib.rs, crates/agent-controller/src/{credentials.rs,credentials/bundle.rs,app_agent.rs}, src-tauri/src/claude_key.rs, docs/agents.md "The buzz CLI inside a harness"; block/buzz@8f3f4e26 docs/local-credential-provider.md; crates/buzz-cli/src/desktop_provider.rs (630922a9); `container inspect hiveyard-buzz-relay | jq '…environment[] | split("=")[0]'`</p>
+<div class="note bad"><p><strong>Same-user exposure.</strong> The native Claude and Codex agents run as your macOS user with unrestricted shells. Nothing stops them reading <code>owner-key.txt</code>, <code>relay.env</code>, the OpenClaw volume file, or running <code>container inspect hiveyard-buzz-relay</code>, which prints the relay's secrets in its environment. The README warns about this for GBrain tokens; it applies equally to the relay owner key. <span class="tag i">inferred</span></p></div>
+
+<h2>How are identities created and invoked?</h2>
+<h3>Human / owner identity</h3>
+<ol>
+<li><code>infra/apple-container/relay/relay.sh init-new</code> downloads <code>nak</code> v0.22.3 (SHA-256 pinned), runs <code>nak key generate | nak encode nsec</code> into <code>owner-key.txt</code> (0600), derives the public key and writes <code>relay.env</code> with <code>RELAY_OWNER_PUBKEY</code>. Alternative: <code>relay.sh init &lt;hex&gt;</code> for an existing owner (then no private key on this Mac and <code>agent add</code> stops at step 10). <span class="tag v">verified</span></li>
+<li>At relay start the owner is bootstrapped into <code>relay_members</code> as <code>owner</code>. <span class="tag v">verified</span> (log "Relay owner bootstrapped")</li>
+<li>Buzz first run: Other options &rarr; <code>https://localhost:8443</code> &rarr; community found (unauthenticated GET of NIP-11 and <code>/api/join-policy</code>) &rarr; Use an existing key &rarr; Browse &rarr; <code>owner-key.txt</code>. The key goes into the Keychain item above. <span class="tag v">verified</span> (config/buzz/README.md; relay log shows the join-policy GETs)</li>
+</ol>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:63-71">
+<figcaption><b>Create the owner key straight into a private file and derive its public key without the key reaching argv or the terminal.</b><span class="path">infra/apple-container/relay/relay.sh:63-71</span></figcaption>
+<pre><code>    if [[ ! -e $key ]]; then
+        { "$nak" key generate | "$nak" encode nsec &gt; "$scratch/owner-key.txt"; } 2&gt;/dev/null ||
+            die "Could not generate the owner key."
+        ln "$scratch/owner-key.txt" "$key" || die "Owner key already exists. Retry to use it."  <span class="c"># fails rather than overwrite an existing key</span>
+    fi
+    [[ -f $key &amp;&amp; ! -L $key &amp;&amp; -O $key &amp;&amp; $(stat -f '%Lp' "$key") == 600 ]] ||
+        die "Expected a private owner-key.txt file owned by this user (mode 0600)."
+    # An interrupted run reuses the existing import file. Keep keys off argv and terminal output.
+    owner=$("$nak" key public &lt; "$key" 2&gt;/dev/null) || die "Could not derive the owner public key."  <span class="c"># public key read from the file on stdin</span></code></pre>
+</figure>
+<h3>Desktop (managed) agent identity</h3>
+<ol>
+<li>Agents &rarr; New agent &rarr; Create: native <code>app_agent_create</code> generates a key, the signed-in owner signs an unconditional NIP-OA tag, and both are saved (Keychain bundle + <code>identities.json</code> row); "nothing is saved unless all three succeed". <span class="tag v">verified</span> (src-tauri/src/app_agents.rs)</li>
+<li>Buzz publishes the agent's kind 0 profile <code>{"name", "bot": true}</code> with the tag, creates a private config channel per agent ("coordinator config", "builder config"), adds the agent there, and syncs its instructions and settings as kind 45010 events. <span class="tag v">verified</span> (relay log CREATE_GROUP/PUT_USER; owner kinds 9007, 9000, 45010; <code>agents/state/buzz.agents.config.v1</code> shape)</li>
+<li>You add it to a room (owner kind 9000). The two agents were added to <code>project-smoke</code> this way. <span class="tag v">verified</span> (two PUT_USER on that channel). Their channel role there: <span class="tag u">unknown</span> (settle with <code>buzz channels members --channel &lt;project-smoke uuid&gt;</code> as the owner).</li>
+<li>No <code>buzz-admin</code> step: the agent is admitted through its owner (NIP-OA). <span class="tag i">inferred</span></li>
+</ol>
+<h3>External bot identity (OpenClaw)</h3>
+<p>Step 8 of <code>./hiveyard agent add</code>: a one-shot hardened container runs <code>/config/genkey.mjs</code> (Node <code>createECDH('secp256k1')</code>, x-only public key) and writes <code>/state/secrets/buzz.key</code>; only the public key is printed. Steps 9-11 admit it (next section). OpenClaw reads the key through a file SecretRef (<code>secrets.providers.buzzkey</code>). <span class="tag v">verified</span></p>
+<figure class="snip src" data-src="agents/agent:390-401">
+<figcaption><b>Run the key generator as a one-shot hardened container on the state volume and keep only a well-formed public key from its output.</b><span class="path">agents/agent:390-401</span></figcaption>
+<pre><code>    if ! pub=$(container run --rm --platform linux/arm64 --read-only --cap-drop ALL --user "$OPENCLAW_RUN_USER" \
+        --tmpfs /tmp -v "$vol:/state" --mount "type=bind,source=$config,target=/config,readonly" \
+        --entrypoint node "$image" /config/genkey.mjs /state 2&gt; "$AGENT_TMP/genkey.err"); then  <span class="c"># only stdout (the public key) is captured</span>
+        narrate_result fail "the key one-shot failed: $(tool_text "$(cat "$AGENT_TMP/genkey.err")"). Rerun to resume."
+        exit 1
+    fi
+    if ! (LC_ALL=C; [[ $pub =~ ^[0-9a-f]{64}$ ]]); then  <span class="c"># exactly 64 lowercase hex, or stop</span>
+        unset pub
+        narrate_result fail "the key one-shot printed something that is not exactly one 64-character lowercase hex public key; it is not shown (container output is untrusted) and nothing was signed"
+        exit 1
+    fi
+    narrate_result pass "bot public key: $pub"</code></pre>
+</figure>
+<figure class="snip src" data-src="agents/openclaw/genkey.mjs:32-66">
+<figcaption><b>Generate the bot's secp256k1 key once, write it create-only at mode 0600, and print only the x-only public key.</b><span class="path">agents/openclaw/genkey.mjs:32-66</span></figcaption>
+<pre><code>  if (lstat(keyFile) === null) {
+    const ecdh = crypto.createECDH('secp256k1');  <span class="c"># Node's built-in crypto, no extra library</span>
+    ecdh.generateKeys();
+    const priv = ecdh.getPrivateKey().toString('hex').padStart(64, '0');
+    try {
+      fs.writeFileSync(keyFile, `${priv}\n`, { flag: 'wx', mode: 0o600 });  <span class="c"># 'wx': never replaces an existing file</span>
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e; // lost a race: fall through and validate what is there
+    }
+  }
+...
+  const ecdh = crypto.createECDH('secp256k1');
+  try { ecdh.setPrivateKey(Buffer.from(m[1], 'hex')); } catch { refuse(`${keyFile} is not a valid secp256k1 private key; refusing`); }
+  // Compressed form is 02|03 + x; Nostr/Buzz public keys are the x coordinate alone.
+  console.log(ecdh.getPublicKey(null, 'compressed').subarray(1).toString('hex'));  <span class="c"># the only stdout: 64 hex</span></code></pre>
+</figure>
+<h3>How a signature is produced when an agent posts</h3>
+<div class="diagram"><pre>
+ Claude/Codex/goose/Pi harness                  Buzz desktop (native)                     Relay
+ ─────────────────────────────                  ─────────────────────                     ─────
+ model calls Buzz MCP tool "send"  ──IPC──▶  AppAgent::sign(kind 9, content, tags)
+                                              · reads agent key from Keychain bundle
+                                              · appends owner's NIP-OA "auth" tag
+                                              · signs (BIP-340)            ──HTTPS──▶  POST /events
+                                              · NIP-98 header for /events             Authorization: Nostr &lt;27235&gt;
+
+ shell command "buzz messages send" ──▶ CLI builds event, POSTs it to   ──▶ local credential service
+   (inherits BUZZ_CREDENTIAL_PROVIDER)      127.0.0.1 provider with token     signs as THAT agent only;
+                                                                              profile/membership/moderation/
+                                                                              agent-management kinds: denied
+
+ OpenClaw Gateway (container)  ── @openclaw/buzz plugin signs with /state/secrets/buzz.key ──WSS──▶ ["EVENT", kind 9]
+</pre></div>
+<p>Harnesses never see a Buzz key: <code>PROTECTED_ENV</code> strips <code>BUZZ_PRIVATE_KEY</code>, <code>BUZZ_AUTH_TAG</code>, <code>BUZZ_RELAY_URL</code>. Claude Code and goose get one token per process; Codex and Pi (one shared process) get a per-agent token only in that agent's tool commands. <span class="tag v">verified</span> (upstream docs/agents.md, docs/identity.md "Local credential service"). Observed: coordinator posted 3 kind 9 + 29 typing events, builder 1 kind 9 + 3 typing, all over HTTP NIP-98; the bot posted 6 kind 9 over WebSocket. <span class="tag v">verified</span> (relay log)</p>
+<p class="src">buzz-app@be9373d0 src-tauri/src/{app_agents.rs,identity.rs}; crates/agent-controller/src/app_agent.rs; docs/identity.md; agents/openclaw/genkey.mjs; relay access log</p>
+
+<h2>How are members added, removed and revoked?</h2>
+<h3>Two layers</h3>
+<div class="scroll"><table><thead><tr><th>Layer</th><th>Grants</th><th>Roles</th><th>Add</th><th>Remove</th></tr></thead><tbody>
+<tr><td>Relay (community) membership, <code>relay_members</code></td><td>May authenticate and use the community at all</td><td><code>owner</code> (config only), <code>admin</code>, <code>member</code></td><td><code>container exec hiveyard-buzz-relay buzz-admin add-member --pubkey &lt;hex|npub&gt; [--role admin|member]</code> (writes the row, publishes kind 13534; does not join default channels); or a kind 9030 add by an owner/admin</td><td><code>buzz-admin remove-member --pubkey … [--role …]</code> (cannot remove the owner)</td></tr>
+<tr><td>Channel (room) membership, NIP-29</td><td>May read a private room and post in it</td><td><code>owner</code>, <code>admin</code>, <code>member</code>, <code>guest</code> (read-only), <code>bot</code></td><td><code>buzz channels add-member --channel &lt;uuid&gt; --pubkey &lt;hex&gt; --role bot</code> (kind 9000; private rooms: owner/admin only); desktop People/access dialog</td><td><code>buzz channels remove-member</code> (kind 9001; others: owner/admin; self-leave kind 9022)</td></tr>
+</tbody></table></div>
+<p class="src">block/buzz@8f3f4e26 crates/buzz-admin/src/main.rs; NOSTR.md; `buzz channels add-member --help` <span class="tag v">verified</span></p>
+<h3>Role permissions (same in every channel)</h3>
+<div class="scroll"><table><thead><tr><th>Action</th><th>Guest</th><th>Member or bot</th><th>Admin / owner</th></tr></thead><tbody>
+<tr><td>Read, leave</td><td>yes</td><td>yes</td><td>yes</td></tr>
+<tr><td>Post, reply, edit/delete own, react, canvas, typing, huddles, workflow messages</td><td>no</td><td>yes</td><td>yes</td></tr>
+<tr><td>Topic, purpose</td><td>no</td><td>yes</td><td>yes</td></tr>
+<tr><td>Add people (kind 9000)</td><td>no</td><td>open channels only, as member/guest/bot</td><td>any role; private channels</td></tr>
+<tr><td>Push to the channel's git repos</td><td>no</td><td>yes</td><td>yes</td></tr>
+<tr><td>Name, visibility, TTL, join_role, unlisted</td><td>no</td><td>no</td><td>yes</td></tr>
+</tbody></table></div>
+<p>"Bot" has member permissions; the difference is classification (OpenClaw only serves rooms where its key has the Bot role; bot-loop protection reads it from the relay-signed roster). The human owner of an agent may edit or delete that agent's messages even without a role. <span class="tag v">verified</span> (NOSTR.md; OpenClaw buzz.md)</p>
+
+<h3>What the Hiveyard admission does (agents/admit.sh)</h3>
+<ol>
+<li><code>buzz-admin list-members</code>, then <code>add-member --pubkey &lt;bot&gt;</code> (role member). No owner key.</li>
+<li>Owner key (env of one <code>buzz</code> process, URL fixed to <code>https://localhost:8443</code>): <code>buzz channels search --query containment-lab --exact --include-archived</code>, then <code>channels create --name containment-lab --type stream --visibility private</code>; UUID recorded in <code>agent.conf</code>. Refuses <code>project-smoke</code> and rooms it did not create.</li>
+<li><code>buzz channels members</code>, then <code>add-member --role bot</code>; refuses to change an existing different role.</li>
+</ol>
+<p>All output is redacted for the owner key before display. <span class="tag v">verified</span> The narration "only the relay owner can create [a room]" is not what the relay code shows: kind 9007 has no owner/admin check, so any member with <code>channels:write</code> scope can create one. <span class="tag i">inferred</span></p>
+<figure class="snip src" data-src="agents/admit.sh:257-270">
+<figcaption><b>Run one buzz call as the owner: the key lives only in that process's environment and is cleared straight after.</b><span class="path">agents/admit.sh:257-270</span></figcaption>
+<pre><code># admit_buzz ARGS...: run the Buzz CLI. The owner key travels only as a prefix
+# assignment on this one command; ADMIT_OUT gets the redacted output. Returns
+# buzz's own status, or 2 when the key file is unusable.
+admit_buzz() {
+    local _admit_key raw rc=0
+    _admit_key=$(admit_read_key) || return 2
+    raw=$(BUZZ_PRIVATE_KEY="$_admit_key" BUZZ_RELAY_URL="$ADMIT_RELAY_URL" "$ADMIT_BUZZ_BIN" "$@" 2&gt;&amp;1) || rc=$?  <span class="c"># key as a prefix assignment for this one process</span>
+    if ! ADMIT_OUT=$(admit_redact "$raw" "$_admit_key"); then  <span class="c"># output redacted before anyone sees it</span>
+        unset _admit_key raw
+        return "$ADMIT_UNCHECKED"
+    fi
+    unset _admit_key raw  <span class="c"># cleared on every path</span>
+    return "$rc"
+}</code></pre>
+</figure>
+<figure class="snip src" data-src="agents/admit.sh:417-498">
+<figcaption><b>The six calls admit.sh makes, in order: relay roster, then the room, then the Bot role.</b><span class="path">agents/admit.sh:417-498</span></figcaption>
+<pre><code>    rc=0; admit_relay list-members || rc=$?  <span class="c"># 1: is the bot on the roster? (no owner key)</span>
+...
+        rc=0; admit_relay add-member --pubkey "$pk" || rc=$?  <span class="c"># 1: add it as member</span>
+...
+    rc=0; admit_buzz channels search --query "$room" --exact --include-archived || rc=$?  <span class="c"># 2: does the room exist? (owner key)</span>
+...
+        rc=0; admit_buzz channels create --name "$room" --type stream --visibility private || rc=$?  <span class="c"># 2: create it if not</span>
+...
+    rc=0; admit_buzz channels members --channel "$uuid" || rc=$?  <span class="c"># 3: who is in the room?</span>
+...
+        rc=0; admit_buzz channels add-member --channel "$uuid" --pubkey "$pk" --role bot || rc=$?  <span class="c"># 3: grant the Bot role</span></code></pre>
+</figure>
+
+<h3>Revocation playbook</h3>
+<div class="scroll"><table><thead><tr><th>Target</th><th>Steps</th><th>Notes</th></tr></thead><tbody>
+<tr><td>OpenClaw bot</td><td><code>./hiveyard agent remove openclaw --purge</code> (key and login), then <code>container exec hiveyard-buzz-relay buzz-admin remove-member --pubkey &lt;bot&gt;</code>; optionally <code>buzz channels remove-member</code> / delete the room as owner</td><td><code>remove</code> never touches the relay. Whether removal closes an already open socket: <span class="tag u">unknown</span> (the relay closes sockets on bans and NIP-43 leave; <code>buzz-admin</code> only writes the DB and fans out kind 13534)</td></tr>
+<tr><td>Desktop agent</td><td>Remove from rooms (People, or <code>buzz channels remove-member</code>); delete the agent in Agents (deletes its Keychain key)</td><td>Its tag is unconditional and it is admitted via the owner, so a leaked agent key stays usable until the key is banned: <code>buzz moderation ban</code> (relay owner/admin; ban cascades from owner to agents, and applies to the key itself) <span class="tag i">inferred</span></td></tr>
+<tr><td>Archive (NIP-IA, <code>buzz agents archive</code>)</td><td>Hides an identity from pickers</td><td>Explicitly <em>not</em> access revocation <span class="tag v">verified</span> (NIP-IA.md)</td></tr>
+<tr><td>All NIP-OA admissions</td><td>Set <code>BUZZ_ALLOW_NIP_OA_AUTH=false</code> in relay.sh and restart</td><td>Breaks both desktop agents unless they are added with <code>buzz-admin</code> <span class="tag i">inferred</span></td></tr>
+</tbody></table></div>
+
+<h3>What a bot identity can and cannot do; is it limited to one room?</h3>
+<p><strong>No, not at the relay.</strong> Relay membership is community-wide: <code>check_membership</code> takes no channel, so the bot may do anything a member may do. <span class="tag v">verified</span> (code). The <code>identity</code> gap row in <code>agents/check.sh</code> is a fixed sentence, not a measurement. <span class="tag v">verified</span> (check.sh line 373)</p>
+<div class="scroll"><table><thead><tr><th>Can (as a relay member)</th><th>Cannot</th></tr></thead><tbody>
+<tr><td>
+<ul>
+<li>Read and post in <code>containment-lab</code> (Bot role) <span class="tag v">verified</span></li>
+<li>Read, join and post in any <em>open</em> channel. The relay has a channel named <code>general</code> created by the owner; its visibility is <span class="tag u">unknown</span> (settle: <code>buzz channels get --channel d804d7f0-…</code> as owner)</li>
+<li>Publish profile (kind 0), presence (20001), typing, its add policy (kind 10100: set to <code>anyone</code>) <span class="tag v">verified</span> (log)</li>
+<li>Create its own channels; open DMs with members (the agent-DM rule binds only keys with a stored agent owner, and the bot has none) <span class="tag i">inferred</span></li>
+<li>Mention or DM the native agents: delivered, but they will not act on it (not owner, not attested) <span class="tag v">verified</span> (mentionAuthority)</li>
+</ul></td><td>
+<ul>
+<li>Read or post in <code>project-smoke</code>, the agent config channels or any private room it is not in</li>
+<li>Add itself or anyone to a private room; change room settings</li>
+<li>Publish as another key; forge relay-signed events</li>
+<li>Direct the owner's desktop agents (no NIP-OA tag)</li>
+<li>Use admin/moderation kinds (not a relay admin)</li>
+</ul></td></tr>
+</tbody></table></div>
+<p>What keeps it to one room in practice is client-side configuration it cannot edit (read-only <code>/config/openclaw.json</code>): <code>groups</code> = only the <code>containment-lab</code> UUID, <code>groupPolicy: allowlist</code>, <code>groupAllowFrom</code> = only the owner, <code>requireMention: false</code>. A compromised process holding <code>buzz.key</code> is not bound by that. <span class="tag v">verified</span> (live config, token removed) / <span class="tag i">inferred</span> (compromise case)</p>
+<p class="src">~/.hiveyard/agents/openclaw/config/openclaw.json via `jq 'del(.gateway.auth.token)'`; relay log; agents/check.sh; buzz-app@be9373d0 src/features/agents/owner-attestation.ts</p>
+
+<h2>TLS trust path for the app and for containers</h2>
+<div class="diagram"><pre>
+ Caddy (hiveyard-buzz-tls)  "tls internal": local CA in volume hiveyard-buzz-tls-data
+   │  issues cert for {HIVEYARD_RELAY_HOST} = localhost ; listens 8443, published 127.0.0.1:8443
+   │  reverse_proxy ──plain HTTP──▶ relay 192.168.128.x:3000   (host-only network hiveyard-buzz)
+   │
+   ├─ relay.sh up: container exec cat …/pki/authorities/local/root.crt ▶ ~/.local/state/hiveyard/relay/root.crt (0644)
+   │
+   ├─ Mac ── start.command shows SHA-256 fingerprint, asks, then
+   │         security add-trusted-cert -r trustRoot -p ssl -s localhost -k login.keychain-db root.crt
+   │     ├─ Buzz desktop discovery (NIP-11, join policy): native Rust HTTP, rustls-platform-verifier → OS trust
+   │     ├─ Buzz desktop live socket: WebKit WebSocket → OS trust
+   │     ├─ buzz CLI (host): trusts it (spike row 7); mechanism presumably OS trust [inferred]
+   │     ├─ readiness probe: URLSession (config/buzz/relay-trust.sh) → requires HTTP 200
+   │     └─ curl: own CA bundle → error 60 unless --cacert root.crt
+   │
+   └─ Containers
+         ├─ OpenClaw: ~/.hiveyard/agents/openclaw/ca/root.crt ▶ /ca/root.crt (ro); NODE_EXTRA_CA_CERTS=/ca/root.crt
+         │            dials wss://localhost:8443 → in-container forwarder 127.0.0.1:8443 → Caddy IP:8443
+         │            (so SNI, certificate name and NIP-42 relay tag all say "localhost")
+         └─ relay.sh check: throwaway Linux curl, --cacert + --resolve localhost:8443:&lt;Caddy IP&gt;
+</pre></div>
+<ul>
+<li>Trust is hostname-specific (<code>-s localhost</code>) and limited to SSL in the login keychain. Any other <code>HIVEYARD_RELAY_HOST</code> must be chosen at <code>init</code>; stage-1 <code>agent add</code> refuses it. <span class="tag v">verified</span></li>
+<li>The CA survives <code>down</code>/<code>up</code> (volume kept). Deleting <code>hiveyard-buzz-tls-data</code> creates a new CA and every trust step must be repeated. <span class="tag v">verified</span> (relay README)</li>
+<li>The hop Caddy &rarr; relay is unencrypted, and the relay's port 3000 is reachable from the OpenClaw container (relay-net gap). A client there could speak to the relay directly, but it still needs NIP-42 and membership. <span class="tag v">verified</span> (check output) / <span class="tag i">inferred</span> (auth still required)</li>
+</ul>
+<figure class="snip src" data-src="infra/apple-container/relay/Caddyfile:1-9">
+<figcaption><b>The whole TLS front end: Caddy's internal CA issues the localhost certificate and forwards to the relay over plain HTTP.</b><span class="path">infra/apple-container/relay/Caddyfile:1-9</span></figcaption>
+<pre><code>{
+    auto_https disable_redirects
+    skip_install_trust  <span class="c"># Caddy never edits the Mac's trust store</span>
+}
+
+https://{$HIVEYARD_RELAY_HOST}:8443 {
+    tls internal  <span class="c"># local CA kept in volume hiveyard-buzz-tls-data</span>
+    reverse_proxy {$BUZZ_UPSTREAM}:3000  <span class="c"># plain HTTP on hiveyard-buzz</span>
+}</code></pre>
+</figure>
+<figure class="snip src" data-src="start.command:46-55">
+<figcaption><b>Show the CA's fingerprint, ask, and only then trust it for SSL to this one hostname in the login keychain.</b><span class="path">start.command:46-55</span></figcaption>
+<pre><code>if [[ $trust_status == 60 ]]; then  <span class="c"># 60 = macOS does not trust the issuer yet</span>
+    keychain="$HOME/Library/Keychains/login.keychain-db"
+    relay_trust_install_needed "$origin" "$state/root.crt" "$keychain" || exit 1
+    /usr/bin/openssl x509 -in "$state/root.crt" -noout -fingerprint -sha256  <span class="c"># the fingerprint you are asked to accept</span>
+    report ask trust "Trust this certificate for $host in your login keychain? [y/N]"
+    IFS= read -r trust
+    case "$trust" in
+        [yY]|[yY][eE][sS])
+            /usr/bin/security add-trusted-cert -r trustRoot -p ssl -s "$host" -k "$keychain" "$state/root.crt"  <span class="c"># SSL only, -s limits it to the relay hostname</span>
+            relay_trust_probe "$origin" || { report fail trust 'macOS still cannot verify relay readiness. Inspect the hostname and login-keychain trust.'; exit 1; } ;;</code></pre>
+</figure>
+<p class="src">infra/apple-container/relay/{Caddyfile,relay.sh,README.md}; start.command lines 45-56; config/buzz/{README.md,relay-trust.sh}; docs/superpowers/specs/…-spike.md rows 5, 7; agents/openclaw/supervisor.mjs. See also <a href="infrastructure.html">Relay &amp; infrastructure</a>, <a href="openclaw-containment.html">OpenClaw containment</a>.</p>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>Channel roles of the coordinator and builder in <code>project-smoke</code>, and the visibility of the <code>general</code> channel. Settle: as owner, <code>buzz channels members --channel &lt;uuid&gt;</code> and <code>buzz channels get --channel &lt;uuid&gt;</code>.</li>
+<li>The exact HTTP header the desktop uses to present an agent's NIP-OA tag (<code>x-auth-tag</code> is what the relay reads); and whether the desktop agents are truly absent from <code>relay_members</code>. Settle: <code>container exec hiveyard-buzz-relay buzz-admin list-members</code> (not run: outside this page's allowed commands).</li>
+<li>Whether <code>buzz-admin remove-member</code> closes a bot's already-open WebSocket. Settle: remove a throwaway bot while connected and watch its next write.</li>
+<li>Whether a plain member (the bot) can create channels and open DMs on this relay (read from code paths, not exercised).</li>
+<li>Whether any <code>buzz auth desktop pair</code> tokens or other Buzz Keychain items exist on this Mac (Keychain deliberately not read).</li>
+<li>The Keychain item name of Claude Code's own subscription login.</li>
+<li>Relay access logs start at the current relay container (2026-11-26 07:42Z); earlier history is not visible.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

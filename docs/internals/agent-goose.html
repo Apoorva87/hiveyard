@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Goose agent type | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Goose agent type</h1>
+<p class="lede">How Buzz v1.0.6 would run a Goose agent: the <code>goose-acp</code> binary shipped inside Buzz.app, the ACP protocol between them, what is shared and controllable, and where Goose keeps Buzz sessions. Hiveyard does not use Goose; nothing here was exercised with a live Goose agent. Same structure as the <a href="agent-claude-code.html">Claude Code</a>, <a href="agent-codex.html">Codex</a> and <a href="agent-pi.html">Pi</a> pages.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note"><p><strong>Status on this Mac.</strong> The Goose plugin is enabled by default and its binary is in the staged app, but no Goose agent exists, no <code>goose-acp</code> process is running, and Goose's session database has zero sessions <span class="tag v">verified</span>. Everything about behaviour comes from the v1.0.6 source and docs, so read "verified" below as "verified in source", not "observed running".</p></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>Confirm that goose-acp exists only inside the app bundle, nothing is running, and Goose's session store is empty.</b><span class="path">run from the repo root (2026-11-27); sqlite3 opened read-only</span></figcaption>
+<pre><code>$ ls .local/Buzz.app/Contents/Resources/bin/
+buzz
+buzz-agent-command
+goose-acp
+$ command -v goose || echo 'no goose on PATH'
+no goose on PATH
+$ pgrep -l goose-acp || echo 'no goose-acp running'
+no goose-acp running
+$ sqlite3 -readonly ~/.local/share/goose/sessions/sessions.db "SELECT count(*), sum(session_type='acp') FROM sessions;"
+0|</code></pre>
+</figure>
+
+<h2>1. What it is</h2>
+<p>The bundled plugin <code>buzz.goose</code> runs <b>goose</b> (aaif-goose/goose) through its ACP server build, <code>goose-acp</code>, which Buzz <b>ships inside the app bundle</b>. A declared <code>"bundled": true</code> process always runs the copy in <code>Contents/Resources/bin</code> and never searches PATH <span class="tag v">verified</span>.</p>
+<div class="scroll"><table><thead><tr><th>Item</th><th>Value</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Binary</td><td><code>&lt;repo&gt;/.local/Buzz.app/Contents/Resources/bin/goose-acp</code>, arm64 Mach-O, 16,669,808 bytes</td><td>ls, file <span class="tag v">verified</span></td></tr>
+<tr><td>Version</td><td><b>1.60.1</b>, revision <code>b4e789ef…</code>, pinned with per-platform SHA-256 in <code>runtime/goose-acp.json</code>, staged at build time by <code>scripts/build-goose-acp.mjs</code>; <code>strings</code> on the staged binary shows <code>goose/1.60.1</code></td><td>source; strings <span class="tag v">verified</span></td></tr>
+<tr><td>Updates</td><td>Only with a new Buzz release (no download/update step like Claude/Codex)</td><td><span class="tag i">inferred</span> from the pin and bundled flag</td></tr>
+<tr><td>PATH copy</td><td>None: <code>which goose</code> finds nothing. Buzz ships no <code>goose</code> CLI, yet setup tells you to "Run <code>goose configure</code>" for OAuth providers, which would need a separate install</td><td>ran; <code>setup.ts:686,703-705</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Shared state with a PATH goose</td><td>Goose's own config/secret store and data dir (<code>~/.config/goose/</code>, <code>~/.local/share/goose/</code>). Here: <code>~/.config/goose/{chatgpt_codex,gemini_oauth,xai_oauth}</code> (empty) and <code>~/.local/share/goose/sessions/sessions.db</code>, all created 2026-11-26 10:06</td><td>ls <span class="tag v">verified</span>; created by a Buzz setup probe of goose-acp <span class="tag i">inferred</span></td></tr>
+<tr><td>Protected variant</td><td>A security plugin supplies its own Goose engine for protected agents</td><td>upstream docs/agent-protection.md <span class="tag v">verified</span> (doc)</td></tr>
+</tbody></table></div>
+<p class="src">https://github.com/block/buzz-app/blob/v1.0.6/runtime/goose-acp.json; .../src/bundled/goose/manifest.json; .../src-tauri/src/host_process.rs#L966-L982; docs/plugin-architecture.md (bundled processes)</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/goose/manifest.json#L10-L30">
+<figcaption><b>The plugin declares goose-acp as a bundled process, so the host only ever runs the copy inside Buzz.app.</b><span class="path">block/buzz-app v1.0.6 src/bundled/goose/manifest.json:10-30</span></figcaption>
+<pre><code>  "host": {
+    "processes": [
+      {
+        "id": "goose",
+        "program": "goose-acp",
+        "bundled": true  <span class="c"># never looked up on PATH</span>
+      },
+...
+    ],
+    "mcp": true,  <span class="c"># may serve MCP servers (ctx.host.serveMcp)</span>
+    "files": true
+  }</code></pre>
+</figure>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/runtime/goose-acp.json#L1-L8">
+<figcaption><b>The goose-acp release and checksum the Buzz build pins and stages into the app.</b><span class="path">block/buzz-app v1.0.6 runtime/goose-acp.json:1-8</span></figcaption>
+<pre><code>{
+  "version": "1.60.1",  <span class="c"># matches goose/1.60.1 in the staged binary</span>
+  "revision": "b4e789ef5fd0243415243d7dfd9113c91b517c3c",
+  "assets": {
+    "aarch64-apple-darwin": {
+      "url": "https://github.com/aaif-goose/goose/releases/download/v1.60.1/goose-acp-aarch64-apple-darwin.tar.gz",
+      "sha256": "9ed35767856e0f234c088043e93ce36239902eb5dcbcb18296effe911ae75a5d"
+    },</code></pre>
+</figure>
+
+<h2>2. How Buzz invokes it</h2>
+<h3>Process model</h3>
+<ul>
+<li><b>One long-lived <code>goose-acp</code> per agent</b>, started in the home folder when that agent's first session needs it and again after it exits, "so its environment carries only this agent's Buzz credential" <span class="tag v">verified</span> (<code>sessions.ts:24-30</code>). Upstream docs/agents.md phrases this as "one <code>goose acp</code> per agent"; the program is <code>goose-acp</code> with no arguments <span class="tag v">verified</span>.</li>
+<li><b>One ACP session per conversation</b> (thread / channel / community scope) inside that process; one-off sessions for watch/timer wakes <span class="tag v">verified</span> (<code>acp/agent-sessions.ts</code>).</li>
+<li>Extra short-lived <code>goose-acp</code> runs for setup checks, history and usage reads <span class="tag v">verified</span> (researcher citation <code>setup.ts:644-665</code>, <code>transcript.ts:390-515</code>).</li>
+</ul>
+<h3>Command line</h3>
+<pre><code>&lt;Buzz.app&gt;/Contents/Resources/bin/goose-acp        # no arguments; cwd = ~</code></pre>
+<h3>Protocol</h3>
+<p><b>ACP</b> (Agent Client Protocol): JSON-RPC 2.0, one message per line on stdio ("One ACP harness process, driven over line-delimited JSON-RPC. Each conversation is one ACP session in it.") <span class="tag v">verified</span> (<code>acp/process.ts:1-6</code>).</p>
+<div class="scroll"><table><thead><tr><th>Method</th><th>Used for</th></tr></thead><tbody>
+<tr><td><code>initialize</code> (protocolVersion 1, clientInfo buzz; requires <code>mcpCapabilities.http</code>)</td><td>Handshake</td></tr>
+<tr><td><code>session/new</code> (with <code>cwd</code> and <code>mcpServers</code> = this session's Buzz MCP server), <code>session/close</code></td><td>Open/close a conversation's session</td></tr>
+<tr><td><code>session/prompt</code>; notification <code>session/cancel</code></td><td>Run a turn; interrupt</td></tr>
+<tr><td><code>session/set_config_option</code> (<code>provider</code>, <code>model</code>, <code>thinking_effort</code>)</td><td>Per-turn model selection</td></tr>
+<tr><td><code>session/request_permission</code> (from goose)</td><td>Answered allow_always/allow_once automatically</td></tr>
+<tr><td><code>_goose/unstable/session/system-prompt/set</code>, <code>…/session/steer</code>, <code>…/config/read</code>, <code>…/providers/list</code>, <code>…/providers/config/save</code>, <code>…/defaults/save</code>, <code>…/session/export</code>; <code>session/list</code>, <code>session/delete</code></td><td>Goose extensions: append Buzz's system prompt (key "buzz"), steer a running turn, provider setup, transcripts and usage</td></tr>
+</tbody></table></div>
+<p>There is no <code>session/load</code> anywhere in the v1.0.6 source: sessions are never reloaded <span class="tag v">verified</span> (researcher grep).</p>
+<p class="src">src/features/agent-harness/acp/process.ts:128-191, 293-314, 510-527; acp/session.ts; src/bundled/goose/goose.ts:90-192; goose/runtime.ts:1168; goose/setup.ts</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/features/agent-harness/acp/process.ts#L173-L297">
+<figcaption><b>The ACP handshake and session opening: Buzz insists on HTTP MCP support and gives each session its own Buzz tool server.</b><span class="path">block/buzz-app v1.0.6 src/features/agent-harness/acp/process.ts:173-297</span></figcaption>
+<pre><code>      const init = (await acp.request(
+        "initialize",
+        {
+          protocolVersion: 1,  <span class="c"># ACP protocol version 1</span>
+          clientCapabilities: {},
+          clientInfo: { name: "buzz", version: "1" },
+        },
+...
+      if (init.agentCapabilities?.mcpCapabilities?.http !== true)  <span class="c"># refuses a goose that cannot reach Buzz tools over HTTP</span>
+        throw new Error(
+          `This ${hooks.label} cannot reach Buzz tools (no HTTP MCP support)`,
+        );
+...
+      ({ sessionId, ...opened } = (await this.request(
+        "session/new",
+        {
+          cwd: launch.cwd,
+          mcpServers: buzz ? [buzz] : [],  <span class="c"># this session's loopback MCP server, with its bearer token</span></code></pre>
+</figure>
+<h3>Working directory and environment</h3>
+<ul>
+<li>Process cwd <code>~</code>; each session's <code>cwd</code> = the agent's Workspace (default <code>~/.buzz</code>) <span class="tag v">verified</span>.</li>
+<li><b>Set by the plugin</b>: <code>GOOSE_MODE=auto</code>, <code>GOOSE_TOOL_DEFERRAL=lookup</code>, <code>GOOSE_TOOL_DEFERRAL_ALWAYS_LOAD=buzz__…</code>; optional <code>GOOSE_AUTO_COMPACT_TOKEN_LIMIT</code>, <code>DATABRICKS_HOST</code> (build-specific) <span class="tag v">verified</span> (<code>goose.ts:55-76</code>).</li>
+<li><b>Removed</b>: <code>BUZZ_PRIVATE_KEY</code>, <code>BUZZ_AUTH_TAG</code>, <code>BUZZ_RELAY_URL</code>, <code>GOOSE_PROVIDER</code>, <code>GOOSE_MODEL</code> ("which goose would prefer to each session's") <span class="tag v">verified</span>.</li>
+<li><b>Native</b>: <code>BUZZ_CREDENTIAL_PROVIDER</code>, <code>BUZZ_VERSION</code>; Buzz's own environment plus login-shell PATH and <code>BUZZ_LOGIN_SHELL_ADDITIONAL_EXPORTS</code>, minus all other <code>BUZZ_*</code>/<code>NOSTR_*</code> <span class="tag v">verified</span> (<code>host_process.rs</code>).</li>
+</ul>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/goose/goose.ts#L55-L70">
+<figcaption><b>The environment every goose-acp starts with: tools run without asking and no Buzz identity or provider override reaches it.</b><span class="path">block/buzz-app v1.0.6 src/bundled/goose/goose.ts:55-70</span></figcaption>
+<pre><code>/** What every `goose-acp` runs with: tools run without asking, and no Buzz
+ * identity reaches it from the app's environment. Nor does a provider or
+ * model, which goose would prefer to each session's. */
+export const ENV: Readonly&lt;Record&lt;string, string | null&gt;&gt; = {
+  GOOSE_MODE: "auto",  <span class="c"># no approval prompts</span>
+  GOOSE_TOOL_DEFERRAL: "lookup",
+  GOOSE_TOOL_DEFERRAL_ALWAYS_LOAD: sessionTools()
+    .filter((tool) =&gt; tool.load === "always")
+    .map((tool) =&gt; `buzz__${tool.name}`)
+    .join(","),
+  BUZZ_PRIVATE_KEY: null,  <span class="c"># null = removed from the environment</span>
+  BUZZ_AUTH_TAG: null,
+  BUZZ_RELAY_URL: null,
+  GOOSE_PROVIDER: null,
+  GOOSE_MODEL: null,
+};</code></pre>
+</figure>
+<h3>Lifecycle</h3>
+<div class="scroll"><table><thead><tr><th>Event</th><th>Behaviour</th></tr></thead><tbody>
+<tr><td>Start</td><td>Lazily, when the agent's first session is needed <span class="tag v">verified</span></td></tr>
+<tr><td>Idle</td><td>ACP sessions close after 15 min idle (<code>IDLE_MS</code>); at most 48 per-session MCP servers pooled, least recently used evicted <span class="tag v">verified</span> (<code>acp/agent-sessions.ts:24-27</code>)</td></tr>
+<tr><td>Timeouts</td><td><code>initialize</code>/<code>session/new</code>/<code>session/close</code> time out after 60 s and kill the process; prompts are not timed; 2-minute handover deadline <span class="tag v">verified</span></td></tr>
+<tr><td>Crash / exit</td><td>All of that agent's sessions fail; the next need starts a new process <span class="tag v">verified</span></td></tr>
+<tr><td>Settings change</td><td>Idle sessions close; a <code>compactAt</code> change restarts the process <span class="tag v">verified</span></td></tr>
+<tr><td>Buzz quit</td><td>"goose sessions end with the app, so a resumed goose turn opens a new one and is shown the mention's thread, including what it already posted there" <span class="tag v">verified</span> (upstream docs/agents.md)</td></tr>
+<tr><td>Agent removed</td><td>Its <code>goose-acp</code> stops <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<div class="diagram"><pre>
+ Buzz.app                                          per agent: goose-acp 1.60.1 (bundled), cwd ~
+ ┌──────────────────────────┐  ACP JSON-RPC 2.0    ┌──────────────────────────────────────────┐
+ │ goose plugin (page)      │ ───────────────────▶ │ session A (thread 1, cwd = Workspace)    │
+ │  session/new + mcpServers│ ◀─────────────────── │ session B (thread 2)                     │
+ │ native host_mcp:         │                      │ GOOSE_MODE=auto  extensions: developer +  │
+ │  loopback HTTP MCP "buzz"│ ◀── http://127.0.0.1 │   buzz only                              │
+ │  per session + bearer    │      (Buzz tools)    │ writes ~/.local/share/goose/sessions.db   │
+ └────────────┬─────────────┘                      └──────────────────────────────────────────┘
+              │ signed events as the agent (native key)
+              ▼  relay
+</pre></div>
+
+<h2>3. What it shares with Buzz</h2>
+<div class="scroll"><table><thead><tr><th>Shared thing</th><th>How</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Messages in</td><td>Each delivery becomes a prompt through the shared turn-prompt builder and goes out as <code>session/prompt</code>; only the owner's mentions (or a delegated workflow's) are admitted</td><td><code>goose/runtime.ts:485-507</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Messages out</td><td>Through Buzz MCP tools (<code>send</code> etc.); only failure reports are posted directly by Buzz</td><td><code>goose/runtime.ts:939-980</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Buzz tools</td><td>Each session gets its own <b>loopback HTTP MCP server</b> named <code>buzz</code> with a bearer token, passed in <code>session/new.mcpServers</code>; tool names <code>buzz__&lt;name&gt;</code>, deferred except the always-load list</td><td><code>acp/process.ts:1-6, 267-297</code>; <code>goose.ts</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Goose extensions</td><td><code>_meta.enabledExtensions</code> = goose's built-in <code>developer</code> platform extension + the Buzz MCP server; extensions from your goose config never load</td><td><code>goose.ts:101-117</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Token on disk</td><td>Buzz's own comment: goose saves the per-session MCP bearer token to disk (upstream fix aaif-goose/goose#12908 not in 1.60.1)</td><td><code>goose.ts:104-107</code>, <code>host_mcp.rs:1-30</code> <span class="tag v">verified</span> (comment)</td></tr>
+<tr><td>Files</td><td>Developer tools in the Workspace, no approval step (<code>GOOSE_MODE=auto</code> and auto-allowed permission requests)</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Identity</td><td>Own Nostr keypair per agent (Keychain service <code>xyz.block.buzz.desktop.agents</code>); goose never gets a key; <code>BUZZ_CREDENTIAL_PROVIDER</code> lets a <code>buzz</code> CLI run inside goose sign as that agent</td><td>docs/agents.md "The buzz CLI inside a harness" <span class="tag v">verified</span></td></tr>
+<tr><td>Provider / auth</td><td>Buzz lists goose's providers; keys are saved through <code>_goose/unstable/providers/config/save</code> into <b>goose's</b> config and secret store, never into Buzz. OAuth/device-code providers: "Run goose configure to sign in". Agent-type (<code>acp</code>) providers are hidden. Goose's keychain item is shared with protected Goose</td><td><code>setup.ts:1-4, 319-323, 581-592, 686</code>; agent-protection.md <span class="tag v">verified</span></td></tr>
+<tr><td>Local OAuth dirs</td><td><code>chatgpt_codex/</code>, <code>gemini_oauth/</code>, <code>xai_oauth/</code> are goose's OAuth token caches (binary references <code>chatgpt_codex/tokens.json</code>, <code>gemini_oauth/tokens.json</code>); empty here, so no sign-in happened</td><td>strings; ls <span class="tag v">verified</span>; purpose <span class="tag i">inferred</span></td></tr>
+<tr><td>Whose account</td><td>Whatever provider key/OAuth is in goose's store for your macOS user; shared by all Goose agents and any goose CLI you install</td><td><span class="tag i">inferred</span></td></tr>
+<tr><td>Permissions</td><td><code>GOOSE_MODE=auto</code>; connection test uses <code>GOOSE_MODE=chat</code></td><td><code>goose.ts:58</code>, <code>setup.ts:597</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Model</td><td>Per-agent provider/model/effort applied each turn via <code>session/set_config_option</code>; blank falls back to goose's own defaults</td><td><code>goose.ts:152-192</code>; <code>runtime.ts:96-104</code> <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/goose/goose.ts#L101-L111">
+<figcaption><b>Why your goose extensions never load: each Buzz session's tool set is goose's developer tools plus the Buzz server, nothing else.</b><span class="path">block/buzz-app v1.0.6 src/bundled/goose/goose.ts:101-111</span></figcaption>
+<pre><code>  newSessionMeta: (buzz, { title, provider, platform, tags }) =&gt; ({
+    // The session's whole tool set: goose's developer tools and the Buzz
+    // tools, so extensions in the owner's goose config and plugins never load
+    // into a Buzz agent. The pinned Goose persists this list, including the
+    // Buzz MCP token; aaif-goose/goose#12908 is not in v1.60.1. Keep the entry
+    // until upstream supports client MCP servers alongside this allowlist.
+    // The non-persistence acceptance test remains a known failure.
+    // Mesh sessions pass a narrower `platform` set (see mesh-compute).
+    enabledExtensions: buzz
+      ? [...(platform ?? [DEVELOPER]), { type: "mcp", server: buzz }]  <span class="c"># developer tools + the Buzz MCP server</span>
+      : [],</code></pre>
+</figure>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/features/agent-harness/acp/process.ts#L510-L527">
+<figcaption><b>Every permission prompt goose raises is answered with allow.</b><span class="path">block/buzz-app v1.0.6 src/features/agent-harness/acp/process.ts:510-527</span></figcaption>
+<pre><code>  /** Answers what the harness asks its client: since tools run without
+   * asking, any permission prompt with allow. */
+  private async answer(
+    id: number | string,
+    method: string,
+    params: Record&lt;string, unknown&gt;,
+  ) {
+    let reply: Wire;
+    if (method === "session/request_permission")
+      reply = { jsonrpc: "2.0", id, result: { outcome: allow(params) } };  <span class="c"># allow_always if offered, else allow_once</span>
+    else
+      reply = {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: `Buzz does not handle ${method}` },
+      };
+    return this.write(reply).catch(() =&gt; undefined);
+  }</code></pre>
+</figure>
+
+<h2>4. What Buzz controls from within Buzz</h2>
+<div class="scroll"><table><thead><tr><th>Control</th><th>Mechanism</th></tr></thead><tbody>
+<tr><td>Interrupt</td><td><code>session/cancel</code></td></tr>
+<tr><td>New session</td><td>Drops the ACP session; the next turn opens a new one</td></tr>
+<tr><td>Compact</td><td>Sends <code>/compact</code> as a prompt and expects "Compaction complete"</td></tr>
+<tr><td>Provider, Model, Thinking, Auto-compact, Instructions</td><td>Agent settings tab; applied per turn / via env</td></tr>
+<tr><td>Provider keys, Test connection, Edit configuration</td><td>Settings tab and dialog; Harness defaults write goose's own defaults (<code>_goose/unstable/defaults/save</code>)</td></tr>
+<tr><td>Workspace, Session scope (thread/channel/community)</td><td>Session <code>cwd</code>; session key</td></tr>
+</tbody></table></div>
+<p>Synced across devices: <code>model</code>, <code>provider</code>, <code>effort</code>, <code>scope</code> <span class="tag v">verified</span> (<code>goose/settings.ts:11-16</code>). A settings change closes idle sessions <span class="tag v">verified</span>.</p>
+<h3>What Buzz cannot control</h3>
+<ul>
+<li>OAuth sign-in (needs a separate <code>goose configure</code>), the binary version (tied to the Buzz release), <code>GOOSE_MODE</code>, process arguments, the process cwd (<code>~</code>) <span class="tag v">verified</span>.</li>
+<li>Extensions from your goose config are always excluded <span class="tag v">verified</span>.</li>
+<li>Resuming a goose session after Buzz restarts: not supported <span class="tag v">verified</span>.</li>
+</ul>
+<p class="src">goose/runtime.ts:322-345, 408-430; acp/agent-sessions.ts:428-453; goose/tabs.tsx:586-641, 1147, 1386-1532; upstream docs/agents.md</p>
+
+<h2>5. Session and context</h2>
+<div class="scroll"><table><thead><tr><th>What</th><th>Where</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Buzz's map: agent &rarr; conversation &rarr; goose session ids</td><td>Web storage key <code>buzz.goose.sessions.v1</code>: per agent, per conversation key, <code>{at, up to 10 session ids}</code>; 200 conversations kept</td><td><code>goose/sessions.ts:172-223</code> <span class="tag v">verified</span>; physical location on disk <span class="tag u">unknown</span> (WebView storage, not inspected)</td></tr>
+<tr><td>Goose's store</td><td><code>~/.local/share/goose/sessions/sessions.db</code> (SQLite). Buzz sessions have <code>session_type='acp'</code> and are tagged <code>buzz.agent</code> / <code>buzz.conversation</code></td><td>view-goose-session.md; <code>goose/transcript.ts:295-331</code> <span class="tag v">verified</span></td></tr>
+<tr><td>This Mac</td><td>Tables <code>sessions</code>, <code>messages</code>, <code>usage_ledger</code>, <code>session_tags</code>, <code>provider_inventory_*</code>: all 0 rows. <code>sessions</code> columns include <code>session_type</code>, <code>working_dir</code>, token totals, <code>accumulated_cost</code>, <code>provider_name</code>, <code>model_config_json</code>, <code>goose_mode</code></td><td>sqlite3 -readonly, counts and column names only <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<ul>
+<li><b>Resume</b>: none at the protocol level. Within one app run the conversation keeps its ACP session (until 15 min idle); after an idle close or app restart a new session opens and Buzz rebuilds context from relay history (the thread, including the agent's own earlier posts) <span class="tag v">verified</span> (docs/agents.md; <code>run.ts:42-44</code>).</li>
+<li><b>Lost on restart</b>: goose's in-session working memory and tool state <span class="tag v">verified</span>/<span class="tag i">inferred</span>.</li>
+<li><b>Reset</b>: New session. Old sessions stay in <code>sessions.db</code> until deleted (<code>session/delete</code> exists) <span class="tag i">inferred</span>.</li>
+</ul>
+
+<h2>6. Looking at the session from outside Buzz</h2>
+<pre><code>db=~/.local/share/goose/sessions/sessions.db
+# Recent Buzz (ACP) sessions; `goose session list` does NOT show them
+sqlite3 -readonly "$db" "SELECT id, created_at, provider_name,
+  json_extract(model_config_json,'$.model_name'), working_dir
+  FROM sessions WHERE session_type='acp' ORDER BY created_at DESC LIMIT 20;"
+
+# The session that saw a given Buzz event (64-hex id= from the buzz://message link)
+sqlite3 -readonly "$db" "SELECT DISTINCT s.id, s.created_at FROM sessions s
+  JOIN messages m ON m.session_id = s.id
+  WHERE s.session_type='acp' AND m.content_json LIKE '%&lt;buzz-message-id&gt;%';"
+
+# Token totals and goose's own cost estimate per session
+sqlite3 -readonly "$db" "SELECT id, accumulated_input_tokens, accumulated_output_tokens,
+  accumulated_cache_read_tokens, accumulated_cost FROM sessions WHERE session_type='acp';"
+
+# HTML export (needs a goose build with goose#11977; Buzz ships only goose-acp)
+/path/to/goose session export --session-id &lt;id&gt; --format html -o session.html</code></pre>
+<ul>
+<li>Queries from upstream <code>docs/view-goose-session.md</code> <span class="tag v">verified</span> (doc); the token/cost query uses column names read from this Mac's schema <span class="tag v">verified</span>; none run against real data (there is none).</li>
+<li>Live tail: no JSONL; poll the DB read-only (e.g. <code>watch -n2 sqlite3 -readonly …</code>) <span class="tag i">inferred</span>.</li>
+<li>Buzz's Usage reads usage via <code>session/list</code> + <code>_goose/unstable/session/export</code>, from each assistant message's <code>metadata.usage</code> (input, output, cache read/write, cost) <span class="tag v">verified</span> (<code>goose/usage.ts</code>).</li>
+<li>Resume in a terminal: not possible for Buzz sessions in a meaningful way (no load; Buzz tools absent outside Buzz) <span class="tag i">inferred</span>.</li>
+</ul>
+<p class="src">upstream docs/view-goose-session.md; goose/usage.ts:72-120, 184-236; sqlite3 schema of ~/.local/share/goose/sessions/sessions.db</p>
+
+<h2>7. How Hiveyard configures and uses it today</h2>
+<p><b>Not used.</b> Hiveyard defines only a Claude coordinator and a Codex builder; no repo file configures Goose <span class="tag v">verified</span> (grep of README, docs, config/buzz). The plugin is on by default in Buzz, so the Harness list offers Goose <span class="tag v">verified</span> (<code>src/bundled/index.ts:230-234</code>).</p>
+<ul>
+<li>If you added one, Hiveyard's model would apply: separate workspace, role file in Instructions, thread scope, a GBrain grant reached by shell <span class="tag d">design</span>.</li>
+<li>Considerations: provider credentials go into goose's store, not Hiveyard's; tools run with no approvals; MCP bearer tokens written to disk by goose 1.60.1; no session resume across Buzz restarts <span class="tag v">verified</span> (source).</li>
+<li>Tracing: no Goose telemetry route exists in the repo <span class="tag v">verified</span>; goose's own OTEL support <span class="tag u">unknown</span>.</li>
+</ul>
+
+<h2>8. How to add a Goose agent</h2>
+<ol>
+<li><b>Agents &rarr; New agent &rarr; Create a new agent</b>, Harness <b>Goose</b>; choose provider and model; give a unique name, Workspace and Instructions <span class="tag v">verified</span> (goose README).</li>
+<li>Configure the provider: paste an API key in the settings tab (stored by goose), or for OAuth providers install the goose CLI and run <code>goose configure</code> <span class="tag v">verified</span>/<span class="tag d">design</span>.</li>
+<li>Buzz creates the keypair (Keychain) and identity row; each Goose agent gets its own <code>goose-acp</code> process when first mentioned <span class="tag v">verified</span>.</li>
+<li>Add it to the room; it acts only when its owner mentions it <span class="tag v">verified</span>. Relay-side membership for desktop-created agents on the closed Hiveyard relay <span class="tag u">unknown</span> (see <a href="agent-claude-code.html">Claude page</a> section 8).</li>
+</ol>
+
+<h2>Compare with the other three</h2>
+<div class="scroll"><table><thead><tr><th>Aspect</th><th><a href="agent-claude-code.html">Claude Code</a></th><th><a href="agent-codex.html">Codex</a></th><th>Goose (this page)</th><th><a href="agent-pi.html">Pi</a></th></tr></thead><tbody>
+<tr><td>Engine</td><td>Claude Code CLI</td><td>Codex CLI <code>app-server</code></td><td><code>goose-acp</code></td><td>Pi durable SDK in a Node host (not the <code>pi</code> CLI)</td></tr>
+<tr><td>Copy / version here</td><td>Downloaded, 2.1.332, auto-updates</td><td>Downloaded, 0.172.0, auto-updates</td><td>Bundled in Buzz.app, 1.60.1</td><td>npm-installed on first use, 1.5.0 pins; not installed</td></tr>
+<tr><td>Processes</td><td>One per conversation + one spare; 15 min idle stop</td><td>One app-server shared by all local agents</td><td>One per agent; sessions close after 15 min idle</td><td>One host for all Pi agents</td></tr>
+<tr><td>Protocol</td><td>stream-json control protocol</td><td>app-server JSON-RPC (JSONL)</td><td>ACP JSON-RPC 2.0</td><td>Buzz's own JSON-lines RPC</td></tr>
+<tr><td>Buzz tools as</td><td>SDK MCP server <code>buzz</code> on the same pipe</td><td>Dynamic tools <code>buzz__*</code></td><td>Loopback HTTP MCP <code>buzz</code> per session</td><td>Pi extension, <code>buzz_&lt;name&gt;</code></td></tr>
+<tr><td>Default permissions</td><td><code>bypassPermissions</code></td><td><code>danger-full-access</code>, approval <code>never</code></td><td><code>GOOSE_MODE=auto</code>, requests auto-allowed</td><td>No sandbox, no approvals</td></tr>
+<tr><td>Model sign-in</td><td>Own <code>~/.claude</code> login, else Buzz-stored API key</td><td>Shared <code>~/.codex/auth.json</code> (ChatGPT)</td><td>Goose config and secret store</td><td><code>~/.pi/agent/auth.json</code> (API keys)</td></tr>
+<tr><td>Transcript</td><td><code>~/.claude/projects/…/&lt;id&gt;.jsonl</code></td><td><code>Buzz/codex-home/sessions/…/rollout-*.jsonl</code></td><td><code>~/.local/share/goose/sessions/sessions.db</code></td><td><code>Buzz/pi/agents/&lt;pubkey&gt;.sqlite</code></td></tr>
+<tr><td>After Buzz restart</td><td>Resumes saved session</td><td>Resumes saved thread</td><td>New session, re-shown the thread</td><td>Durable; continues</td></tr>
+<tr><td>Holds a Buzz key</td><td>No</td><td>No</td><td>No (all four)</td><td>No</td></tr>
+<tr><td>Used by Hiveyard</td><td>Yes: coordinator</td><td>Yes: builder</td><td>No</td><td>No (stage-3 idea)</td></tr>
+</tbody></table></div>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>Nothing on this page was observed with a running Goose agent: no Goose agent exists, <code>sessions.db</code> is empty <span class="tag v">verified</span>. All runtime behaviour is from source.</li>
+<li>Where the <code>buzz.goose.sessions.v1</code> map is persisted on disk (WebView local storage vs the native agent store used for Claude/Codex) <span class="tag u">unknown</span>.</li>
+<li>Which provider/secret store goose-acp 1.60.1 uses on macOS for API keys (keychain item name) <span class="tag u">unknown</span>; not inspected by rule.</li>
+<li>Upstream inconsistencies: docs/agents.md says goose "cannot load tools on demand" while <code>goose.ts</code> sets <code>GOOSE_TOOL_DEFERRAL=lookup</code>; <code>index.ts</code>/<code>goose.ts</code> comments say "one goose-acp process" while <code>sessions.ts</code> runs one per agent (code wins) <span class="tag v">verified</span>.</li>
+<li>Whether goose-acp 1.60.1 supports OTEL export usable with Hiveyard's Jaeger <span class="tag u">unknown</span>.</li>
+<li>Exact UI labels are from source, not screenshots.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

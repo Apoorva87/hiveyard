@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay &amp; infrastructure | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Relay &amp; infrastructure</h1>
+<p class="lede">The container layer: each relay-stack container and what it is for, how the <code>localhost</code> certificate is made and trusted, how the closed relay is bootstrapped, how Apple Container's VMs, networks and volumes behave here, and how to back up, inspect, reset and repair it.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note"><p><strong>Live snapshot used on this page (2026-11-27).</strong> Relay stack: five containers running since 2026-11-26 07:41&ndash;07:42 UTC. <code>hiveyard-agent-openclaw</code> running since 19:41 UTC on 11-27. <code>hiveyard-gbrain</code>, <code>hiveyard-jaeger</code>, their volumes and the <code>hiveyard-traces</code> network: absent. <code>./hiveyard status</code> agrees. <span class="tag v">verified</span></p></div>
+
+<h2>The relay stack at a glance</h2>
+<p>Five containers on the host-only network <code>hiveyard-buzz</code>, all created by <code>infra/apple-container/relay/relay.sh up</code>, all labelled <code>org.hiveyard.service=&lt;pg|redis|silo|relay|tls&gt;</code>. It follows Buzz's upstream compose bundle at commit <code>630922a9</code>. <span class="tag v">verified</span></p>
+<div class="scroll"><table><thead><tr><th>Container</th><th>Role in plain terms</th><th>Image (pinned by digest in <code>images.lock</code>)</th><th>IP here &middot; port</th><th>Volume &rarr; mount</th><th>Runs as</th></tr></thead><tbody>
+<tr><td><code>hiveyard-buzz-pg</code></td><td>The relay's database: events, channels, members.</td><td><code>docker.io/library/postgres@sha256:e5f8ac60…</code> (PostgreSQL 17.12)</td><td>192.168.128.2 &middot; 5432</td><td><code>hiveyard-buzz-pg</code> &rarr; <code>/var/lib/postgresql/data</code> (<code>PGDATA=…/pgdata</code>)</td><td>root (entrypoint drops to postgres <span class="tag i">inferred</span>)</td></tr>
+<tr><td><code>hiveyard-buzz-redis</code></td><td>Fast shared state and pub/sub for the relay; append-only file for persistence.</td><td><code>docker.io/library/redis@sha256:52d1ea8a…</code> (Redis 7.4.12)</td><td>192.168.128.3 &middot; 6379</td><td><code>hiveyard-buzz-redis</code> &rarr; <code>/data</code></td><td>root</td></tr>
+<tr><td><code>hiveyard-buzz-silo</code></td><td>S3-compatible object store for media uploads (bucket <code>buzz-media</code>). A MinIO-style server (its env uses <code>MINIO_*</code>).</td><td><code>docker.io/pgsty/silo@sha256:1ff329e4…</code></td><td>192.168.128.4 &middot; 9000 (web console <code>:9001</code> listening, not published)</td><td><code>hiveyard-buzz-silo</code> &rarr; <code>/data</code></td><td>root</td></tr>
+<tr><td><code>hiveyard-buzz-relay</code></td><td>The Buzz relay itself: Nostr WebSocket server, HTTP API, membership, git hosting.</td><td><code>ghcr.io/block/buzz@sha256:38a4f6d0…</code> (NIP-11 reports version 0.3.0)</td><td>192.168.128.7 &middot; 3000 (WS/HTTP), 8080 (readiness), 9102 (Prometheus <code>/metrics</code>, no auth)</td><td><code>hiveyard-buzz-git</code> &rarr; <code>/data/git</code></td><td><code>buzz:buzz</code>, workdir <code>/var/lib/buzz</code></td></tr>
+<tr><td><code>hiveyard-buzz-tls</code></td><td>Caddy: the only door. Terminates TLS for <code>localhost:8443</code> with its own local CA and proxies to the relay.</td><td><code>docker.io/library/caddy@sha256:9ee99810…</code> (Caddy v2.11.9)</td><td>192.168.128.8 &middot; 8443, published <code>127.0.0.1:8443</code> (tcp only; HTTP/3 also enabled on 8443/udp); admin API <code>localhost:2019</code> inside the VM only</td><td><code>hiveyard-buzz-tls-data</code> &rarr; <code>/data</code>; <code>hiveyard-buzz-tls-config</code> &rarr; <code>/config</code>; repo <code>Caddyfile</code> bind ro</td><td>root</td></tr>
+</tbody></table></div>
+<p>All five use Apple Container's defaults for size: 4 vCPU and 1 GiB each (<code>container system property</code>: <code>container.cpus = 4</code>, <code>memory = "1gb"</code>). None has <code>--read-only</code>, <code>--cap-drop</code> or <code>--init</code>. Observed use: pg 376 MiB, silo 252 MiB, Caddy 171 MiB, relay 165 MiB, redis 91 MiB. <span class="tag v">verified</span></p>
+<p class="src">container ls --all; container inspect (env names only, plus non-secret version/flag values); container stats --no-stream; infra/apple-container/relay/images.lock; relay.sh</p>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:125-131">
+<figcaption><b>Create the isolated network and the six named volumes the first time, and do nothing if they already exist.</b><span class="path">infra/apple-container/relay/relay.sh:125-131 (selected lines)</span></figcaption>
+<pre><code>    container network inspect "$net" &gt;/dev/null 2&gt;&amp;1 || container network create --internal "$net" <span class="c"># --internal = host-only network: the Mac and members can reach it, nothing can route out</span>
+...
+    for suffix in pg redis silo git tls-data tls-config; do
+        volume=$(name "$suffix")
+        container volume inspect "$volume" &gt;/dev/null 2&gt;&amp;1 || container volume create "$volume" <span class="c"># named ext4 disk image, kept across down/up</span>
+    done</code></pre>
+</figure>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:95-109">
+<figcaption><b>launch() is the one place that starts a service: reuse it, recreate it, or refuse, then run it with Hiveyard's labels on the host-only network.</b><span class="path">infra/apple-container/relay/relay.sh:95-109</span></figcaption>
+<pre><code>launch() {
+    local service=$1 expected=$2 id status
+    shift 2
+    id=$(name "$service")
+    status=$(owned_state "$service")
+    case "$status" in
+        running)
+            container inspect "$id" | jq -e --arg expected "$expected" '.[0].configuration.labels["org.hiveyard.upstream"] == $expected' &gt;/dev/null ||
+                die "$id has different upstream addresses. Run down, then up."
+            return ;; <span class="c"># healthy and same peers: leave it running</span>
+        stopped) container delete "$id" ;; <span class="c"># stopped: delete the definition, then run again</span>
+        absent) ;; <span class="c"># never seen: just run</span>
+        *) die "$id is $status. Inspect it before retrying." ;; <span class="c"># anything else: stop and say so</span>
+    esac
+    container run --detach --name "$id" --label "$label=$service" --label "org.hiveyard.upstream=$expected" --network "$net" --platform linux/arm64 "$@"</code></pre>
+</figure>
+<p><code>--detach</code> returns immediately; <code>--name</code> and the two <code>--label</code>s identify the container as Hiveyard's and record the peer IPs it was started against (<code>org.hiveyard.upstream</code>); <code>--network "$net"</code> puts it on <code>hiveyard-buzz</code> only; <code>--platform linux/arm64</code> selects the arm64 image. <span class="tag v">verified</span></p>
+
+<h3>Postgres (<code>pg</code>)</h3>
+<ul>
+<li>Env: <code>POSTGRES_USER=buzz</code>, <code>POSTGRES_DB=buzz</code>, <code>POSTGRES_PASSWORD</code> (from <code>relay.env</code>), <code>PGDATA=/var/lib/postgresql/data/pgdata</code>. <span class="tag v">verified</span></li>
+<li>Health check (script-side): <code>container exec hiveyard-buzz-pg pg_isready -U buzz -d buzz</code>, retried 90 &times; 2 s. <span class="tag v">verified</span></li>
+<li>Schema: created and migrated by the relay at start (<code>BUZZ_AUTO_MIGRATE=true</code>). <span class="tag v">verified</span> flag; behaviour <span class="tag i">inferred</span></li>
+</ul>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:132-133">
+<figcaption><b>Start Postgres on the relay network with its data directory on a named volume and the password taken from the environment.</b><span class="path">infra/apple-container/relay/relay.sh:132-133</span></figcaption>
+<pre><code>    launch pg local -e POSTGRES_USER=buzz -e POSTGRES_DB=buzz -e POSTGRES_PASSWORD \
+        -e PGDATA=/var/lib/postgresql/data/pgdata -v "$(name pg):/var/lib/postgresql/data" "$BUZZ_POSTGRES_IMAGE" <span class="c"># -v NAME:PATH: the named volume holds the database across container recreation</span></code></pre>
+</figure>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:112-142">
+<figcaption><b>Wait for a service by running a probe inside it every 2 seconds, up to 90 times, and give up with a pointer to its log.</b><span class="path">infra/apple-container/relay/relay.sh:112-120 and 140-142</span></figcaption>
+<pre><code>ready() {
+    local service=$1 count
+    shift
+    for ((count=0; count&lt;90; count++)); do
+        if container exec "$(name "$service")" "$@" &gt;/dev/null 2&gt;&amp;1; then return; fi <span class="c"># the probe runs inside the VM, so it needs no published port</span>
+        sleep 2 <span class="c"># 90 tries x 2 s = 180 s</span>
+    done
+    die "$service did not become ready. Use '$0 logs $service'." <span class="c"># the 180 s timeout message</span>
+}
+...
+    ready pg pg_isready -U buzz -d buzz <span class="c"># pg</span>
+    ready redis sh -ec 'test "$(REDISCLI_AUTH=$REDIS_PASSWORD redis-cli ping)" = PONG' <span class="c"># redis</span>
+    ready silo curl -fsS --max-time 3 http://127.0.0.1:9000/minio/health/live <span class="c"># silo</span></code></pre>
+</figure>
+<h3>Redis (<code>redis</code>)</h3>
+<ul>
+<li>Command: <code>/bin/sh -ec 'exec docker-entrypoint.sh redis-server --appendonly yes --requirepass "$REDIS_PASSWORD"'</code>. Env: <code>REDIS_PASSWORD</code>. <span class="tag v">verified</span></li>
+<li>Health check: <code>REDISCLI_AUTH=$REDIS_PASSWORD redis-cli ping</code> must print <code>PONG</code>. <span class="tag v">verified</span></li>
+</ul>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:134-135">
+<figcaption><b>Start Redis with append-only persistence and a password, by wrapping its own entrypoint in a shell so the password can be read from the environment.</b><span class="path">infra/apple-container/relay/relay.sh:134-135</span></figcaption>
+<pre><code>    launch redis local -e REDIS_PASSWORD -v "$(name redis):/data" --entrypoint /bin/sh "$BUZZ_REDIS_IMAGE" \
+        -ec 'exec /usr/local/bin/docker-entrypoint.sh redis-server --appendonly yes --requirepass "$REDIS_PASSWORD"' <span class="c"># --appendonly yes: keep the data on the volume; --requirepass: password from the env</span></code></pre>
+</figure>
+<h3>Silo (<code>silo</code>) and the bucket one-shot</h3>
+<ul>
+<li>Command: <code>server /data --console-address :9001</code>. Env: <code>MINIO_ROOT_USER</code>, <code>MINIO_ROOT_PASSWORD</code> (set from <code>BUZZ_S3_ACCESS_KEY</code>/<code>BUZZ_S3_SECRET_KEY</code>). <span class="tag v">verified</span></li>
+<li>Health check: <code>curl -fsS http://127.0.0.1:9000/minio/health/live</code> inside the container. <span class="tag v">verified</span></li>
+<li>After it is ready, a throwaway <code>pgsty/mc</code> container (<code>BUZZ_MC_IMAGE</code>) on <code>hiveyard-buzz</code> runs <code>mc mb --ignore-existing local/buzz-media</code> and <code>mc anonymous set none local/buzz-media</code>. <span class="tag v">verified</span></li>
+</ul>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:136-138">
+<figcaption><b>Start the S3-compatible store with its root user and password taken from the S3 keys.</b><span class="path">infra/apple-container/relay/relay.sh:136-138</span></figcaption>
+<pre><code>    export MINIO_ROOT_USER=$BUZZ_S3_ACCESS_KEY MINIO_ROOT_PASSWORD=$BUZZ_S3_SECRET_KEY
+    launch silo local -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD -v "$(name silo):/data" "$BUZZ_SILO_IMAGE" \
+        server /data --console-address :9001 <span class="c"># S3 API on :9000, web console on :9001 (neither published)</span></code></pre>
+</figure>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:147-151">
+<figcaption><b>Run a throwaway client on the same network once, to create the private media bucket.</b><span class="path">infra/apple-container/relay/relay.sh:147-151</span></figcaption>
+<pre><code>    container run --rm --network "$net" --platform linux/arm64 -e BUZZ_S3_ENDPOINT -e BUZZ_S3_ACCESS_KEY \
+        -e BUZZ_S3_SECRET_KEY --entrypoint /bin/sh "$BUZZ_MC_IMAGE" -euc '
+            mc alias set local "$BUZZ_S3_ENDPOINT" "$BUZZ_S3_ACCESS_KEY" "$BUZZ_S3_SECRET_KEY"
+            mc mb --ignore-existing local/buzz-media
+            mc anonymous set none local/buzz-media' <span class="c"># --rm: the container vanishes after it exits; the bucket stays on the volume</span></code></pre>
+</figure>
+<h3>Relay (<code>relay</code>)</h3>
+<p>Started only after pg, redis and silo are ready. A one-shot root container first runs <code>chown 1000:1000 /data/git</code> on the git volume when the relay is not already running (a fresh ext4 volume is root-owned). <span class="tag v">verified</span></p>
+<div class="scroll"><table><thead><tr><th>Setting (env)</th><th>Value</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>BUZZ_BIND_ADDR</code> / <code>BUZZ_HEALTH_PORT</code></td><td><code>0.0.0.0:3000</code> / <code>8080</code></td><td>Main listener / readiness listener inside the VM.</td></tr>
+<tr><td><code>DATABASE_URL</code>, <code>REDIS_URL</code>, <code>BUZZ_S3_ENDPOINT</code></td><td>built at <code>up</code> from the <em>current</em> pg/redis/silo IPs plus secrets</td><td>Why a dependency's new IP needs <code>down</code> then <code>up</code>.</td></tr>
+<tr><td><code>BUZZ_S3_BUCKET</code>, <code>BUZZ_S3_ADDRESSING_STYLE</code>, <code>BUZZ_S3_ACCESS_KEY</code>, <code>BUZZ_S3_SECRET_KEY</code></td><td><code>buzz-media</code>, <code>path</code>, secrets</td><td>Media storage in Silo.</td></tr>
+<tr><td><code>BUZZ_GIT_REPO_PATH</code>, <code>BUZZ_GIT_CONFORMANCE_PROBE</code>, <code>BUZZ_GIT_HOOK_HMAC_SECRET</code></td><td><code>/data/git</code>, <code>true</code>, secret</td><td>Relay-hosted git repositories.</td></tr>
+<tr><td><code>RELAY_OWNER_PUBKEY</code>, <code>BUZZ_RELAY_PRIVATE_KEY</code></td><td>owner's public key; relay signing key (secret)</td><td>Who owns the community; the relay's own identity.</td></tr>
+<tr><td><code>BUZZ_MULTI_COMMUNITY_RELAY</code></td><td><code>false</code></td><td>One community per relay.</td></tr>
+<tr><td><code>BUZZ_REQUIRE_AUTH_TOKEN</code>, <code>BUZZ_REQUIRE_RELAY_MEMBERSHIP</code></td><td><code>true</code>, <code>true</code></td><td>Closed relay: authenticated requests from listed members only.</td></tr>
+<tr><td><code>BUZZ_ALLOW_NIP_OA_AUTH</code></td><td><code>true</code></td><td>Accept owner-attested (NIP-OA) agent credentials. <span class="tag i">inferred</span> meaning</td></tr>
+<tr><td><code>BUZZ_PUSH_ENABLED</code></td><td><code>false</code></td><td>No mobile push.</td></tr>
+<tr><td><code>BUZZ_AUTO_MIGRATE</code></td><td><code>true</code></td><td>Run embedded DB migrations at start.</td></tr>
+<tr><td><code>RELAY_URL</code>, <code>BUZZ_MEDIA_BASE_URL</code>, <code>BUZZ_MEDIA_SERVER_DOMAIN</code>, <code>BUZZ_CORS_ORIGINS</code></td><td><code>wss://localhost:8443</code>, <code>https://localhost:8443/media</code>, <code>localhost</code>, <code>https://localhost:8443</code></td><td>Public names; all derive from <code>HIVEYARD_RELAY_HOST</code>.</td></tr>
+<tr><td><code>BUZZ_WEB_DIR</code>, <code>BUZZ_ADMIN_WEB_DIR</code></td><td><code>/srv/buzz/web</code>, <code>/srv/buzz/admin-web</code></td><td>From the image, not set by Hiveyard. <code>GET /admin</code> answered 404 here.</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:154-170">
+<figcaption><b>Prepare the git volume, build the database and cache URLs from the live IPs, then start the relay with its environment and wait for readiness.</b><span class="path">infra/apple-container/relay/relay.sh:154-170</span></figcaption>
+<pre><code>    if [[ $(owned_state relay) != running ]]; then
+        container run --rm --platform linux/arm64 --network "$net" --user 0:0 -v "$(name git):/data/git" \
+            --entrypoint chown "$BUZZ_RELAY_IMAGE" 1000:1000 /data/git <span class="c"># one-shot, as root: a fresh volume is root-owned, the relay runs as buzz</span>
+    fi
+    export DATABASE_URL="postgres://buzz:$POSTGRES_PASSWORD@$pg_ip:5432/buzz"
+    export REDIS_URL="redis://:$REDIS_PASSWORD@$redis_ip:6379" <span class="c"># the peer IPs are read back from container inspect at this moment</span>
+    local origin="https://$HIVEYARD_RELAY_HOST:8443"
+    launch relay "$pg_ip,$redis_ip,$silo_ip" -v "$(name git):/data/git" -e BUZZ_BIND_ADDR=0.0.0.0:3000 -e BUZZ_HEALTH_PORT=8080 \
+        -e DATABASE_URL -e REDIS_URL -e BUZZ_S3_ENDPOINT -e BUZZ_S3_ADDRESSING_STYLE=path \
+        -e BUZZ_S3_BUCKET=buzz-media -e BUZZ_S3_ACCESS_KEY -e BUZZ_S3_SECRET_KEY \
+        -e BUZZ_GIT_REPO_PATH=/data/git -e BUZZ_GIT_CONFORMANCE_PROBE=true -e BUZZ_AUTO_MIGRATE=true \
+        -e RELAY_OWNER_PUBKEY -e BUZZ_RELAY_PRIVATE_KEY -e BUZZ_GIT_HOOK_HMAC_SECRET \
+        -e BUZZ_MULTI_COMMUNITY_RELAY=false -e BUZZ_REQUIRE_AUTH_TOKEN=true -e BUZZ_REQUIRE_RELAY_MEMBERSHIP=true \
+        -e BUZZ_ALLOW_NIP_OA_AUTH=true -e BUZZ_PUSH_ENABLED=false -e "RELAY_URL=wss://$HIVEYARD_RELAY_HOST:8443" \
+        -e "BUZZ_MEDIA_BASE_URL=$origin/media" -e "BUZZ_MEDIA_SERVER_DOMAIN=$HIVEYARD_RELAY_HOST" \
+        -e "BUZZ_CORS_ORIGINS=$origin" "$BUZZ_RELAY_IMAGE" <span class="c"># launch's 2nd argument (line 161) is the three dependency IPs, kept as the upstream label</span>
+    ready relay curl -fsS --max-time 3 http://127.0.0.1:8080/_readiness <span class="c"># inside the VM; then Caddy is started</span></code></pre>
+</figure>
+<p>Health check: <code>curl -fsS http://127.0.0.1:8080/_readiness</code> inside the container, then the TLS <code>check</code> below. The public NIP-11 document (<code>GET https://localhost:8443/</code> with <code>Accept: application/nostr+json</code>) reports <code>auth_required: true</code>, <code>restricted_writes: true</code>, <code>requires_nip_fi: false</code>, and NIPs 1, 2, 10, 11, 16, 17, 23, 25, 29, 33, 38, 42, 43, 50, 56. <span class="tag v">verified</span></p>
+<h3>Caddy (<code>tls</code>)</h3>
+<figure class="snip src" data-src="infra/apple-container/relay/Caddyfile:1-9">
+<figcaption><b>The whole Caddy configuration: terminate TLS for one host name with Caddy's own CA and forward everything to the relay.</b><span class="path">infra/apple-container/relay/Caddyfile:1-9 (the whole file)</span></figcaption>
+<pre><code>{
+    auto_https disable_redirects <span class="c"># no HTTP-to-HTTPS redirect listener</span>
+    skip_install_trust <span class="c"># never try to install the CA anywhere</span>
+}
+
+https://{$HIVEYARD_RELAY_HOST}:8443 {
+    tls internal <span class="c"># Caddy's own local CA issues the certificate</span>
+    reverse_proxy {$BUZZ_UPSTREAM}:3000 <span class="c"># plain HTTP/WebSocket to the relay's IP (set at launch), port 3000</span>
+}</code></pre>
+</figure>
+<ul>
+<li>Env: <code>HIVEYARD_RELAY_HOST</code> (= <code>localhost</code>), <code>BUZZ_UPSTREAM</code> (relay IP at launch), <code>XDG_DATA_HOME=/data</code>, <code>XDG_CONFIG_HOME=/config</code>. Command: <code>caddy run --config /etc/caddy/Caddyfile --adapter caddyfile</code>. <span class="tag v">verified</span></li>
+<li>The <code>Caddyfile</code> is bind-mounted read-only from the checkout (virtiofs). Moving or deleting the checkout breaks the next Caddy start. <span class="tag i">inferred</span></li>
+<li>Health check: <code>test -s /data/caddy/pki/authorities/local/root.crt</code>, then the two-sided TLS check. <span class="tag v">verified</span></li>
+<li>Caddy's log shows "certificate renewed successfully" four times since 11-26: the <code>localhost</code> leaf is short-lived and renewed automatically by the local CA. <span class="tag v">verified</span> log; lifetime (Caddy default about 12 h) <span class="tag i">inferred</span></li>
+</ul>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:174-184">
+<figcaption><b>Start Caddy as the only published service, wait for its local CA to exist, and copy the public root certificate to the Mac.</b><span class="path">infra/apple-container/relay/relay.sh:174-184</span></figcaption>
+<pre><code>    launch tls "$BUZZ_UPSTREAM" -e HIVEYARD_RELAY_HOST -e BUZZ_UPSTREAM -p 127.0.0.1:8443:8443 \ <span class="c"># start Caddy; its upstream label is the relay's IP</span>
+        -v "$here/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$(name tls-data):/data" \
+        -v "$(name tls-config):/config" "$BUZZ_CADDY_IMAGE"
+    ready tls test -s /data/caddy/pki/authorities/local/root.crt <span class="c"># the CA is created on first start</span>
+    local cert
+    cert=$(mktemp "$state/.root.crt.XXXXXX")
+    container exec "$(name tls)" cat /data/caddy/pki/authorities/local/root.crt &gt; "$cert" <span class="c"># copies the PUBLIC cert only; the CA key stays in the volume</span>
+    # Linux's unprivileged smoke client only mounts this public certificate.
+    chmod 644 "$cert" <span class="c"># so the unprivileged Linux test client can mount it</span>
+    mv "$cert" "$state/root.crt"
+    check <span class="c"># then the two-sided TLS check</span></code></pre>
+</figure>
+<p><code>-p 127.0.0.1:8443:8443</code> publishes Caddy's TCP port on the Mac's loopback only; <code>-e HIVEYARD_RELAY_HOST -e BUZZ_UPSTREAM</code> feed the two placeholders of the Caddyfile; the read-only <code>-v</code> bind mounts the checkout's Caddyfile; <code>-v NAME:/data</code> and <code>-v NAME:/config</code> keep the CA, certificates and autosaved config across recreation. <span class="tag v">verified</span></p>
+<p class="src">infra/apple-container/relay/Caddyfile; relay.sh up/ready/check; container logs hiveyard-buzz-tls (message counts); curl NIP-11 with the exported CA</p>
+
+<h3>Restart behaviour</h3>
+<ul>
+<li>Apple Container 1.3.1 has no restart policy and no health-check flag (<code>container run --help</code> has neither). A crashed or rebooted service stays stopped until you run <code>./hiveyard up</code>. <span class="tag v">verified</span> help; reboot behaviour <span class="tag i">inferred</span></li>
+<li><code>relay.sh launch</code>, per service: <b>running</b> with the expected <code>org.hiveyard.upstream</code> label &rarr; kept; running with a different label &rarr; refuse ("different upstream addresses. Run down, then up."); <b>stopped</b> &rarr; <code>container delete</code> and run again; <b>absent</b> &rarr; run; any container of that name without Hiveyard's label &rarr; refuse ("foreign container"). <span class="tag v">verified</span></li>
+<li>Upstream labels on this Mac: pg/redis/silo <code>local</code>; relay <code>192.168.128.2,192.168.128.3,192.168.128.4</code>; tls <code>192.168.128.7</code>; OpenClaw <code>192.168.128.8</code> (Caddy). <span class="tag v">verified</span></li>
+<li><code>relay.sh down</code> stops <code>tls relay silo redis pg</code> in that order with <code>container stop --time 60</code>. <span class="tag v">verified</span></li>
+<li>Because a recreated container can get a new IP, the OpenClaw agent's forwarder target can go stale; <code>./hiveyard agent status</code> shows <code>TARGET stale</code>, fixed by <code>./hiveyard agent start openclaw</code> (or <code>up</code>). <span class="tag v">verified</span> code</li>
+</ul>
+
+<h2>TLS and trust</h2>
+<h3>How the <code>localhost</code> certificate is made</h3>
+<ol>
+<li>Caddy's <code>tls internal</code> creates a local CA in its data volume on first start ("Caddy Local Authority - 2026 ECC Root", valid 2026-11-26 to 2036-10-04 here) and issues a leaf for <code>localhost</code>. <span class="tag v">verified</span> (subject/dates of <code>root.crt</code>)</li>
+<li><code>relay.sh up</code> copies <code>/data/caddy/pki/authorities/local/root.crt</code> out of the container to <code>~/.local/state/hiveyard/relay/root.crt</code> (mode 0644 so Linux test clients can mount it) on every <code>up</code>. The CA's private key stays in volume <code>hiveyard-buzz-tls-data</code>. <span class="tag v">verified</span> copy; key location <span class="tag i">inferred</span> (Caddy layout)</li>
+<li><code>relay.sh check</code> proves the chain twice: from the Mac with <code>curl --cacert root.crt --resolve localhost:8443:127.0.0.1</code>, and from a disposable Linux container on <code>hiveyard-buzz</code> that mounts only <code>root.crt</code> and resolves <code>localhost</code> to Caddy's IP. <span class="tag v">verified</span></li>
+</ol>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:192-198">
+<figcaption><b>Prove the certificate chain twice: once from the Mac, once from a disposable Linux container that trusts only root.crt.</b><span class="path">infra/apple-container/relay/relay.sh:192-198</span></figcaption>
+<pre><code>    code=$(curl --noproxy '*' -fsS --max-time 8 --retry 4 --retry-connrefused --cacert "$state/root.crt" \
+        --resolve "$HIVEYARD_RELAY_HOST:8443:127.0.0.1" -o /dev/null -w '%{http_code}' "$url") <span class="c"># Mac side: --resolve forces localhost to 127.0.0.1</span>
+    [[ $code == 200 ]] || die "Mac readiness returned HTTP $code."
+    code=$(container run --rm --platform linux/arm64 --network "$net" --entrypoint curl \
+        -v "$state/root.crt:/tmp/hiveyard-root.crt:ro" "$BUZZ_RELAY_IMAGE" --noproxy '*' -fsS --max-time 8 \
+        --cacert /tmp/hiveyard-root.crt --resolve "$HIVEYARD_RELAY_HOST:8443:$tls_ip" \
+        -o /dev/null -w '%{http_code}' "$url") <span class="c"># Linux side: --resolve forces localhost to Caddy's IP on the host-only network</span></code></pre>
+</figure>
+<h3>Keychain trust</h3>
+<ul>
+<li><code>start.command</code> step 2 probes with <code>/usr/bin/nscurl</code> (Apple URLSession, login keychain). Result 0 = trusted; 60 = untrusted issuer (<code>NSURLErrorDomain -1202/-1203</code>); 1 = anything else. <span class="tag v">verified</span></li>
+<li>On 60 it offers trust only if the CA verifies the endpoint and its SHA-256 is not already in the login keychain, then runs <code>security add-trusted-cert -r trustRoot -p ssl -s localhost -k ~/Library/Keychains/login.keychain-db root.crt</code>: trusted as a root, for the SSL policy, for host <code>localhost</code> only. <span class="tag v">verified</span></li>
+<li>Live today: the native probe passes; <code>curl --cacert root.crt</code> gets HTTP 200; plain <code>curl</code> (its own CA bundle) fails with error 60. So macOS-native clients trust the relay and generic CLI tools do not. <span class="tag v">verified</span></li>
+<li>Buzz desktop: discovery uses native Rust HTTP with the OS verifier; the live connection uses WebKit's WebSocket. Both rely on this keychain trust. <span class="tag i">inferred</span> (config/buzz/README.md citing Buzz source)</li>
+</ul>
+<figure class="snip src" data-src="start.command:46-55">
+<figcaption><b>If macOS does not trust the relay CA, show its fingerprint, ask, and add it to the login keychain for this host name only.</b><span class="path">start.command:46-55</span></figcaption>
+<pre><code>if [[ $trust_status == 60 ]]; then <span class="c"># 60 = untrusted issuer (from relay_trust_probe)</span>
+    keychain="$HOME/Library/Keychains/login.keychain-db"
+    relay_trust_install_needed "$origin" "$state/root.crt" "$keychain" || exit 1
+    /usr/bin/openssl x509 -in "$state/root.crt" -noout -fingerprint -sha256 <span class="c"># show the fingerprint so you can compare it</span>
+    report ask trust "Trust this certificate for $host in your login keychain? [y/N]"
+    IFS= read -r trust
+    case "$trust" in
+        [yY]|[yY][eE][sS])
+            /usr/bin/security add-trusted-cert -r trustRoot -p ssl -s "$host" -k "$keychain" "$state/root.crt" <span class="c"># root trust, SSL policy, host localhost only</span>
+            relay_trust_probe "$origin" || { report fail trust 'macOS still cannot verify relay readiness. Inspect the hostname and login-keychain trust.'; exit 1; } ;;</code></pre>
+</figure>
+<figure class="snip src" data-src="config/buzz/relay-trust.sh:3-21">
+<figcaption><b>The trust probe asks macOS itself (nscurl uses the keychain), and maps the two untrusted-certificate errors to status 60.</b><span class="path">config/buzz/relay-trust.sh:3-4 and 21</span></figcaption>
+<pre><code>    /usr/bin/nscurl --ignore-location --max-time 8 --header 'Cache-Control: no-cache' \
+        --dump-header "$2" --output /dev/null "$1/_readiness" <span class="c"># calls &lt;origin&gt;/_readiness</span>
+...
+        case "$problem" in 'NSURLErrorDomain -1202'|'NSURLErrorDomain -1203') return 60 ;; esac <span class="c"># -1202 / -1203 = certificate not trusted</span></code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>See the trust difference: macOS-native probe passes, plain curl rejects the private CA, curl given the CA passes.</b><span class="path">run from the repo root, 2026-11-27; root.crt is the public certificate</span></figcaption>
+<pre><code>$ ( . config/buzz/relay-trust.sh &amp;&amp; relay_trust_probe https://localhost:8443; echo "exit=$?" )
+exit=0
+$ curl -s -o /dev/null https://localhost:8443/_readiness; echo "exit $?"
+exit 60
+$ curl -s --cacert ~/.local/state/hiveyard/relay/root.crt -o /dev/null -w '%{http_code}\n' https://localhost:8443/_readiness
+200</code></pre>
+</figure>
+<h3>Why everything uses <code>wss://localhost:8443</code></h3>
+<p>The certificate names only <code>HIVEYARD_RELAY_HOST</code>, which defaults to <code>localhost</code> and is fixed at <code>init</code>. Any client must connect to that name to pass hostname verification. On the Mac, <code>localhost:8443</code> is Apple Container's loopback publish to Caddy. Inside a container, <code>localhost</code> is the container's own loopback, so a client there needs either <code>--resolve</code> (the checks) or a forwarder (OpenClaw). A shared DNS name would need <code>HIVEYARD_RELAY_HOST</code> at init, DNS for host and workers, and trust in both; stage-1 agents refuse anything but <code>localhost</code>. <span class="tag v">verified</span></p>
+<h3>The forwarder for OpenClaw</h3>
+<p><code>/config/supervisor.mjs</code> (the container's main process, started under <code>--init</code>) listens on <code>127.0.0.1:8443</code> and <code>[::1]:8443</code> inside the agent VM and pipes each TCP connection to <code>$CADDY_IP:8443</code>, then starts the OpenClaw Gateway. TLS is not terminated there: the plugin validates Caddy's certificate for <code>localhost</code> using <code>NODE_EXTRA_CA_CERTS=/ca/root.crt</code>. <code>CADDY_IP</code> is read from <code>container inspect hiveyard-buzz-tls</code> at start and recorded as label <code>org.hiveyard.upstream</code>. Live: the log shows <code>supervisor: forwarding 127.0.0.1:8443 -&gt; 192.168.128.8:8443</code> and <code>Buzz connected to wss://localhost:8443 for 1 channel(s)</code>; <code>/proc/net/tcp</code> shows listeners on 127.0.0.1:8443 and :18789. <span class="tag v">verified</span> Details: <a href="openclaw-containment.html">OpenClaw container &amp; network</a>.</p>
+<figure class="snip src" data-src="agents/openclaw/supervisor.mjs:39-54">
+<figcaption><b>The whole forwarder: accept a connection on the VM's own loopback and pipe the raw bytes both ways to Caddy, so TLS stays end to end.</b><span class="path">agents/openclaw/supervisor.mjs:39-54 (selected lines)</span></figcaption>
+<pre><code>const forward = (client) =&gt; {
+  const upstream = net.connect(targetPort, target);
+  const done = () =&gt; { client.destroy(); upstream.destroy(); };
+  client.on('error', done);
+  upstream.on('error', done); // refused or reset: drop this client, stay up
+  client.on('close', done);
+  upstream.on('close', done);
+  client.pipe(upstream); <span class="c"># bytes in</span>
+  upstream.pipe(client); <span class="c"># bytes out; the forwarder never sees plaintext</span>
+};
+...
+const v4 = net.createServer(forward);
+v4.on('error', (e) =&gt; { child.kill('SIGTERM'); die(1, `cannot listen on 127.0.0.1:${listenPort}: ${e.code ?? e.message}`); });
+v4.listen(listenPort, '127.0.0.1', () =&gt; { <span class="c"># 127.0.0.1 inside the agent VM only</span>
+  console.log(`supervisor: forwarding 127.0.0.1:${listenPort} -&gt; ${target}:${targetPort}`);
+});</code></pre>
+</figure>
+<p class="src">relay.sh up/check; config/buzz/relay-trust.sh; start.command trust stage; checks/test_relay_trust.sh; agents/openclaw/supervisor.mjs; agents/openclaw/runspec.sh; live probes listed above</p>
+
+<h2>Owner bootstrap and membership</h2>
+<h3>Bootstrap (first <code>up</code>)</h3>
+<ol>
+<li><b>Fresh owner</b> (<code>NEW</code> &rarr; <code>relay.sh init-new</code>): downloads <code>nak</code> v0.22.3 (darwin-arm64, nodb) over HTTPS or uses <code>$HIVEYARD_NAK</code>; checks <code>NAK_SHA256</code>; generates a key into a private scratch dir; links it to <code>owner-key.txt</code> (refuses a symlink, wrong owner or mode other than 0600); derives the public key from stdin (never on argv); calls <code>init</code>. <span class="tag v">verified</span></li>
+<li><b>Existing owner</b> (<code>relay.sh init HEX</code>): takes the 64-hex public key from Buzz &rarr; Identity. No private key is stored on the Mac, which later blocks <code>agent add</code> at step 10. <span class="tag v">verified</span></li>
+<li><code>init</code> refuses a state dir inside the checkout and an existing <code>relay.env</code>; writes a draft with <code>umask 077</code> and installs it with a hard link (atomic, never overwrites); <code>test-init.sh</code> covers the draft cleanup. <span class="tag v">verified</span></li>
+<li>In Buzz: <b>Other options</b> &rarr; <code>https://localhost:8443</code> &rarr; <b>Use an existing key</b> &rarr; Browse to <code>owner-key.txt</code> (&#8984;&#8679;G to the hidden folder). <span class="tag v">verified</span> doc; done on this Mac per docs/acceptance.md</li>
+</ol>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:60-72">
+<figcaption><b>Create a fresh owner: verify the downloaded key tool, generate the key into a private scratch file, install it once, derive the public key and initialise the relay.</b><span class="path">infra/apple-container/relay/relay.sh:60-72 (selected lines)</span></figcaption>
+<pre><code>    digest=$(shasum -a 256 "$nak")
+    [[ ${digest%% *} == "$NAK_SHA256" ]] || die "Owner key utility checksum mismatch." <span class="c"># refuse a binary whose SHA-256 differs from the pin</span>
+...
+    if [[ ! -e $key ]]; then
+...
+        ln "$scratch/owner-key.txt" "$key" || die "Owner key already exists. Retry to use it." <span class="c"># hard link: atomic, never overwrites an existing owner key</span>
+...
+    owner=$("$nak" key public &lt; "$key" 2&gt;/dev/null) || die "Could not derive the owner public key." <span class="c"># the key goes in on stdin, never on the command line</span>
+    init "$owner" <span class="c"># writes relay.env with this owner</span></code></pre>
+</figure>
+<h3><code>relay.env</code>: where and what</h3>
+<p><code>${HIVEYARD_RELAY_STATE:-${XDG_STATE_HOME:-~/.local/state}/hiveyard/relay}/relay.env</code>, mode 0600, 624 bytes here. Keys (values never shown): <code>HIVEYARD_RELAY_HOST</code>, <code>RELAY_OWNER_PUBKEY</code>, <code>BUZZ_RELAY_PRIVATE_KEY</code>, <code>BUZZ_GIT_HOOK_HMAC_SECRET</code>, <code>POSTGRES_PASSWORD</code>, <code>REDIS_PASSWORD</code>, <code>BUZZ_S3_ACCESS_KEY</code>, <code>BUZZ_S3_SECRET_KEY</code>; each secret is <code>openssl rand -hex 32</code>. <code>relay.sh</code> <em>sources</em> it; <code>start.command</code> and <code>checks/status.sh</code> extract only the host with <code>sed</code>; <code>agents/*</code> parse only the host and owner key with a fixed-key reader and never source it. <span class="tag v">verified</span></p>
+<figure class="snip src" data-src="infra/apple-container/relay/relay.sh:36-44">
+<figcaption><b>How relay.env is made: six random 32-byte secrets are written to a private draft that is installed only if no relay.env exists yet.</b><span class="path">infra/apple-container/relay/relay.sh:36-44</span></figcaption>
+<pre><code>    {
+        echo "HIVEYARD_RELAY_HOST=$host"
+        echo "RELAY_OWNER_PUBKEY=$1"
+        for key in BUZZ_RELAY_PRIVATE_KEY BUZZ_GIT_HOOK_HMAC_SECRET POSTGRES_PASSWORD REDIS_PASSWORD BUZZ_S3_ACCESS_KEY BUZZ_S3_SECRET_KEY; do
+            value=$(openssl rand -hex 32) || return 1 <span class="c"># openssl rand -hex 32 = 64 hex characters</span>
+            echo "$key=$value"
+        done
+    } &gt; "$draft"
+    ln "$draft" "$state/relay.env" || die "Could not install relay.env. Existing credentials were retained." <span class="c"># hard link: fails rather than overwrite the existing credentials</span></code></pre>
+</figure>
+<div class="note warn"><p><strong>Secrets also live in container configs.</strong> <code>relay.sh</code> passes them with <code>-e NAME</code>, so the values are stored in each container's configuration and shown by <code>container inspect</code> to any process of your user. Filter with <code>jq</code> when inspecting, as <code>checks/status.sh</code> does. <span class="tag v">verified</span></p></div>
+<h3>Membership model (closed relay)</h3>
+<ul>
+<li>The owner is <code>RELAY_OWNER_PUBKEY</code>. Membership and authenticated requests are required. One community. <span class="tag v">verified</span> env</li>
+<li>Members are added from the host without any key: <code>container exec hiveyard-buzz-relay buzz-admin add-member --pubkey HEX</code> (role <code>member</code>); <code>list-members</code>, <code>remove-member --pubkey HEX</code>. This is how the OpenClaw bot was admitted. <span class="tag v">verified</span> (spike results, agents/admit.sh)</li>
+<li>Rooms (channels) and room roles are owner-signed operations: <code>buzz channels create --type stream --visibility private</code>, <code>buzz channels add-member --role bot</code>, using the Buzz CLI inside <code>.local/Buzz.app/Contents/Resources/bin/buzz</code>. <span class="tag v">verified</span></li>
+<li>Buzz-managed agents of the owner are admitted with an owner attestation rather than a <code>buzz-admin</code> entry. <span class="tag i">inferred</span> from <code>BUZZ_ALLOW_NIP_OA_AUTH=true</code> and docs/agents.md ("no authTag ... not a same-owner sibling"). See <a href="buzz-auth.html">Identity, keys &amp; auth</a>.</li>
+<li>Current member list on this relay: <span class="tag u">unknown</span> (needs <code>buzz-admin list-members</code>, not run for these docs).</li>
+</ul>
+<figure class="snip src" data-src="agents/admit.sh:272-425">
+<figcaption><b>Members are added from the Mac with no key at all: buzz-admin runs inside the relay container, and the script only adds the bot if it is not listed.</b><span class="path">agents/admit.sh:272-275 and 417-425</span></figcaption>
+<pre><code># admit_relay ARGS...: run buzz-admin inside the relay container (no key involved).
+admit_relay() {
+    local raw rc=0
+    raw=$(container exec "$ADMIT_RELAY_CONTAINER" buzz-admin "$@" 2&gt;&amp;1) || rc=$? <span class="c"># executed inside hiveyard-buzz-relay</span>
+...
+    rc=0; admit_relay list-members || rc=$?
+    if [[ $rc != 0 ]]; then admit_buzz_failed "buzz-admin list-members" "$rc"; return 2; fi
+    if printf '%s\n' "$ADMIT_OUT" | LC_ALL=C awk -v pk="$pk" '$1 == pk { found = 1 } END { exit !found }'; then <span class="c"># already listed? then nothing to do</span>
+        narrate_result pass "bot is already a relay member; nothing to do"
+    else
+        rc=0; admit_relay add-member --pubkey "$pk" || rc=$? <span class="c"># role member, no owner key involved</span>
+        if [[ $rc != 0 ]]; then admit_buzz_failed "buzz-admin add-member" "$rc"; return 2; fi
+        narrate_result pass "bot added to the relay member list (role member)"
+    fi</code></pre>
+</figure>
+<p class="src">relay.sh init/init_new/load_config; infra/apple-container/relay/README.md; docs/superpowers/specs/2026-11-26-contained-openclaw-agent-spike.md row 8; agents/admit.sh; ls -la of the state dir</p>
+
+<h2>GBrain and Jaeger at infrastructure level</h2>
+<p>Neither exists on this Mac today. What the scripts would create: <span class="tag v">verified</span> code, <span class="tag d">design</span> on this Mac</p>
+<div class="scroll"><table><thead><tr><th></th><th><code>hiveyard-gbrain</code></th><th><code>hiveyard-jaeger</code></th></tr></thead><tbody>
+<tr><td>Script</td><td><code>infra/apple-container/memory/service build|provision|start|stop|status|logs|backup|restore-check</code></td><td><code>observability/jaeger.sh start|stop|logs|inspect</code></td></tr>
+<tr><td>Image</td><td><code>hiveyard-gbrain:$GBRAIN_COMMIT</code>, built locally from the pinned commit with <code>BUN_IMAGE</code>; arm64 digest recorded in <code>~/.hiveyard/gbrain-COMMIT.arm64.digest</code> and checked before use</td><td><code>JAEGER_IMAGE</code> by digest (Jaeger 2.23.0), pulled on first start</td></tr>
+<tr><td>Network</td><td><code>default</code> (no <code>--network</code> flag)</td><td><code>hiveyard-traces</code>, created with <code>--internal</code> (host-only)</td></tr>
+<tr><td>Published</td><td><code>127.0.0.1:3131</code></td><td><code>127.0.0.1:4317</code> (OTLP gRPC), <code>:4318</code> (OTLP HTTP), <code>:16686</code> (UI/API)</td></tr>
+<tr><td>Volume</td><td><code>hiveyard-gbrain</code> &rarr; <code>/data</code> (PGLite; <code>GBRAIN_HOME=/data</code>)</td><td><code>hiveyard-jaeger-badger</code> &rarr; <code>/var/lib/jaeger</code> (chowned to 10001, 0700, by a Bun one-shot); config dir bind ro &rarr; <code>/etc/hiveyard</code></td></tr>
+<tr><td>Labels</td><td><code>io.hiveyard.service=hiveyard-gbrain</code></td><td><code>io.hiveyard.service</code>, <code>io.hiveyard.config-sha256</code></td></tr>
+<tr><td>Health</td><td><code>/health?deep=1</code> must say ok, deep, pglite, version 0.60.772.0 (from Mac and a Linux guest)</td><td><code>/api/v3/services</code> answers; <code>trace-smoke.py</code> span round trip</td></tr>
+<tr><td>Restart</td><td>stopped + same image and command &rarr; <code>container start</code>; changed &rarr; stop, delete, run (volume kept)</td><td>same, plus config hash</td></tr>
+</tbody></table></div>
+<p>Note the label namespace differs (<code>io.hiveyard.*</code> here, <code>org.hiveyard.*</code> for relay and agents). Both share <code>infra/apple-container/service-state.sh</code>, which refuses to act if another non-stopped container mounts the same volume or the inventory cannot be read. Details: <a href="gbrain.html">GBrain</a>, <a href="observability.html">Tracing</a>.</p>
+<div class="note bad"><p><strong>Port conflict on this Mac.</strong> <code>127.0.0.1:4318</code> is held by Docker Desktop for an unrelated container (<code>narad-api-1</code>). <code>jaeger.sh start</code> would very likely fail at <code>-p 127.0.0.1:4318:4318</code>, and Claude Code's exporter (<code>OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318</code>) would send spans to that program instead. Free the port before <code>up --full</code>. <span class="tag v">verified</span> listener (<code>netstat</code>, <code>docker ps</code>); failure <span class="tag i">inferred</span></p></div>
+<p class="src">infra/apple-container/memory/service; observability/jaeger.sh; observability/jaeger.yaml; infra/apple-container/service-state.sh; checks/worker-reachability.sh; checks/trace-smoke.py; netstat -anv -p tcp</p>
+
+<h2>Apple Container specifics that matter here</h2>
+<h3>One VM per container</h3>
+<ul>
+<li>Each container is a lightweight Linux VM run by its own <code>container-runtime-linux</code> process on the Mac; seven were running today. Kernel: Kata <code>vmlinux-6.18.35</code>; init image <code>ghcr.io/apple/containerization/vminit:0.42.0</code>. <span class="tag v">verified</span> <code>ps</code>, <code>container system property list</code></li>
+<li>Defaults: <code>container.cpus = 4</code>, <code>container.memory = 1gb</code>; builder: 2 CPU, 2 GiB, <code>rosetta = false</code> (set by <code>~/.config/container/config.toml</code>, written by the GBrain build's Rosetta fallback). <span class="tag v">verified</span></li>
+<li>A container sees itself as its own host: <code>localhost</code> is the VM's loopback; its hostname is the container name. <code>NoNewPrivs</code> cannot be set (the OpenClaw check reports it). <span class="tag v">verified</span></li>
+<li>Per-VM resources here: relay stack 4 vCPU / 1 GiB each; OpenClaw 2 / 4 GiB (using about 2.1 GiB); <code>buildkit</code> 2 / 2 GiB. <span class="tag v">verified</span></li>
+</ul>
+<h3>vmnet networks and addressing</h3>
+<div class="scroll"><table><thead><tr><th>Network</th><th>Mode</th><th>IPv4</th><th>Gateway / DNS</th><th>Created by</th><th>Members here</th></tr></thead><tbody>
+<tr><td><code>default</code></td><td><code>nat</code> (builtin)</td><td>192.168.64.0/24</td><td>192.168.64.1 (the Mac) for route and DNS</td><td>Apple Container</td><td>OpenClaw eth0 .31, buildkit .4, GBrain when running, unrelated <code>muster-*</code> when running</td></tr>
+<tr><td><code>hiveyard-buzz</code></td><td><code>hostOnly</code></td><td>192.168.128.0/24</td><td>192.168.128.1 (the Mac); no internet</td><td><code>relay.sh up</code> (<code>--internal</code>), 2026-11-26 07:41 UTC</td><td>pg .2, redis .3, silo .4, relay .7, tls .8, OpenClaw eth1 .24</td></tr>
+<tr><td><code>hiveyard-traces</code></td><td><code>hostOnly</code></td><td>allocated at creation</td><td>&mdash;</td><td><code>jaeger.sh start</code></td><td>absent here</td></tr>
+</tbody></table></div>
+<ul>
+<li>Plugin <code>container-network-vmnet</code>; MTU 1280 on every interface; each network also gets a random IPv6 ULA <code>/64</code>, which identifies the Mac (the repo's privacy test forbids committing one). <span class="tag v">verified</span></li>
+<li>Addresses are assigned dynamically and are not reused immediately (the latest OpenClaw got .24). Scripts always read them back with <code>container inspect … .status.networks[]</code>. <span class="tag v">verified</span> observed; allocation rule <span class="tag i">inferred</span></li>
+<li>Neither Hiveyard network is created with <code>--subnet</code>, yet <code>runspec.sh</code> only accepts a Caddy IP in <code>192.168.128.0/24</code>. <span class="tag i">inferred</span> risk on another Mac.</li>
+<li>With several <code>--network</code> flags the <b>first</b> one gets the default route and DNS; OpenClaw therefore lists <code>default</code> first. Inside the agent: default route via eth0 to 192.168.64.1, <code>nameserver 192.168.64.1</code>, eth1 only for 192.168.128.0/24. <span class="tag v">verified</span> spike row 5 and <code>/proc/net/route</code></li>
+<li>Host-only means "no route out", not "isolated": the Mac (gateway .1) and every container on the same network can reach each other. <span class="tag v">verified</span> OpenClaw check rows <code>relay-net</code>, <code>peers</code></li>
+</ul>
+<h3>Volumes</h3>
+<ul>
+<li>A named volume is an ext4 disk image at <code>~/Library/Application Support/com.apple.container/volumes/NAME/volume.img</code>, declared 512 GiB (<code>sizeInBytes 549755813888</code>), sparse. On disk now: pg 139 MB, silo 143 MB, redis 75 MB, git/tls-data/tls-config 66 MB each, OpenClaw state 754 MB. <span class="tag v">verified</span></li>
+<li><b>Single attach:</b> a volume can be attached to only one <em>running</em> container (<code>VZErrorDomain Code=2</code>). This is why one-shots run before the service starts and why <code>agent start</code> removes the old container first. <span class="tag v">verified</span> spike row 6</li>
+<li>A fresh volume is root-owned: Hiveyard uses root one-shots to <code>chown</code> (relay git &rarr; 1000, Jaeger &rarr; 10001, OpenClaw &rarr; 1000). <span class="tag v">verified</span></li>
+<li>Bind mounts are virtiofs; read-only ones show <code>options: ["ro"]</code> in <code>container inspect</code>. Volume mounts here use cache <code>on</code> and <code>fsync</code> sync. <span class="tag v">verified</span></li>
+<li>Volume files are readable by any process of your user and are included in Time Machine unless excluded. <span class="tag v">verified</span> docs/agents.md</li>
+</ul>
+<figure class="snip live" data-src="live">
+<figcaption><b>See how much real disk each relay volume uses (the images are 512 GiB sparse files).</b><span class="path">run from anywhere; sizes as of 2026-11-27; home prefix trimmed with sed</span></figcaption>
+<pre><code>$ for v in pg redis silo git tls-data tls-config; do du -sh "$HOME/Library/Application Support/com.apple.container/volumes/hiveyard-buzz-$v/volume.img" | sed "s#\t.*/volumes/# #"; done
+139M hiveyard-buzz-pg/volume.img
+ 76M hiveyard-buzz-redis/volume.img
+145M hiveyard-buzz-silo/volume.img
+ 66M hiveyard-buzz-git/volume.img
+ 66M hiveyard-buzz-tls-data/volume.img
+ 66M hiveyard-buzz-tls-config/volume.img</code></pre>
+</figure>
+<h3>Published ports</h3>
+<p>Only Caddy publishes today: <code>127.0.0.1:8443 &rarr; 8443/tcp</code>, held on the Mac by a <code>container-runtime-linux</code> process. GBrain and Jaeger would publish on 127.0.0.1 as well. Nothing in Hiveyard publishes on a non-loopback address, and the OpenClaw container publishes nothing. <span class="tag v">verified</span></p>
+<h3>Commands to inspect (all read-only, checked against <code>container --help</code> 1.3.1)</h3>
+<pre><code>container system status                     # apiserver running? appRoot, version
+container system property list              # defaults: cpus, memory, kernel, builder rosetta
+container system df                         # image / container / volume disk use
+container system logs                       # logs of the container services themselves
+container ls --all [--format json]          # every container incl. stopped (plain ls = running only)
+container inspect NAME | jq 'del(.[0].configuration.initProcess.environment)'   # never print env
+container logs [-n N] [-f] [--boot] NAME    # stdio log, or the VM boot log
+container stats --no-stream [--format json] [NAME...]
+container network ls ; container network inspect hiveyard-buzz
+container volume ls  ; container volume inspect hiveyard-buzz-pg
+container image ls   ; container image inspect REF
+./hiveyard status ; infra/apple-container/relay/relay.sh status</code></pre>
+<figure class="snip live" data-src="live">
+<figcaption><b>Show a container's networks, published ports and mounts without printing its environment (which holds the relay secrets).</b><span class="path">run from anywhere; output as of 2026-11-27; the jq filter selects only these fields</span></figcaption>
+<pre><code>$ container inspect hiveyard-buzz-tls | jq -r '.[0] | "nets:  \(.status.networks|map(.network)|join(","))", "ports: \(.configuration.publishedPorts|map("\(.hostAddress):\(.hostPort)-&gt;\(.containerPort)/\(.proto)")|join(","))", (.configuration.mounts[] | "mount: \(.source|split("/")|.[-2:]|join("/")) -&gt; \(.destination) \(.options|join(","))")'
+nets:  hiveyard-buzz
+ports: 127.0.0.1:8443-&gt;8443/tcp
+mount: relay/Caddyfile -&gt; /etc/caddy/Caddyfile ro
+mount: hiveyard-buzz-tls-data/volume.img -&gt; /data 
+mount: hiveyard-buzz-tls-config/volume.img -&gt; /config </code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>List the networks and the named volumes that exist.</b><span class="path">run from anywhere; output as of 2026-11-27</span></figcaption>
+<pre><code>$ container network ls
+NETWORK        SUBNET
+default        192.168.64.0/24
+hiveyard-buzz  192.168.128.0/24
+$ container volume ls
+NAME                      TYPE   DRIVER  OPTIONS
+muster_postgres-data      named  local   
+hiveyard-buzz-silo        named  local   
+muster_restate-data       named  local   
+hiveyard-buzz-redis       named  local   
+hiveyard-buzz-git         named  local   
+hiveyard-buzz-pg          named  local   
+hiveyard-buzz-tls-config  named  local   
+hiveyard-buzz-tls-data    named  local   
+hiveyard-openclaw-state   named  local   </code></pre>
+</figure>
+<p class="src">container --help, run --help, logs --help, stats --help, network create --help, volume --help; container system status/property list/df; container network/volume inspect; du of volume dirs; docs/superpowers/specs/2026-11-26-contained-openclaw-agent-spike.md</p>
+
+<h2>Backup, restore, reset, teardown</h2>
+<h3>Backup</h3>
+<div class="scroll"><table><thead><tr><th>What</th><th>Tooling</th><th>Status</th></tr></thead><tbody>
+<tr><td>Relay stack</td><td>None in the repo. The relay README says a recoverable backup must cover, together: Postgres DB, Redis persistence, the full Silo bucket, git data, both Caddy volumes, and the operator files (<code>relay.env</code>, owner key). A cold copy of the six <code>volume.img</code> files after <code>relay.sh down</code> plus the state dir is the obvious route.</td><td>checklist <span class="tag v">verified</span>; cold-copy method <span class="tag d">design</span>, untested</td></tr>
+<tr><td>GBrain</td><td><code>service stop; service backup</code> writes <code>~/.hiveyard/backups/gbrain/hiveyard-UTC-UUID.gbrain-backup</code>; <code>service restore-check ARCHIVE RUN_ID</code> restores into a throwaway container and checks fixtures</td><td>script <span class="tag v">verified</span>; tested in isolation only (docs/acceptance.md)</td></tr>
+<tr><td>Jaeger</td><td>none; spans expire after 168 h</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>OpenClaw</td><td>none; state is one volume plus <code>~/.hiveyard/agents/openclaw</code></td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Owner key, <code>relay.env</code></td><td>copy the state dir to protected storage</td><td>advice in README</td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="infra/apple-container/memory/service:143-150">
+<figcaption><b>The only backup command the repo provides: a throwaway container writes a GBrain archive to the private backups folder while the service is stopped.</b><span class="path">infra/apple-container/memory/service:143-150</span></figcaption>
+<pre><code>backup)
+    stopped <span class="c"># refuses to run while the service is running</span>
+    container volume inspect "$name" &gt;/dev/null
+    mkdir -p "$backup_dir"
+    file="hiveyard-$(date -u +%Y%m%dT%H%M%SZ)-$(uuidgen).gbrain-backup" <span class="c"># timestamp plus a UUID in the file name</span>
+    container run --rm "${base[@]}" "${state[@]}" -v "$backup_dir:/backup" "$image" "${gb[@]}" \
+        backup create --output "/backup/$file" --json
+    echo "$backup_dir/$file" <span class="c"># prints where the archive is</span></code></pre>
+</figure>
+<h3>Restore</h3>
+<p>Relay: no procedure in the repo <span class="tag u">unknown</span>; restoring volume files requires the matching <code>relay.env</code> (passwords, relay key) <span class="tag i">inferred</span>. GBrain: <code>gbrain backup restore ARCHIVE --into NEW_ROOT</code> into a separate volume, then fresh grants (archived credentials are revoked on restore), per <code>docs/memory.md</code>. <span class="tag v">verified</span> doc</p>
+<h3>Reset (keep the installation, drop data)</h3>
+<p>Not scripted. Deleting one relay volume while the stack is down gives an empty store at the next <code>up</code> (a new Postgres initialises with the password from <code>relay.env</code>) <span class="tag i">inferred</span>. Deleting <code>hiveyard-buzz-tls-data</code> creates a new CA: redo keychain trust and rerun <code>./hiveyard agent add openclaw</code> to refresh its CA copy <span class="tag i">inferred</span>. To clean the agent: <code>./hiveyard agent remove openclaw --purge</code>. <span class="tag v">verified</span></p>
+<h3>Teardown (from <code>infra/apple-container/relay/README.md</code>)</h3>
+<pre><code>./stop.command                     # or ./hiveyard down (also stops agents)
+./hiveyard agent remove openclaw --purge
+container exec hiveyard-buzz-relay buzz-admin remove-member --pubkey BOT_HEX   # before deleting the relay
+container delete hiveyard-buzz-tls hiveyard-buzz-relay hiveyard-buzz-silo hiveyard-buzz-redis hiveyard-buzz-pg
+container delete hiveyard-gbrain ; container delete hiveyard-jaeger            # if they exist
+container volume delete hiveyard-buzz-pg hiveyard-buzz-redis hiveyard-buzz-silo hiveyard-buzz-git hiveyard-buzz-tls-data hiveyard-buzz-tls-config
+container volume delete hiveyard-gbrain hiveyard-jaeger-badger                 # if they exist
+container network delete hiveyard-buzz ; container network delete hiveyard-traces
+openssl x509 -in ~/.local/state/hiveyard/relay/root.crt -noout -fingerprint -sha256
+security delete-certificate -t -Z VERIFIED_SHA256_NO_COLONS ~/Library/Keychains/login.keychain-db</code></pre>
+<figure class="snip src" data-src="infra/apple-container/relay/README.md:66-91">
+<figcaption><b>The runbook's own retire-everything commands, verbatim (they delete data permanently; the page's list above adds the stop and agent steps).</b><span class="path">infra/apple-container/relay/README.md:66-91 (selected lines)</span></figcaption>
+<pre><code>   container delete hiveyard-buzz-tls hiveyard-buzz-relay hiveyard-buzz-silo hiveyard-buzz-redis hiveyard-buzz-pg
+   container delete hiveyard-gbrain
+   container delete hiveyard-jaeger
+...
+   container volume delete hiveyard-buzz-pg hiveyard-buzz-redis hiveyard-buzz-silo hiveyard-buzz-git hiveyard-buzz-tls-data hiveyard-buzz-tls-config
+   container volume delete hiveyard-gbrain
+   container volume delete hiveyard-jaeger-badger
+   container network delete hiveyard-buzz
+   container network delete hiveyard-traces
+...
+   security delete-certificate -t -Z YOUR_VERIFIED_SHA256 "$HOME/Library/Keychains/login.keychain-db"</code></pre>
+</figure>
+<p>Then decide about <code>~/.local/state/hiveyard/relay</code> (owner key!), <code>~/.hiveyard</code>, the Buzz profile and <code>.local/Buzz.app</code>. Hiveyard never touches the unrelated <code>buildkit</code> or <code>muster-*</code> containers. <span class="tag v">verified</span> doc</p>
+<p class="src">infra/apple-container/relay/README.md; infra/apple-container/memory/service; docs/memory.md; observability/jaeger.yaml; agents/agent cmd_remove</p>
+
+<h2>Logs and where to find them</h2>
+<div class="scroll"><table><thead><tr><th>Source</th><th>Command or path</th><th>Notes</th></tr></thead><tbody>
+<tr><td>Relay stack</td><td><code>infra/apple-container/relay/relay.sh logs {pg|redis|silo|relay|tls}</code></td><td>= <code>container logs</code> after an ownership check. Relay log is JSON lines (<code>buzz_process_lifecycle</code> events); 7,859 lines here. Lost when the next <code>up</code> deletes the stopped container.</td></tr>
+<tr><td>GBrain</td><td><code>infra/apple-container/memory/service logs</code>; build log <code>~/.hiveyard/gbrain-build.XXXXXX</code></td><td>absent here</td></tr>
+<tr><td>Jaeger</td><td><code>observability/jaeger.sh logs</code></td><td>absent here</td></tr>
+<tr><td>OpenClaw</td><td><code>./hiveyard agent logs openclaw [-f] [-n N]</code>; <code>~/.hiveyard/agents/openclaw/setup.log</code>, <code>desktop-build.log</code></td><td>log output is stripped of terminal escapes; may contain your account identifier</td></tr>
+<tr><td>VM boot</td><td><code>container logs --boot NAME</code></td><td>kernel/init log</td></tr>
+<tr><td>Apple Container services</td><td><code>container system logs</code></td><td><code>logRoot</code> is empty in <code>system status</code>; logs go to the unified log <span class="tag i">inferred</span></td></tr>
+<tr><td>Buzz desktop, harness transcripts</td><td><code>~/Library/Application Support/Buzz/codex-home/sessions</code>; <code>~/.claude/projects</code></td><td>see <a href="observability.html">Tracing</a></td></tr>
+<tr><td>Script output</td><td>stderr only, one line per status (<code>pass fail gap step wait ask warn</code>); stdout carries data</td><td><code>checks/output.sh</code>, <code>checks/output.py</code></td></tr>
+</tbody></table></div>
+
+<h2>Troubleshooting</h2>
+<div class="scroll"><table><thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead><tbody>
+<tr><td><code>Could not list Apple Containers. Shutdown was not attempted.</code> or doctor fails "system is running"</td><td>Apple Container services down</td><td><code>container system start</code></td></tr>
+<tr><td><code>Expected a host-only network named hiveyard-buzz.</code></td><td>a network of that name exists in another mode</td><td>inspect it; delete only if it is yours and unused</td></tr>
+<tr><td><code>foreign container uses hiveyard-buzz-X</code></td><td>same-name container without Hiveyard's label</td><td>rename or remove the other container</td></tr>
+<tr><td><code>hiveyard-buzz-X has different upstream addresses. Run down, then up.</code></td><td>a dependency was recreated with a new IP while the dependent kept running</td><td><code>relay.sh down; relay.sh up</code> (or <code>./hiveyard down; ./hiveyard up</code>)</td></tr>
+<tr><td><code>X did not become ready. Use 'relay.sh logs X'.</code></td><td>180 s readiness timeout</td><td>read that service's log</td></tr>
+<tr><td><code>Mac readiness returned HTTP …</code> / <code>Linux client readiness returned HTTP …</code></td><td>relay not ready behind Caddy, or wrong CA</td><td><code>relay.sh logs relay</code>, <code>relay.sh logs tls</code>, rerun <code>relay.sh check</code></td></tr>
+<tr><td>Buzz: "Couldn't find community" / "Could not reach the relay"</td><td>CA not trusted for <code>localhost</code> in the login keychain, or relay down</td><td><code>( . config/buzz/relay-trust.sh &amp;&amp; relay_trust_probe https://localhost:8443 )</code>; rerun <code>./start.command --core</code></td></tr>
+<tr><td><code>Cannot inspect the login keychain…</code> / <code>macOS still cannot verify relay readiness</code></td><td>not in the owner's unlocked GUI session; hostname mismatch</td><td>run from Terminal.app in the owner's login</td></tr>
+<tr><td><code>The configured CA is already in the login keychain.</code></td><td>CA present but trust settings wrong</td><td>Keychain Access: check SSL trust for <code>localhost</code></td></tr>
+<tr><td>curl error 60 on <code>https://localhost:8443</code></td><td>curl uses its own CA bundle</td><td>add <code>--cacert ~/.local/state/hiveyard/relay/root.crt</code></td></tr>
+<tr><td><code>Existing relay.env retained.</code></td><td><code>init</code> run twice</td><td>expected; delete only to re-bootstrap from scratch</td></tr>
+<tr><td><code>Owner key utility checksum mismatch.</code></td><td>wrong <code>nak</code> binary</td><td>use the pinned release asset</td></tr>
+<tr><td>GBrain: <code>Rosetta is not installed</code></td><td>BuildKit default</td><td>accept the prompt (writes <code>[build] rosetta = false</code>)</td></tr>
+<tr><td>GBrain: <code>Missing image digest</code> / <code>image differs from the recorded build</code></td><td>no or different local build</td><td><code>service build</code>; inspect before reuse</td></tr>
+<tr><td>GBrain: <code>Run memory/service provision first</code>; <code>another container is using volume</code>; <code>Run … stop first</code></td><td>not provisioned; volume attached elsewhere; backup/provision while running</td><td>as the message says</td></tr>
+<tr><td>Jaeger publish error on 4318 (expected here)</td><td>port held by another program</td><td>stop that program first</td></tr>
+<tr><td>OpenClaw: <code>TARGET stale</code>, agent silent after relay restart</td><td>Caddy IP changed</td><td><code>./hiveyard agent start openclaw</code></td></tr>
+<tr><td>OpenClaw: <code>CADDY_IP is outside 192.168.128.0/24</code></td><td><code>hiveyard-buzz</code> got another subnet</td><td>no supported fix in stage 1 <span class="tag i">inferred</span></td></tr>
+<tr><td><code>./hiveyard up</code> exits non-zero after the relay is up</td><td>an agent failed to start, or trust was declined</td><td>read the agent lines; <code>./hiveyard agent start NAME</code></td></tr>
+</tbody></table></div>
+<p class="src">relay.sh; start.command; stop.command; config/buzz/relay-trust.sh; config/buzz/README.md; infra/apple-container/memory/service; agents/openclaw/runspec.sh; docs/agents.md troubleshooting</p>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>Relay backup and restore have no script and were never exercised; whether a cold <code>volume.img</code> copy is consistent was not tested.</li>
+<li>Exact admission path for Buzz-managed agents (NIP-OA) and the live member list: <span class="tag u">unknown</span>; <code>container exec hiveyard-buzz-relay buzz-admin list-members</code> would settle the latter.</li>
+<li>Caddy leaf lifetime and the CA key path are from Caddy's defaults, not read from the volume.</li>
+<li>Behaviour after a Mac reboot (containers stopped, <code>up</code> recreates them) is inferred from code, not observed.</li>
+<li>GBrain and Jaeger never ran here; the 4318 conflict is the first thing <code>up --full</code> would hit.</li>
+<li>What the <code>cpuOverhead: 1</code> field in <code>configuration.resources</code> means: <span class="tag u">unknown</span>.</li>
+<li>Silo's console port 9001 does listen (log "WebUI: http://192.168.128.4:9001"; HTTP 200 from the OpenClaw container). Resolved; see <a href="ports-flows.html">Ports, flows &amp; exports</a>.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

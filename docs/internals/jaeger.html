@@ -1,0 +1,688 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jaeger: what it gives you | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Jaeger: what it gives you</h1>
+<p class="lede">What Jaeger is, exactly what Hiveyard pins and would run, why it is not running on this Mac, what each agent and service can really send to it, how to view traces in the UI and over HTTP once it runs, what it would actually buy this project, and a line-by-line review of the repo's tracing docs. State observed on this Mac on 2026-11-27. Nothing was deployed for this page.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note bad"><p><strong>Short answers.</strong></p>
+<ul>
+<li><b>Is it getting us anything today?</b> No. <code>hiveyard-jaeger</code>, its network <code>hiveyard-traces</code>, its volume and its image are all absent. No runtime exports anything: Buzz and its managed <code>claude</code> and <code>codex</code> processes carry no telemetry variables, <code>~/.codex/config.toml</code> has no <code>[otel]</code>, and OpenClaw's config has <code>diagnostics: null</code>. The OTLP/HTTP port <code>127.0.0.1:4318</code> belongs to Narad's Docker container <code>narad-api-1</code>. <span class="tag v">verified</span></li>
+<li><b>Do we have the right docs?</b> Partly. The launcher, config and smoke-check descriptions match the code. The docs fall short on four things. They state tracing as if it runs ("Agents send OTLP traces to Jaeger"). They give no viewing instructions. They do not cover port conflicts. And they do not say what identity data the spans carry. See <a href="#review">the review</a>.</li>
+<li><b>What would it be good for?</b> Mainly a timeline of each Claude or Codex turn: which tools ran, how long each took, model latency, retries and per-request tokens. It also gives a join key from a transcript line to its spans for the evidence record. It will not total tokens or cost, and it will not stitch a cross-agent handoff into one trace without extra work. See <a href="#uses">ranked uses</a>.</li>
+<li><b>How do I view the telemetry?</b> Today: from the transcripts and databases on <a href="observability.html">Tracing, tokens &amp; agent-to-agent</a>. Once Jaeger is up: <a href="#view">the UI and API steps below</a>, and the <a href="#first-traces">first-traces walk-through</a>.</li>
+</ul></div>
+
+<div class="scroll"><table><thead><tr><th>Owner question</th><th>Short answer</th><th>Section</th></tr></thead><tbody>
+<tr><td>What is Jaeger, in plain terms?</td><td>A trace store with a UI. It keeps spans (timed steps of one request or turn). It does not keep metrics, logs or chat.</td><td><a href="#plain-terms">1</a></td></tr>
+<tr><td>What exactly does Hiveyard pin?</td><td>Jaeger 2.23.0 arm64, Badger storage on a named volume, a 168 h span TTL, a traces-only pipeline, loopback ports 4317, 4318 and 16686, and no auth</td><td><a href="#pinned">1</a></td></tr>
+<tr><td>Why is it not running, and what would fail?</td><td>It was never started. Starting it now would fail on the 4318 bind.</td><td><a href="#port-4318">1</a></td></tr>
+<tr><td>What does each agent send?</td><td>Claude traces carry tokens per request. Codex traces carry tokens per turn (per its source). OpenClaw and the relay can export too but are not wired. Buzz desktop exports metrics only.</td><td><a href="#sources">2</a></td></tr>
+<tr><td>How do I look at traces?</td><td>The UI at <code>http://127.0.0.1:16686</code>, or <code>curl</code> on <code>/api/v3/*</code> and <code>/api/traces/{id}</code></td><td><a href="#view">3</a></td></tr>
+<tr><td>What would it get us?</td><td>A ranked list of 8 uses, each with what it needs and where it stops</td><td><a href="#uses">4</a></td></tr>
+<tr><td>Are the repo docs right?</td><td>15 findings, with replacement text</td><td><a href="#review">5</a></td></tr>
+<tr><td>What do I do on day one?</td><td>A 12-step walk-through with expected output</td><td><a href="#first-traces">6</a></td></tr>
+</tbody></table></div>
+<p>Related: <a href="observability.html">Tracing, tokens &amp; agent-to-agent</a> (token recipes from transcripts) &middot; <a href="ports-flows.html">Ports, flows &amp; exports</a> (all port details) &middot; <a href="agent-claude-code.html">Claude Code</a> &middot; <a href="agent-codex.html">Codex</a> &middot; <a href="openclaw-containment.html">OpenClaw containment</a> &middot; <a href="infrastructure.html">relay &amp; infrastructure</a>.</p>
+
+<h2 id="lightest-path">0. The lightest path, verified on 2026-11-27</h2>
+<div class="note ok"><p><strong>Result.</strong> A throwaway Jaeger container, started from the repo's own pinned image and <code>observability/jaeger.yaml</code> on spare host ports, received real traces from one Claude Code turn and one Codex turn, and the Jaeger UI and API showed them. No repo file was changed and no config file was edited: the agents were pointed at Jaeger with variables or <code>-c</code> overrides on one command line each. The container was removed afterwards. <span class="tag v">verified live</span></p></div>
+<p>This is the smallest thing that gives a real "what is going on" view of the two native agents. It does not cover Buzz messages or OpenClaw, and nothing here is permanent yet (see "Making it permanent" below).</p>
+
+<h3>Step 1: run Jaeger on ports that are free</h3>
+<p>The repo's <code>observability/jaeger.sh</code> hard-codes host port 4318, which Docker holds for <code>narad-api-1</code>, so it cannot be used as is. The same image and config run fine on spare ports. Storage was memory-only (<code>--tmpfs</code>), so everything is lost when the container stops.</p>
+<figure class="snip live" data-src="live">
+<figcaption><b>Run the pinned Jaeger with the repo's config, publishing OTLP and the UI on spare loopback ports.</b><span class="path">run from the repo root; JAEGER_IMAGE comes from versions.lock; 14318 and 16687 instead of 4318 and 16686</span></figcaption>
+<pre><code>. ./versions.lock
+container image pull --platform linux/arm64 "$JAEGER_IMAGE"     <span class="c"># 110 MB, once</span>
+container run --detach --name hiveyard-jaeger-spike --platform linux/arm64 \
+  --tmpfs /var/lib/jaeger \
+  -p 127.0.0.1:14318:4318 -p 127.0.0.1:16687:16686 \
+  --mount "type=bind,source=$PWD/observability,target=/etc/hiveyard,readonly" \
+  "$JAEGER_IMAGE" --config=/etc/hiveyard/jaeger.yaml</code></pre>
+</figure>
+
+<h3>Step 2: prove ingest with a hand-made span (no agent needed)</h3>
+<figure class="snip live" data-src="live">
+<figcaption><b>Send one span by hand to the OTLP/HTTP port, then ask Jaeger which services it knows.</b><span class="path">output trimmed; the span body is OTLP JSON with one resource and one span</span></figcaption>
+<pre><code>curl -s -o /dev/null -w "OTLP ingest: HTTP %{http_code}\n" -X POST \
+  -H 'content-type: application/json' http://127.0.0.1:14318/v1/traces -d '{"resourceSpans":[...]}'
+<span class="c"># OTLP ingest: HTTP 200</span>
+curl -s http://127.0.0.1:16687/api/v3/services
+<span class="c"># {"services":["jaeger","spike-hand-made"]}</span></code></pre>
+</figure>
+<div class="note"><p><strong>API paths.</strong> In this Jaeger (v2) the list and search endpoints live under <code>/api/v3/</code>. The old <code>/api/services</code> and <code>/api/traces?service=...</code> return 404. Fetching one trace by id works on both <code>/api/traces/&lt;id&gt;</code> and <code>/api/v3/traces/&lt;id&gt;</code>, which is why the repo's <code>trace-smoke.py</code> works. <span class="tag v">verified live</span></p></div>
+
+<h3>Step 3: one Claude Code turn with telemetry on</h3>
+<figure class="snip live" data-src="live">
+<figcaption><b>Run one Claude Code turn with the trace exporter pointed at the spare port, for that command only.</b><span class="path">same variables as observability/claude-traces.env, with the spare port; run from an empty temp folder</span></figcaption>
+<pre><code>env CLAUDE_CODE_ENABLE_TELEMETRY=1 CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1 \
+    OTEL_TRACES_EXPORTER=otlp OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none \
+    OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
+    OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:14318 \
+    OTEL_SERVICE_NAME=claude-code-spike \
+  claude -p "Reply with the single word: ok" --output-format json
+<span class="c"># result 'ok', input_tokens 2, output_tokens 4   (the trace later showed 29,051 input tokens incl. cache)</span>
+curl -s http://127.0.0.1:16687/api/v3/services
+<span class="c"># {"services":["claude-code-spike","jaeger","spike-hand-made"]}</span></code></pre>
+</figure>
+
+<h3>Step 4: one Codex turn with a trace exporter override</h3>
+<figure class="snip live" data-src="live">
+<figcaption><b>Run one Codex turn with an OTLP trace exporter given on the command line, so no config file is edited.</b><span class="path">codex-cli 0.172.0; the -c overrides are TOML values</span></figcaption>
+<pre><code>codex exec --skip-git-repo-check -s read-only \
+  -c 'otel.trace_exporter={otlp-http={endpoint="http://127.0.0.1:14318/v1/traces",protocol="binary"}}' \
+  -c 'otel.environment="spike"' \
+  "Reply with the single word: ok"
+<span class="c"># ok  (tokens used 15,256)</span>
+curl -s http://127.0.0.1:16687/api/v3/services
+<span class="c"># {"services":["claude-code-spike","codex_exec","jaeger","spike-hand-made"]}</span></code></pre>
+</figure>
+
+<h3>Step 5: read a trace</h3>
+<figure class="snip live" data-src="live">
+<figcaption><b>Search one service's traces through the v3 API; the time window is required.</b><span class="path">GET /api/v3/traces with query.service_name and an RFC 3339 window; the UI is at http://127.0.0.1:16687</span></figcaption>
+<pre><code>S=$(python3 -c 'import time;print(time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(time.time()-1800)))')
+E=$(python3 -c 'import time;print(time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(time.time()+60)))')
+curl -s "http://127.0.0.1:16687/api/v3/traces?query.service_name=claude-code-spike&amp;query.start_time_min=$S&amp;query.start_time_max=$E"
+<span class="c"># {"result":{"resourceSpans":[...]}}   OTLP JSON: resourceSpans &gt; scopeSpans &gt; spans</span></code></pre>
+</figure>
+
+<h3>What the two agents actually sent</h3>
+<div class="scroll"><table><thead><tr><th></th><th>Claude Code 2.1.332</th><th>Codex 0.172.0 (<code>codex exec</code>)</th></tr></thead><tbody>
+<tr><td>Service name</td><td>what you set in <code>OTEL_SERVICE_NAME</code></td><td><code>codex_exec</code></td></tr>
+<tr><td>Volume for one tiny turn</td><td>1 trace, 2 spans</td><td>88 traces, 1,175 spans (about 600 are <code>fs.read_file</code> and <code>fs.get_metadata</code>)</td></tr>
+<tr><td>The useful spans</td><td><code>claude_code.interaction</code> (the whole turn, about 2 s) and <code>claude_code.llm_request</code> (the model call)</td><td><code>session_task.turn</code> and <code>handle_responses</code>; also <code>mcp.request</code>, <code>get_model_info</code></td></tr>
+<tr><td>Token fields</td><td><code>gen_ai.usage.input_tokens</code>, <code>output_tokens</code>, cache read and write; also <code>model</code>, <code>ttft_ms</code>, <code>stop_reason</code></td><td><code>codex.turn.token_usage.{input,cached_input,output,reasoning_output,total}_tokens</code>, <code>gen_ai.usage.*</code>, <code>model</code></td></tr>
+<tr><td>Session identity</td><td><code>session.id</code>, <code>gen_ai.conversation.id</code></td><td><code>thread.id</code>, <code>conversation.id</code>, <code>turn.id</code></td></tr>
+<tr><td>Cost</td><td>no cost attribute (tokens only)</td><td>no cost attribute (tokens only)</td></tr>
+</tbody></table></div>
+<div class="note warn"><p><strong>Privacy, as observed.</strong> Claude's spans carry <code>user.email</code>, <code>user.account_uuid</code>, <code>organization.id</code> and your plan, while the prompt text is <code>&lt;REDACTED&gt;</code> by default (only its length is recorded). Codex spans carry <code>cwd</code> and source file paths. Jaeger has no login, so anyone who can reach its port can read all of this. Loopback-only publishing is the protection. <span class="tag v">verified live</span></p></div>
+
+<h3>Making it permanent (design: not done)</h3>
+<ol>
+<li><b>Jaeger:</b> start it on non-conflicting ports and keep it running. <code>jaeger.sh</code> would need its host ports made configurable (it hard-codes 4317, 4318 and 16686), or you run the command above with Badger storage and a named volume instead of <code>--tmpfs</code>.</li>
+<li><b>Claude:</b> put the same variables in the <code>env</code> block of <code>~/.claude/settings.json</code>. That file currently has no <code>env</code> block. Whether Buzz's managed Claude honours it is <span class="tag i">inferred</span>: test with one Buzz turn and look for a new service in Jaeger.</li>
+<li><b>Codex:</b> put an <code>[otel]</code> section with the same <code>trace_exporter</code> value in <code>~/.codex/config.toml</code> (no such section today). Buzz's managed Codex reads the same file <span class="tag i">inferred</span>.</li>
+<li><b>Filter the noise:</b> in the Jaeger UI search by operation (<code>session_task.turn</code>, <code>claude_code.llm_request</code>) so the thousand <code>fs.*</code> spans do not drown the view.</li>
+</ol>
+<p><b>Still not covered:</b> Buzz messages and handoffs (they are not spans), OpenClaw (its container cannot reach Jaeger on your Mac's loopback; its <code>diagnostics-otel</code> plugin would need network access to Jaeger), and cross-agent totals. A small transcript report script would complement this: see <a href="observability.html">the visibility page</a>.</p>
+
+<h2 id="plain-terms">1. Jaeger in plain terms, and what Hiveyard pins</h2>
+<h3>Trace, span, attribute</h3>
+<div class="scroll"><table><thead><tr><th>Term</th><th>Meaning</th><th>Hiveyard example</th></tr></thead><tbody>
+<tr><td>Span</td><td>One timed step: a name, a start time, a duration, a parent, and key/value <b>attributes</b> (Jaeger's UI calls them "tags"). It can also carry span events (timestamped notes).</td><td><code>claude_code.llm_request</code>: one Claude API call, with <code>duration_ms</code>, <code>ttft_ms</code>, <code>input_tokens</code> and <code>request_id</code></td></tr>
+<tr><td>Trace</td><td>A tree of spans that share a 32-hex <b>trace ID</b>. The root span is the whole unit of work, and its children are the steps inside it.</td><td>One Claude turn: root <code>claude_code.interaction</code>, with children for each model request and tool call</td></tr>
+<tr><td>Resource / service</td><td>Attributes of the process that sent the spans. <code>service.name</code> is what Jaeger's service dropdown lists.</td><td><code>claude-code</code> (Claude's default), <code>hiveyard-storage-check</code> (the smoke span)</td></tr>
+<tr><td>Trace context</td><td>The W3C <code>traceparent</code> string (<code>00-&lt;trace id&gt;-&lt;span id&gt;-&lt;flags&gt;</code>). Passing it to another process puts that process's spans in the same trace.</td><td>Claude passes it to Bash subprocesses as <code>TRACEPARENT</code>. Nothing passes it across Buzz.</td></tr>
+<tr><td>OTLP</td><td>The OpenTelemetry wire protocol: gRPC on 4317, HTTP on 4318 (<code>/v1/traces</code>, <code>/v1/metrics</code>, <code>/v1/logs</code>)</td><td>All senders below speak OTLP</td></tr>
+</tbody></table></div>
+
+<h3>What Jaeger stores and shows, and what it is not</h3>
+<div class="scroll"><table><thead><tr><th>Jaeger is</th><th>Jaeger is not</th></tr></thead><tbody>
+<tr><td>A store for spans (Badger here), a query API, and a UI to search traces and draw one trace as a timeline</td><td><b>Not a metrics store.</b> There are no counters, no totals and no dashboards. Token totals and cost are metrics in Claude, Codex and OpenClaw, and this pipeline drops them. <span class="tag v">verified</span> (<code>jaeger.yaml</code>)</td></tr>
+<tr><td>A place to see durations, nesting, errors and attributes of individual steps</td><td><b>Not a log store.</b> It does not keep Claude events (<code>claude_code.api_request</code> with <code>cost_usd</code>), Codex log events or OpenClaw OTLP logs. Span events inside a span are kept.</td></tr>
+<tr><td>Passive. Senders push to it.</td><td><b>Not an LLM proxy.</b> It sits beside the agents, not between them and Anthropic or OpenAI. It sees only what a runtime chooses to export. See <a href="observability.html#is-there-an-llm-proxy-no-central-proxy">no proxy</a>.</td></tr>
+<tr><td>Local and unauthenticated in this design</td><td><b>Not evidence on its own.</b> Spans are unsigned, and any local process can write a span claiming <code>service.name=claude-code</code>. <span class="tag i">inferred</span></td></tr>
+</tbody></table></div>
+
+<h3 id="pinned">What Hiveyard pins and would run</h3>
+<div class="scroll"><table><thead><tr><th>Item</th><th>Value</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Version</td><td>Jaeger <b>2.23.0</b> (v2 is built on the OpenTelemetry Collector)</td><td><code>versions.lock</code> comment, <code>jaeger.yaml</code> line 1 <span class="tag v">verified</span></td></tr>
+<tr><td>Image</td><td><code>JAEGER_IMAGE=docker.io/jaegertracing/jaeger@sha256:c8c9a90a…8455</code>. Docker Hub lists this digest as the <b>linux/arm64</b> manifest of tag <code>2.23.0</code> (index <code>sha256:38238299…116e</code>, updated 2026-11-05).</td><td>Docker Hub tags API <span class="tag v">verified</span></td></tr>
+<tr><td>Image on this Mac</td><td>Not pulled. The first <code>jaeger.sh start</code> runs <code>container image pull --platform linux/arm64</code>, which needs internet access.</td><td><code>container image ls</code>; <code>jaeger.sh</code> lines 24-27 <span class="tag v">verified</span></td></tr>
+<tr><td>Launcher</td><td><code>observability/jaeger.sh {start|stop|logs|inspect}</code>. It is called by <code>start.command</code> in full mode (line 107), by <code>stop.command</code> (line 16), and so by <code>./hiveyard up --full</code> and <code>./hiveyard down</code>.</td><td><span class="tag v">verified</span></td></tr>
+<tr><td>Container</td><td><code>hiveyard-jaeger</code>, labels <code>io.hiveyard.service</code> and <code>io.hiveyard.config-sha256</code> (SHA-256 of <code>jaeger.yaml</code>). The whole <code>observability/</code> directory is bind-mounted read-only at <code>/etc/hiveyard</code>. It holds no secrets.</td><td><code>jaeger.sh</code> lines 49-53 <span class="tag v">verified</span></td></tr>
+<tr><td>Reuse rule</td><td>An existing container is restarted as-is if its image digest, image reference, config hash and <code>/etc/hiveyard</code> mount match. Otherwise it is deleted and recreated, and the volume is kept. <b>Published ports are not compared.</b></td><td><code>jaeger.sh</code> lines 30-38, <code>service-state.sh</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Pipeline</td><td><code>receivers: [otlp]</code> (gRPC <code>0.0.0.0:4317</code>, HTTP <code>0.0.0.0:4318</code>), then <code>processors: [batch]</code>, then <code>exporters: [jaeger_storage_exporter]</code>. Only a <code>traces</code> pipeline exists.</td><td><code>jaeger.yaml</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Storage</td><td>Badger backend <code>hiveyard</code>: <code>ephemeral: false</code>, keys and values both in <code>/var/lib/jaeger</code>, <code>ttl.spans: 168h</code>. Jaeger's defaults would be ephemeral with a 72 h TTL. Unset, so at defaults: <code>maintenance_interval</code> 5 min, <code>consistency</code> (sync writes) false.</td><td><code>jaeger.yaml</code>; Jaeger v2.23.0 <code>internal/storage/v1/badger/config.go</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Retention meaning</td><td>Each span expires about 7 days after it is written. Space is reclaimed by Badger's periodic GC. With sync writes off, a crash can lose the most recent writes. There is no backup procedure for this volume.</td><td><span class="tag i">inferred</span> (Badger TTL semantics)</td></tr>
+<tr><td>Volume</td><td><code>hiveyard-jaeger-badger</code>. A one-shot <code>BUN_IMAGE</code> container chowns it to <code>10001:10001</code> and sets mode <code>0700</code>. The Bun image is present locally, and its digest matches the lock.</td><td><code>jaeger.sh</code> lines 42-48; <code>container image ls</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Network</td><td><code>hiveyard-traces</code>, created <code>--internal</code>. No other Hiveyard container joins it.</td><td><code>jaeger.sh</code> line 41 <span class="tag v">verified</span></td></tr>
+<tr><td>Published ports</td><td><code>127.0.0.1:4317</code> (OTLP gRPC), <code>127.0.0.1:4318</code> (OTLP HTTP), <code>127.0.0.1:16686</code> (UI, <code>/api/v3/*</code>, internal <code>/api/*</code>). Not published: 16685 (api_v3 gRPC). Details are on <a href="ports-flows.html">Ports, flows &amp; exports</a>.</td><td><code>jaeger.sh</code> line 51 <span class="tag v">verified</span></td></tr>
+<tr><td>Auth and TLS</td><td>None, on any port. Any process of any local user can read every span and write new ones.</td><td><code>jaeger.yaml</code>; observability/README.md <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="observability/jaeger.yaml:1-40">
+<figcaption><b>The Jaeger configuration in effect: Badger on the named volume with a 7-day span TTL, OTLP gRPC and HTTP receivers, and a single traces pipeline.</b><span class="path">observability/jaeger.yaml:1-40 (lines 8-10, 18 and 26-33 omitted)</span></figcaption>
+<pre><code># Jaeger 2.23.0. The named Badger volume is writable by uid 10001.
+extensions:
+  jaeger_storage:
+    backends:
+      hiveyard:
+        badger:
+          ephemeral: false   <span class="c"># Jaeger's default is ephemeral</span>
+...
+          ttl:
+            spans: 168h   <span class="c"># per-span expiry, about 7 days after write</span>
+  jaeger_query:
+    storage:
+      traces: hiveyard
+    http:
+      endpoint: 0.0.0.0:16686   <span class="c"># UI and query API, no login</span>
+...
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+...
+service:
+  extensions: [jaeger_storage, jaeger_query]
+  pipelines:
+    traces:   <span class="c"># the only pipeline: metrics and logs have nowhere to go</span>
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]</code></pre>
+</figure>
+<div class="diagram"><pre>
+ Mac loopback                       hiveyard-jaeger (network hiveyard-traces, --internal)
+ 127.0.0.1:4317 ──gRPC──┐          ┌────────────────────────────────────────────────────────────┐
+ 127.0.0.1:4318 ──HTTP──┼────────► │ otlp receiver ─► batch ─► jaeger_storage_exporter ─► Badger │
+                        │          │   (traces only: /v1/metrics, /v1/logs not registered)  ▲   │
+ 127.0.0.1:16686 ◄──────┘          │ jaeger_query: UI · /api/v3/* · /api/traces/{id} ───────┘   │
+   (UI, no login)                  │ volume hiveyard-jaeger-badger, ttl.spans 168h, uid 10001   │
+                                   └────────────────────────────────────────────────────────────┘
+</pre></div>
+<p class="src">observability/jaeger.sh; observability/jaeger.yaml; infra/apple-container/service-state.sh; versions.lock; start.command; stop.command; https://hub.docker.com/v2/repositories/jaegertracing/jaeger/tags/2.23.0; github.com/jaegertracing/jaeger v2.23.0 internal/storage/v1/badger/config.go</p>
+
+<h3>Status on this Mac today</h3>
+<div class="scroll"><table><thead><tr><th>Check</th><th>Result</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Container, network, volume, image</td><td>All four absent</td><td><code>./hiveyard status</code>, <code>container network ls</code>, <code>container volume ls</code>, <code>container image ls</code> <span class="tag v">verified</span></td></tr>
+<tr><td><code>127.0.0.1:4317</code>, <code>:16686</code></td><td>Free. <code>curl :16686/api/services</code> gets no connection (code 000).</td><td><code>lsof</code>, <code>curl</code> <span class="tag v">verified</span></td></tr>
+<tr><td><code>127.0.0.1:4318</code></td><td>Held by Docker (<code>com.docker.backend</code>) for <code>narad-api-1</code>: compose project <code>narad</code> in <code>~/experiments/Narad</code>, restart policy <code>unless-stopped</code>, mapping <code>127.0.0.1:${NARAD_PORT:-4318}:4318</code>. It is Narad's HTTP API, not OTLP. <code>GET /api/health</code> returns 200 and <code>GET /v1/traces</code> returns 404 (text/html).</td><td><code>lsof</code>, <code>docker ps/inspect</code>, Narad <code>compose.yaml</code> lines 17 and 28, <code>curl</code> <span class="tag v">verified</span></td></tr>
+<tr><td>Exporters</td><td>The Buzz pid 45801, Buzz's managed <code>claude</code> (2.1.332) and Buzz's <code>codex</code> (0.172.0) each have about 35-38 environment entries and <b>0</b> <code>OTEL_*</code> or <code>CLAUDE_CODE_*TELEMETRY*</code> names. <code>~/.codex/config.toml</code> has 0 <code>[otel]</code> sections. OpenClaw's <code>openclaw.json</code>: <code>diagnostics: null</code>, plugins: only <code>buzz</code>. The relay env has no <code>OTEL_*</code> names.</td><td><code>ps -E</code> (names counted only), <code>grep</code>, <code>jq</code>, <code>container inspect</code> <span class="tag v">verified</span></td></tr>
+<tr><td><code>checks/trace-smoke.py</code></td><td>Prints <code>Local Jaeger query service is unavailable.</code> after 15.5 s and exits 1. It polls <code>:16686</code> first and never posts to 4318 if the query API is down, so it cannot hit Narad.</td><td>ran it <span class="tag v">verified</span></td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>The pre-flight check and the smoke test as they behave today: 4318 is held by Docker, nothing answers on 16686, and the smoke check gives up after about 15 s without sending a span.</b><span class="path">run from the repo root on 2026-11-27</span></figcaption>
+<pre><code>cd /Users/example/experiments/hiveyard
+for p in 4317 4318 16686; do printf '%s: ' $p; lsof -nP -iTCP:$p -sTCP:LISTEN | awk 'NR&gt;1{printf "%s %s ", $1, $9}'; echo; done
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:16686/api/v3/services
+time checks/trace-smoke.py; echo "exit=$?"
+4317:
+4318: com.docke 127.0.0.1:4318   <span class="c"># Docker's backend, for narad-api-1</span>
+16686:
+000   <span class="c"># no connection</span>
+Local Jaeger query service is unavailable.
+checks/trace-smoke.py  0.05s user 0.03s system 0% cpu 15.243 total
+exit=1</code></pre>
+</figure>
+
+<h3 id="port-4318">The 4318 conflict: what would fail, exactly</h3>
+<p>Here is what <code>observability/jaeger.sh start</code> would do today, in order. The same steps run inside <code>./start.command --full</code> and <code>./hiveyard up --full</code>, after GBrain.</p>
+<ol>
+<li><code>read_service</code> finds no <code>hiveyard-jaeger</code>, so the state is <code>absent</code>. <span class="tag v">verified</span> (code)</li>
+<li>The image is missing, so it is pulled for linux/arm64. <span class="tag v">verified</span> (code; pull not run)</li>
+<li>It creates the network <code>hiveyard-traces</code> (<code>--internal</code>) and the volume <code>hiveyard-jaeger-badger</code>. Both <b>stay</b> even if a later step fails. <span class="tag v">verified</span> (code) / persistence <span class="tag i">inferred</span></li>
+<li>A one-shot Bun container chowns the volume. <span class="tag v">verified</span> (code)</li>
+<li><code>container run --detach … -p 127.0.0.1:4317:4317 -p 127.0.0.1:4318:4318 -p 127.0.0.1:16686:16686</code>. Apple Container 1.3.1 binds each published host port in its runtime while booting the container (<code>startSocketForwarders</code> in <code>RuntimeService.swift</code>). A failed bind throws, and the runtime cleans up, marks the container stopped and rethrows. So the run fails on <code>127.0.0.1:4318</code>. <span class="tag i">inferred</span> (source read, not run). Exact error text: <span class="tag u">unknown</span>.</li>
+<li><code>jaeger.sh</code> exits non-zero. In <code>start.command</code>, the EXIT trap reports "Startup stopped with exit N after 5 of 6 steps", and <code>trace-smoke.py</code> never runs. <code>./hiveyard up --full</code> returns before <code>agents/agent start-desired</code>, so OpenClaw is not restarted. <span class="tag i">inferred</span></li>
+<li>A stopped <code>hiveyard-jaeger</code> record may remain. <span class="tag u">unknown</span>; settle with <code>container ls --all</code> after a failed attempt. If it does remain, the next <code>jaeger.sh start</code> passes the ownership and config checks and runs <code>container start</code>, which fails the same way. Because the reuse rule ignores ports, it also keeps the <b>old</b> mapping after you edit <code>-p</code>. Delete the record first: <code>container delete hiveyard-jaeger</code> keeps the volume. <span class="tag i">inferred</span></li>
+</ol>
+<figure class="snip src" data-src="observability/jaeger.sh:30-53">
+<figcaption><b>What jaeger.sh start does: reuse a matching container without looking at its ports, otherwise create the internal network and the volume, chown the volume, and run with three loopback ports.</b><span class="path">observability/jaeger.sh:30-53</span></figcaption>
+<pre><code>if [[ $service_state != absent ]]; then
+    if jq -e --arg digest "$descriptor" --arg ref "$reference" --arg hash "$config_hash" --arg dir "$here" '
+        .configuration as $c | $c.image.descriptor.digest == $digest and $c.image.reference == $ref
+        and $c.labels["io.hiveyard.config-sha256"] == $hash
+        and any($c.mounts[]; .destination == "/etc/hiveyard" and .source == $dir)' &lt;&lt;&lt; "$service" &gt;/dev/null; then   <span class="c"># image, config hash, mount: no ports</span>
+        if [[ $service_state == running ]]; then exit 0; fi
+        exec container start "$name"   <span class="c"># keeps the old -p mapping</span>
+    fi
+fi
+...
+networks=$(container network ls --quiet)
+if ! grep -Fxq "$network" &lt;&lt;&lt; "$networks"; then container network create --internal "$network" &gt;&amp;2; fi   <span class="c"># step 3: stays if the run fails</span>
+volumes=$(container volume ls --quiet)
+if ! grep -Fxq "$volume" &lt;&lt;&lt; "$volumes"; then container volume create "$volume" &gt;&amp;2; fi
+if [[ $service_state != absent ]]; then replace_service; fi
+...
+container run --rm --platform linux/arm64 --user 0:0 \
+    -v "$volume:/data" --entrypoint /bin/sh "$BUN_IMAGE" \
+    -ec 'chown 10001:10001 /data &amp;&amp; chmod 0700 /data'   <span class="c"># Badger runs as uid 10001</span>
+exec container run --detach --name "$name" --network "$network" --platform linux/arm64 \
+    --label "io.hiveyard.service=$name" --label "io.hiveyard.config-sha256=$config_hash" \
+    -p 127.0.0.1:4317:4317 -p 127.0.0.1:4318:4318 -p 127.0.0.1:16686:16686 \
+    -v "$volume:/var/lib/jaeger" --mount "type=bind,source=$here,target=/etc/hiveyard,readonly" \
+    "$JAEGER_IMAGE" "$config_arg"   <span class="c"># the 4318 bind would fail here today (inferred)</span></code></pre>
+</figure>
+<p><b>If someone enabled Claude tracing today</b> without Jaeger, its exporter would POST to Narad's API. <code>GET /v1/traces</code> there returns 404, so a POST almost certainly does too. Claude Code "fails silently on export errors by default", so the spans are dropped, but their payloads, including identity attributes, still reach Narad's server process. <span class="tag i">inferred</span> (404 on GET <span class="tag v">verified</span>)</p>
+
+<h3>Options to resolve it (all design; nothing was changed)</h3>
+<div class="scroll"><table><thead><tr><th>Option</th><th>What changes</th><th>Files and variables</th><th>Do the scripts allow it?</th><th>Trade-off</th></tr></thead><tbody>
+<tr><td><b>A. Stop Narad while tracing</b></td><td><code>docker stop narad-api-1</code>. With <code>unless-stopped</code> it stays stopped until started again.</td><td>None in Hiveyard</td><td>Yes, unchanged</td><td>Narad is down. If Narad comes back while Jaeger holds 4318, Narad fails to bind instead. Good for a one-off test.</td></tr>
+<tr><td><b>B. Move Narad</b></td><td>Start Narad with another host port. Its compose file maps <code>127.0.0.1:${NARAD_PORT:-4318}:4318</code>.</td><td>Narad's environment, outside Hiveyard</td><td>Yes, unchanged</td><td>Narad's own clients and its README must follow. <span class="tag i">inferred</span></td></tr>
+<tr><td><b>C. Move Hiveyard's OTLP/HTTP host port</b> (recommended), for example <code>14318</code> (free today <span class="tag v">verified</span>)</td><td>Host side only. Inside the container and on <code>hiveyard-traces</code> it stays 4318.</td><td><code>observability/jaeger.sh</code> line 51: <code>-p 127.0.0.1:14318:4318</code> &middot; <code>observability/claude-traces.env</code> lines 8 and 10 (<code>OTEL_EXPORTER_OTLP_TRACES_ENDPOINT</code>, <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>) &middot; <code>observability/codex-traces.toml</code> line 6 (<code>trace_exporter.otlp-http.endpoint</code>) &middot; <code>checks/trace-smoke.py</code> line 39 &middot; docs: <code>observability/README.md</code>:22, <code>README.md</code>:45-46, 93, 147, <code>site/concepts.html</code>:56, <code>site/reference.html</code>:37. <code>jaeger.yaml</code> is unchanged.</td><td><b>No.</b> Every port is a hard-coded literal with no variable or flag, so this is a repo edit in 4 code files. Delete any existing <code>hiveyard-jaeger</code> record first (reuse ignores ports).</td><td>Smallest change that coexists with Narad</td></tr>
+<tr><td><b>D. Drop OTLP/HTTP, use gRPC 4317</b></td><td>Remove the 4318 publish. Claude: <code>OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc</code> to <code>http://127.0.0.1:4317</code>. Codex: <code>trace_exporter = { otlp-grpc = { endpoint = … } }</code>.</td><td>The same four files, and <code>trace-smoke.py</code> would need a gRPC client because it posts JSON over HTTP</td><td>No</td><td>Most edits. OpenClaw accepts only <code>http/protobuf</code>, though it cannot reach loopback anyway.</td></tr>
+</tbody></table></div>
+<p class="src">lsof -nP -iTCP:PORT -sTCP:LISTEN; docker ps / docker inspect narad-api-1; ~/experiments/Narad/compose.yaml; curl GET 127.0.0.1:4318/api/health, /v1/traces; github.com/apple/container 1.3.1 Sources/Services/RuntimeLinux/Server/RuntimeService.swift (bootstrap, startSocketForwarders); grep -n 4318 across the repo</p>
+
+<h2 id="sources">2. Telemetry sources and what each can really send</h2>
+<h3>Summary matrix</h3>
+<div class="scroll"><table><thead><tr><th>Source</th><th>What turns it on (names only)</th><th>Signals it can send</th><th>Protocol</th><th>What Jaeger keeps</th><th>State here</th></tr></thead><tbody>
+<tr><td>Claude Code (Buzz coordinator)</td><td><code>CLAUDE_CODE_ENABLE_TELEMETRY</code>, <code>CLAUDE_CODE_ENHANCED_TELEMETRY_BETA</code>, <code>OTEL_TRACES_EXPORTER</code>, <code>OTEL_EXPORTER_OTLP_TRACES_PROTOCOL</code>, <code>OTEL_EXPORTER_OTLP_TRACES_ENDPOINT</code>. The repo also sets <code>OTEL_METRICS_EXPORTER=none</code>, <code>OTEL_LOGS_EXPORTER=none</code>.</td><td>traces (beta), metrics, log events</td><td>OTLP http/protobuf, http/json, grpc</td><td>Traces. The repo turns the other two off.</td><td>off <span class="tag v">verified</span></td></tr>
+<tr><td>Codex (Buzz builder)</td><td><code>[otel]</code> in <code>~/.codex/config.toml</code>: <code>trace_exporter</code>, <code>exporter</code> (logs), <code>metrics_exporter</code>, <code>log_user_prompt</code></td><td>traces, log events, metrics (default exporter <code>statsig</code>)</td><td><code>otlp-http</code> (binary or json), <code>otlp-grpc</code></td><td>Traces. The repo sets logs and metrics to <code>none</code>, which also stops the default Statsig metrics.</td><td>off: not merged <span class="tag v">verified</span></td></tr>
+<tr><td>OpenClaw (<code>diagnostics-otel</code>)</td><td><code>plugins.entries."diagnostics-otel".enabled</code>, <code>diagnostics.enabled</code>, <code>diagnostics.otel.{enabled, endpoint, traces, metrics, logs, sampleRate, captureContent}</code>; fallbacks <code>OTEL_EXPORTER_OTLP_*</code>, <code>OTEL_SERVICE_NAME</code></td><td>traces and metrics (both on by default once enabled), logs (off by default)</td><td>OTLP/HTTP protobuf only</td><td>Traces. Metrics would get 404.</td><td>off, and no network route <span class="tag v">verified</span></td></tr>
+<tr><td>Buzz relay (<code>buzz-relay</code>)</td><td><code>OTEL_EXPORTER_OTLP_ENDPOINT</code> (plus <code>OTEL_SERVICE_NAME</code>, <code>OTEL_RESOURCE_ATTRIBUTES</code>, <code>OTEL_TRACES_SAMPLER</code>, <code>OTEL_TRACES_SAMPLER_ARG</code>, <code>BUZZ_OTEL_FILTER</code>)</td><td>Traces only. With export on, its JSON logs gain <code>trace_id</code> and <code>span_id</code>. Prometheus metrics are separate.</td><td>OTLP <b>gRPC</b> (tonic)</td><td>All of it</td><td>off. Not on <code>hiveyard-traces</code>. <span class="tag v">verified</span></td></tr>
+<tr><td>Buzz desktop app</td><td>The bundled Mesh-LLM compute runtime's <code>[telemetry] enabled = true</code> plus an endpoint. Ambient <code>OTEL_*</code> variables are ignored unless that is set.</td><td>Metrics only</td><td>OTLP/HTTP</td><td>Nothing (404)</td><td>off <span class="tag i">inferred</span></td></tr>
+<tr><td>Caddy, Postgres, Redis, Silo</td><td>Caddy has an upstream <code>tracing</code> directive, absent from the Caddyfile. The others have no native OTLP. None has <code>OTEL_*</code> in its environment.</td><td>n/a</td><td>n/a</td><td>n/a</td><td>none <span class="tag v">verified</span> (Caddyfile, env names)</td></tr>
+</tbody></table></div>
+
+<h3>What happens to metrics and logs sent to this traces-only Jaeger</h3>
+<p>The OTLP receiver registers a handler only for signals that have a pipeline. With only <code>traces</code> configured, <code>POST /v1/metrics</code> and <code>/v1/logs</code> fall through to HTTP <b>404</b>, and the gRPC metrics and logs services are unregistered (<b>Unimplemented</b>). The sender's exporter logs a failure and drops the batch. Nothing is stored. <span class="tag v">verified</span> (collector source, <code>receiver/otlpreceiver/otlp.go</code>, main branch) / same in the 2.23.0 build <span class="tag i">inferred</span>. In Hiveyard's config this matters only for OpenClaw (metrics default on) and Buzz's Mesh-LLM, because Claude and Codex have their metrics and logs set to <code>none</code>. <span class="tag v">verified</span></p>
+
+<h3>Claude Code: what it sends</h3>
+<p>The span schema below is from Anthropic's Monitoring reference and Agent SDK observability guide, fetched 2026-11-27. Traces are <b>beta</b>: names and attributes may change between releases. <span class="tag v">verified</span> (vendor docs; not observed here)</p>
+<div class="scroll"><table><thead><tr><th>Span</th><th>Attributes you would see</th></tr></thead><tbody>
+<tr><td><code>claude_code.interaction</code> (root, one per prompt or turn)</td><td><code>user_prompt</code> = <code>&lt;REDACTED&gt;</code>, <code>user_prompt_length</code>, <code>interaction.sequence</code>, <code>interaction.duration_ms</code>, <code>parent.source</code></td></tr>
+<tr><td><code>claude_code.llm_request</code> (one per API call)</td><td><code>model</code>, <code>gen_ai.request.model</code>, <code>duration_ms</code>, <code>ttft_ms</code>, <b><code>input_tokens</code>, <code>output_tokens</code>, <code>cache_read_tokens</code>, <code>cache_creation_tokens</code></b>, <code>request_id</code>, <code>gen_ai.response.id</code>, <code>attempt</code>, <code>success</code>, <code>status_code</code>, <code>error</code>, <code>stop_reason</code>, <code>effort</code>, <code>agent_id</code>/<code>parent_agent_id</code> (subagents). Retries appear as <code>gen_ai.request.attempt</code> span events.</td></tr>
+<tr><td><code>claude_code.tool</code></td><td><code>tool_name</code>, <code>tool_use_id</code>, <code>duration_ms</code>, <code>result_tokens</code>, <code>bash_command_class</code>, <code>bash_argv0</code>. Gated by <code>OTEL_LOG_TOOL_DETAILS</code> (unset here): <code>file_path</code>, <code>full_command</code>, <code>skill_name</code>, <code>subagent_type</code>.</td></tr>
+<tr><td><code>claude_code.tool.blocked_on_user</code>, <code>claude_code.tool.execution</code></td><td>Permission wait (<code>duration_ms</code>, <code>decision</code>, <code>source</code>) and the execution itself (<code>duration_ms</code>, <code>success</code>, <code>error_class</code>)</td></tr>
+<tr><td>Every span</td><td>Standard attributes: <code>session.id</code>, <code>user.id</code>, <b><code>user.email</code></b>, <code>user.account_uuid</code>, <code>organization.id</code>, <code>terminal.type</code>, <code>span.type</code>. Resource <code>service.name=claude-code</code> by default.</td></tr>
+</tbody></table></div>
+<ul>
+<li><b>Not on spans:</b> cost. <code>claude_code.cost.usage</code> and <code>claude_code.token.usage</code> are metrics, and <code>cost_usd</code> is on the <code>claude_code.api_request</code> event. Both are off here and would be rejected anyway. <span class="tag v">verified</span></li>
+<li><b>Which agent:</b> Buzz starts every Claude agent from one environment, so all of them report <code>service.name=claude-code</code>. Tell them apart by <code>session.id</code>, then the transcript, then its Buzz <code>&lt;context&gt;</code> <code>Agent:</code> line. Buzz's harness overlays only a few variables on the inherited environment (<code>CLAUDE_CODE_ENTRYPOINT=sdk-ts</code>, and it removes <code>ANTHROPIC_API_KEY</code> and others). It sets no <code>OTEL_SERVICE_NAME</code> and no <code>TRACEPARENT</code>. <span class="tag i">inferred</span> (buzz-app v1.0.6 <code>src/bundled/claude-code/claude.ts</code>)</li>
+<li><b>Export timing:</b> batches every 5 s (<code>OTEL_TRACES_EXPORT_INTERVAL</code> default 5000), and a flush is attempted on a clean exit. Export errors are silent unless <code>CLAUDE_CODE_OTEL_DIAG_STDERR=1</code> is set. Where Buzz sends Claude's stderr: <span class="tag u">unknown</span>.</li>
+<li><b>Propagation:</b> Bash subprocesses inherit <code>TRACEPARENT</code> (the active tool span), and requests to Anthropic carry a <code>traceparent</code> header. In SDK and <code>-p</code> sessions, an inbound <code>TRACEPARENT</code> parents the interaction span. <span class="tag v">verified</span> (vendor docs)</li>
+<li><b>Repo switch:</b> <code>observability/claude-traces.env</code> (values read; no secrets) sets traces to <code>http/protobuf</code> at <code>http://127.0.0.1:4318/v1/traces</code> with metrics and logs <code>none</code>. It unsets the four content flags, and <code>start.command</code> passes them as empty. It reaches Claude only when <code>start.command</code> launches Buzz while Buzz is closed (<code>open --env</code>, lines 69-86). <span class="tag v">verified</span></li>
+</ul>
+
+<h3>Codex: what it sends</h3>
+<p>OpenAI's config docs describe <code>[otel]</code> keys, log events and metrics, but <b>no span names</b>. The span facts below come from reading the Codex source at tag <code>rust-v0.172.0</code>, the version Buzz runs. None of it has been observed in an export. <span class="tag i">inferred</span></p>
+<div class="scroll"><table><thead><tr><th>Span (source)</th><th>Attributes</th></tr></thead><tbody>
+<tr><td><code>turn</code> (<code>core/src/tasks/mod.rs</code>; <code>otel.name</code> is set dynamically)</td><td><code>thread.id</code>, <code>turn.id</code>, <code>model</code>, <code>codex.turn.reasoning_effort</code>, <b><code>codex.turn.token_usage.{input_tokens, cached_input_tokens, cache_write_input_tokens, non_cached_input_tokens, output_tokens, reasoning_output_tokens, total_tokens}</code></b>, filled in after the turn</td></tr>
+<tr><td>Tool dispatch (<code>core/src/tools/parallel.rs</code>; <code>otel.name</code> = the tool name; TRACE level)</td><td><code>tool_name</code>, <code>call_id</code>, <code>thread.id</code>, <code>conversation.id</code>, <code>turn.id</code>, <code>tool_source</code>, <code>codex.tool.phase</code>. Whether TRACE-level spans pass the process's global filter: <span class="tag u">unknown</span>.</td></tr>
+<tr><td>Others</td><td><code>mcp.tools.call</code>, <code>session_init.*</code>, <code>thread_spawn</code>, <code>session_loop</code>, <code>submission_dispatch</code>, and app-server request spans. The app-server accepts W3C trace context on each JSON-RPC request.</td></tr>
+</tbody></table></div>
+<figure class="snip up" data-src="upstream:https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/tasks/mod.rs#L441-L455">
+<figcaption><b>Where the Codex turn-span token fields come from: each task opens a "turn" span with thread, turn and model IDs and empty token fields that the code records after the turn.</b><span class="path">github.com/openai/codex @ rust-v0.172.0: codex-rs/core/src/tasks/mod.rs:441-455 (recorded at lines 989 onwards; source read, no span observed)</span></figcaption>
+<pre><code>        let task_span = info_span!(
+            "turn",
+            otel.name = span_name,
+            thread.id = %self.thread_id,
+            turn.id = %turn_context.sub_id,
+            model = %turn_context.model_info().slug,
+            codex.turn.reasoning_effort = %reasoning_effort,
+            codex.turn.token_usage.input_tokens = field::Empty,
+            codex.turn.token_usage.cached_input_tokens = field::Empty,
+            codex.turn.token_usage.cache_write_input_tokens = field::Empty,
+            codex.turn.token_usage.non_cached_input_tokens = field::Empty,
+            codex.turn.token_usage.output_tokens = field::Empty,
+            codex.turn.token_usage.reasoning_output_tokens = field::Empty,
+            codex.turn.token_usage.total_tokens = field::Empty,
+        );</code></pre>
+</figure>
+<ul>
+<li><b>service.name</b> is the "originator" unless overridden (<code>core/src/otel_init.rs</code>). Buzz's rollouts record <code>originator: "buzz_codex_plugin"</code>, so that is the likely service name. <span class="tag i">inferred</span></li>
+<li><b>Privacy:</b> <code>log_user_prompt=false</code> governs log events, which are off anyway. The span fields above carry names and IDs, no prompt text. <span class="tag i">inferred</span> <code>otel.span_attributes</code> can add fixed string attributes to every span, but the config is shared, so it cannot tell agents apart. <span class="tag v">verified</span> (config reference)</li>
+<li><b>Scope:</b> telemetry keys are honoured only in user-level <code>~/.codex/config.toml</code>; a project <code>.codex/config.toml</code> is ignored. Buzz's <code>codex-home/config.toml</code> is a symlink to <code>~/.codex/config.toml</code>. <span class="tag v">verified</span> This Mac also runs a separate Codex app-server daemon (<code>~/.codex/packages/app-server-daemon/…/codex</code>, two processes), which reads the same file, so merging <code>codex-traces.toml</code> would export the owner's other Codex sessions too. <span class="tag i">inferred</span></li>
+</ul>
+
+<h3>OpenClaw: the bundled <code>diagnostics-otel</code> plugin</h3>
+<p>Read from the docs inside the running image (OpenClaw 2026.11.10: <code>/app/docs/gateway/opentelemetry*.md</code>), plus the plugin's <code>package.json</code> (<code>@openclaw/diagnostics-otel</code> 2026.11.10, OTLP proto exporters for traces, metrics and logs). <span class="tag v">verified</span> (docs; not enabled)</p>
+<ul>
+<li><b>Turn it on:</b> enable the plugin (<code>plugins.entries."diagnostics-otel".enabled</code>, and <code>plugins.allow</code> if an allow-list is used), then <code>diagnostics.enabled</code>, <code>diagnostics.otel.enabled</code> and an <code>endpoint</code> (<code>/v1/traces</code> is appended) or <code>tracesEndpoint</code> (exact URL). <code>protocol</code> accepts only <code>http/protobuf</code>. The service name defaults to <code>openclaw</code>. <code>sampleRate</code> sets a root-span ratio sampler; unset means always on.</li>
+<li><b>Signals:</b> traces and metrics default on once enabled, and logs default off. Against Jaeger you would set <code>metrics: false</code> to avoid a 404 per flush.</li>
+<li><b>Spans:</b> <code>openclaw.run</code>, <code>openclaw.harness.run</code>, <code>openclaw.model.call</code> (<code>gen_ai.usage.*</code> and <code>openclaw.model_call.usage.*</code> tokens, request and response bytes, <code>time_to_first_byte_ms</code>, prompt component sizes), <code>openclaw.model.usage</code> (<code>openclaw.tokens.*</code>), <code>openclaw.tool.execution</code> (<code>gen_ai.tool.name</code>, <code>gen_ai.tool.call.id</code>), <code>openclaw.exec</code> (exit code, command length, no command text), <code>openclaw.message.processed</code> and <code>.delivery</code>, <code>openclaw.session.stuck</code>, <code>openclaw.tool.loop</code>, <code>openclaw.context.assembled</code>, <code>openclaw.skill.used</code>, <code>openclaw.memory.pressure</code>, <code>openclaw.gateway.rpc.*</code>.</li>
+<li><b>Privacy:</b> by default no prompt, response, tool input or output, and no session ID. <code>captureContent: true</code> adds all of those. Skill spans may carry a SHA-256 of the delivered instructions. Model requests get a <code>traceparent</code> header.</li>
+<li><b>Hiveyard state:</b> the generated <code>/config/openclaw.json</code> (read-only, from <code>agents/openclaw/generate.sh</code> and <code>openclaw.seed.json</code>) has <code>diagnostics: null</code>. The container is on <code>default</code> and <code>hiveyard-buzz</code>. Jaeger publishes only on the Mac's loopback, and <code>hiveyard-traces</code> is not attached, so there is no route. <span class="tag v">verified</span> / route <span class="tag i">inferred</span></li>
+<li><b>Wiring it would cost containment:</b> joining <code>hiveyard-traces</code> would also give the bot the unauthenticated query API, that is every native trace, including the owner's <code>user.email</code>. Use a separate Jaeger or a write-only collector instead. <span class="tag d">design</span></li>
+</ul>
+<figure class="snip up" data-src="upstream:OpenClaw 2026.11.10 image /app/docs/gateway/opentelemetry/setup.md:18-39">
+<figcaption><b>OpenClaw's documented block for switching on its diagnostics-otel exporter; Hiveyard's generated config has none of it (diagnostics: null).</b><span class="path">/app/docs/gateway/opentelemetry/setup.md:18-39 inside hiveyard-agent-openclaw (read with container exec --user 1000:1000)</span></figcaption>
+<pre><code>{
+  plugins: {
+    allow: ["diagnostics-otel"],   <span class="c"># an allow-list: buzz would have to be listed too (inferred)</span>
+    entries: {
+      "diagnostics-otel": { enabled: true },
+    },
+  },
+  diagnostics: {
+    enabled: true,
+    otel: {
+      enabled: true,
+      endpoint: "http://otel-collector:4318",   <span class="c"># /v1/traces is appended; the container cannot reach the Mac's loopback</span>
+      protocol: "http/protobuf",
+      serviceName: "openclaw-gateway",
+      traces: true,
+      metrics: true,   <span class="c"># against this traces-only Jaeger: a 404 on every flush</span>
+      logs: true,
+      sampleRate: 0.2,
+      flushIntervalMs: 60000,
+    },
+  },
+}</code></pre>
+</figure>
+
+<h3>Buzz: desktop app and relay</h3>
+<ul>
+<li><b>Desktop app:</b> the <code>Buzz</code> binary links <code>opentelemetry-otlp 0.32</code> with only <code>exporter/http/metrics.rs</code> (no trace exporter module) and Mesh-LLM metric names. Buzz v1.0.6 bundles <code>buzz-mesh-compute</code>, which depends on Mesh-LLM (rev <code>e8c9e7f</code>). Mesh-LLM's telemetry doc says it exports metrics-only OTLP/HTTP only when <code>[telemetry]</code> is enabled, and ambient <code>OTEL_*</code> variables are not consumed otherwise. <span class="tag v">verified</span> (binary strings, Cargo.toml) / doc read on the default branch, pinned rev not checked <span class="tag i">inferred</span>. The bundled <code>goose-acp</code>, <code>buzz</code> and <code>buzz-agent-command</code> binaries contain no OTLP strings. <span class="tag v">verified</span> Buzz's own agent visibility (activity frames) is Nostr, not OTLP; see <a href="buzz-agents.html">Buzz agents</a>.</li>
+<li><b>Relay:</b> <code>buzz-relay</code> at the pinned image commit <code>8f3f4e2</code> (<code>crates/buzz-relay/src/telemetry.rs</code>) attaches an OpenTelemetry layer only when <code>OTEL_EXPORTER_OTLP_ENDPOINT</code> is set, and exports spans over OTLP <b>gRPC</b>. Service name <code>buzz-relay</code>, sampler <code>parentbased_always_on</code>. The default span filter is <code>buzz_relay=info,buzz_relay::access=off,buzz_datastore=info</code>, so Postgres spans are included and access lines are not exported "so lines are not shipped twice". <span class="tag v">verified</span> (upstream source). Hiveyard's relay has no such variable, and <code>relay.sh</code> runs it on <code>hiveyard-buzz</code> only, so wiring needs a second network and an endpoint like <code>http://&lt;jaeger IP&gt;:4317</code>. <span class="tag d">design</span> What relay span fields contain (pubkeys, channel IDs): <span class="tag u">unknown</span>.</li>
+</ul>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz/blob/8f3f4e266a25d8112d687cfbc1d41feeeebcaf59/crates/buzz-relay/src/telemetry.rs#L16-L292">
+<figcaption><b>The relay's export switch: without OTEL_EXPORTER_OTLP_ENDPOINT it sends nothing, and with it the span exporter is built on tonic, that is OTLP gRPC.</b><span class="path">github.com/block/buzz @ 8f3f4e2: crates/buzz-relay/src/telemetry.rs:16-18, 188-193, 285-292</span></figcaption>
+<pre><code>//! When `OTEL_EXPORTER_OTLP_ENDPOINT` is **unset** this module is a no-op:
+//! the JSON stdout logs continue to work exactly as before and no OTLP
+//! connection is attempted.
+...
+/// `BUZZ_OTEL_FILTER` to override the default targets. Access lines
+/// (`buzz_relay::access`) are off by default: they already reach stdout, and
+/// exporting them again as span events would duplicate every pubkey.
+pub fn otel_filter&lt;S&gt;(configured: Option&lt;&amp;str&gt;) -&gt; DirectiveFilter&lt;S&gt; {
+    directive_filter(
+        configured.unwrap_or("buzz_relay=info,buzz_relay::access=off,buzz_datastore=info"),
+...
+pub fn try_init_tracer(resource: Resource) -&gt; TracerInit {
+    if std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").is_err() {
+        return TracerInit::Disabled;   <span class="c"># Hiveyard's relay has no such variable</span>
+    }
+
+    let result = opentelemetry_otlp::SpanExporter::builder()
+        .with_tonic()   <span class="c"># gRPC: would target Jaeger's 4317</span>
+        .build();</code></pre>
+</figure>
+
+<h3>Privacy: what leaves each process by default</h3>
+<div class="scroll"><table><thead><tr><th>Source</th><th>Content (prompts, outputs, tool I/O)</th><th>Identity and metadata that is exported</th></tr></thead><tbody>
+<tr><td>Claude</td><td>Redacted by default (<code>user_prompt=&lt;REDACTED&gt;</code>). The repo leaves all four content flags unset. <span class="tag v">verified</span></td><td><code>user.email</code>, <code>user.account_uuid</code>, <code>organization.id</code>, <code>session.id</code>, tool names, <code>bash_argv0</code> (the command's first word), prompt length, token counts. <code>user.email</code> is "always included when available". <span class="tag v">verified</span> (docs)</td></tr>
+<tr><td>Codex</td><td>Not in the span fields read <span class="tag i">inferred</span></td><td><code>thread.id</code>, <code>turn.id</code>, <code>call_id</code>, tool names, model, tokens <span class="tag i">inferred</span></td></tr>
+<tr><td>OpenClaw</td><td>Withheld unless <code>captureContent</code> <span class="tag v">verified</span> (docs)</td><td>Channel, provider, model, tool names, sizes, hashed request IDs</td></tr>
+<tr><td>Relay</td><td><span class="tag u">unknown</span></td><td>Access lines (with pubkeys) excluded by the default filter <span class="tag v">verified</span></td></tr>
+<tr><td>Jaeger itself</td><td colspan="2">Stores all of the above in plaintext on the volume for 7 days. It serves it to any local process without auth. <span class="tag v">verified</span> (config)</td></tr>
+</tbody></table></div>
+<p class="src">https://code.claude.com/docs/en/monitoring-usage; https://code.claude.com/docs/en/agent-sdk/observability; https://learn.chatgpt.com/docs/config-file/config-advanced; https://learn.chatgpt.com/docs/config-file/config-reference; github.com/openai/codex rust-v0.172.0 codex-rs/core/src/tasks/mod.rs, tools/parallel.rs, otel_init.rs, otel/src/provider.rs; OpenClaw image /app/docs/gateway/opentelemetry.md and opentelemetry/{setup,configuration,privacy-and-trace-context,spans-and-events,model-calls-and-metrics}.md; github.com/block/buzz 8f3f4e2 crates/buzz-relay/src/{telemetry.rs,main.rs}, .env.example; github.com/block/buzz-app v1.0.6 src/bundled/claude-code/claude.ts, src/bundled/mesh-compute/compute/Cargo.toml; Mesh-LLM mesh/docs/plugins/telemetry.md; strings .local/Buzz.app/Contents/MacOS/Buzz; github.com/open-telemetry/opentelemetry-collector receiver/otlpreceiver/otlp.go</p>
+
+<h2 id="view">3. How to view it</h2>
+<div class="note warn"><p><strong>Nothing in this section could be run.</strong> Jaeger is not deployed, <code>:16686</code> refuses connections, and <code>checks/trace-smoke.py</code> fails as shown above. The UI steps come from Jaeger's docs and its conventions. The API recipes use the routes and parameter names in the Jaeger v2.23.0 source. The commands to deploy are given but were deliberately not run. <span class="tag d">design</span></p></div>
+
+<h3>Deploy (commands only; not run)</h3>
+<pre><code># 0. pre-flight: every line must be empty after the colon (today 4318 is not)
+for p in 4317 4318 16686; do printf '%s: ' $p; lsof -nP -iTCP:$p -sTCP:LISTEN | awk 'NR&gt;1{printf "%s %s ", $1, $9}'; echo; done
+
+# 1a. Jaeger only (recommended; touches nothing else)
+observability/jaeger.sh start                 # pull image, create network + volume, run container
+trace_id=$(checks/trace-smoke.py) &amp;&amp; echo "$trace_id"   # one synthetic span in, found again
+
+# 1b. or the full stack (also builds/starts GBrain first; a GBrain failure stops before Jaeger)
+./start.command --full                        # no agent restart
+./hiveyard up --full                          # same, then agents/agent start-desired: recreates the running OpenClaw container
+
+# operate
+observability/jaeger.sh logs                  # container logs
+observability/jaeger.sh stop                  # stop; volume kept   (./stop.command and ./hiveyard down also call it)
+./hiveyard status                             # expect: hiveyard-jaeger running hiveyard-traces 127.0.0.1:4317-&gt;4317/tcp, …</code></pre>
+<p>Native exporters are separate steps. <b>Claude:</b> quit Buzz when every agent is idle, then run <code>./start.command --core</code>. With Buzz already open, <code>start.command</code> only warns: "Buzz is already open with its existing environment." <b>Codex:</b> merge <code>observability/codex-traces.toml</code> into <code>~/.codex/config.toml</code> and restart Buzz. This affects every Codex session of this macOS user. <span class="tag v">verified</span> (start.command lines 69-86; observability/README.md)</p>
+
+<h3>Jaeger UI, step by step</h3>
+<ol>
+<li>Open <code>http://127.0.0.1:16686</code>. It lands on <b>Search</b>.</li>
+<li><b>Service</b>: pick one that has sent spans. Expected names: <code>hiveyard-storage-check</code> (the smoke span), <code>claude-code</code>, the Codex service (likely <code>buzz_codex_plugin</code> <span class="tag i">inferred</span>), and, only if wired, <code>openclaw</code> and <code>buzz-relay</code>.</li>
+<li><b>Operation</b>: <code>all</code>, or a root such as <code>claude_code.interaction</code> to list whole turns.</li>
+<li><b>Tags</b>: space-separated <code>key=value</code>, for example <code>session.id=&lt;uuid&gt;</code>, <code>request_id=req_…</code>, <code>tool_use_id=toolu_…</code>, <code>tool_name=Bash</code>, <code>thread.id=&lt;uuid&gt;</code>, <code>error=true</code>. <span class="tag i">inferred</span> (UI convention)</li>
+<li><b>Lookback</b>, <b>Min/Max Duration</b> (for example Min <code>2m</code> to find slow turns), <b>Limit Results</b>. Then <b>Find Traces</b>. You get a scatter plot (duration over time) and a list: root service and operation, span count, duration, start time, services touched.</li>
+<li>Click a trace. The <b>timeline</b> shows one bar per span, nested by parent. Click a span to see its <b>Tags</b> (attributes), <b>Process</b> (resource: <code>service.name</code>, account attributes), <b>Logs</b> (span events such as retry attempts) and its span ID. Critical-path highlighting is on by default (<code>criticalPathEnabled</code>). <span class="tag v">verified</span> (UI config doc)</li>
+<li>View switcher (top right): <b>Trace Timeline</b>, <b>Trace Graph</b>, <b>Trace Statistics</b> (count and time per operation; this is where loops show up), <b>Trace Spans Table</b>, <b>Trace Flamegraph</b>, <b>Trace JSON</b> / <b>JSON (unadjusted)</b>. <span class="tag i">inferred</span> (Jaeger UI, not exercised on 2.23)</li>
+<li><b>Compare</b>: tick two traces in the result list, then <b>Compare Traces</b>, for a structural diff (for example the same task on two runs). <span class="tag i">inferred</span></li>
+<li><b>System Architecture</b> (dependencies menu, on by default): a service-to-service graph derived from parent/child spans across services. Badger ships a dependency store. In Hiveyard each trace stays inside one service, because no context crosses Buzz, so expect isolated nodes or an empty graph. <span class="tag i">inferred</span></li>
+<li><b>Monitor</b> tab: hidden by default (<code>monitor.menuEnabled: false</code>). It needs a metrics backend, which this design lacks. <span class="tag v">verified</span> (UI config doc)</li>
+<li><b>Deep links</b>: <code>/trace/&lt;trace-id&gt;</code> and <code>/search?service=claude-code&amp;lookback=1h&amp;limit=20</code>. <span class="tag v">verified</span> (UI doc). Pasting a trace ID into the top search box opens it directly. <span class="tag i">inferred</span></li>
+<li><b>JSON export</b>: the Trace JSON view, or the API below. The UI can also load a saved JSON file (<code>disableFileUploadControl</code> defaults to false), which helps when the 7-day TTL has removed the original. <span class="tag i">inferred</span></li>
+</ol>
+
+<h3>Reading a Claude turn (illustrative, not a captured trace)</h3>
+<div class="diagram"><pre>
+ claude-code  claude_code.interaction  session.id=…  user_prompt=&lt;REDACTED&gt;   |=========================================| 38.4 s
+   claude_code.llm_request  model=claude-opus-5-5  ttft_ms  input/output/cache_*_tokens  request_id=req_…   |======|
+   claude_code.tool  tool_name=Bash  bash_argv0=python3  tool_use_id=toolu_…                                       |===========|
+     claude_code.tool.blocked_on_user  decision=accept                                                             |
+     claude_code.tool.execution  success=true                                                                       |==========|
+   claude_code.llm_request  attempt=2  (span event gen_ai.request.attempt)                                                      |=====|
+   claude_code.tool  tool_name=mcp__buzz__send                                                                                       |=|
+   claude_code.llm_request  stop_reason=end_turn                                                                                       |===|
+ Read it as: the long bars are where the time went; the attempt=2 span is a retry; the tool count tells you how much it did.
+</pre></div>
+
+<h3>HTTP API recipes (not run)</h3>
+<pre><code>J=http://127.0.0.1:16686
+# services (api_v3; trace-smoke.py uses this one)
+curl -s "$J/api/v3/services" | jq -r '.services[]'
+# operations of one service
+curl -s -G "$J/api/v3/operations" --data-urlencode service=claude-code | jq -r '.operations[] | "\(.spanKind)\t\(.name)"'
+
+# find traces (api_v3 needs a time window; RFC 3339)
+end=$(date -u +%Y-%m-%dT%H:%M:%SZ); start=$(date -u -v-1H +%Y-%m-%dT%H:%M:%SZ)
+curl -s -G "$J/api/v3/traces" \
+  --data-urlencode query.serviceName=claude-code \
+  --data-urlencode query.startTimeMin="$start" --data-urlencode query.startTimeMax="$end" \
+  --data-urlencode query.searchDepth=20 \
+| jq -r '.result.resourceSpans[].scopeSpans[].spans[]
+         | select((.parentSpanId // "") == "")
+         | [.traceId, .name, (((.endTimeUnixNano|tonumber) - (.startTimeUnixNano|tonumber)) / 1e9)] | @tsv'
+#   add an attribute filter (URL-encoded JSON map):
+#   --data-urlencode 'query.attributes={"session.id":"&lt;uuid&gt;"}'
+#   no match returns HTTP 404 with a JSON error body
+
+# one trace, legacy JSON (what the UI's JSON view and trace-smoke.py read); durations in microseconds
+curl -s "$J/api/traces/$trace_id" \
+| jq -r '.data[0].spans[] | [.operationName, .duration,
+          ([.tags[] | select(.key | test("tokens$|^tool_name$|^request_id$")) | "\(.key)=\(.value)"] | join(" "))] | @tsv'
+# span count per operation (loop check)
+curl -s "$J/api/traces/$trace_id" | jq '.data[0].spans | group_by(.operationName) | map({op: .[0].operationName, n: length})'
+# the same trace as OTLP JSON, for the private evidence directory
+curl -s "$J/api/v3/traces/$trace_id" &gt; "$evidence/trace-$trace_id.json"
+# service dependency edges, last 24 h (internal API)
+curl -s "$J/api/dependencies?endTs=$(( $(date +%s) * 1000 ))&amp;lookback=86400000" | jq .</code></pre>
+<ul>
+<li>Jaeger 2.23.0's canonical api_v3 parameters are camelCase (<code>query.serviceName</code>, <code>query.startTimeMin</code>, <code>query.searchDepth</code>). The older snake_case names still work as deprecated aliases. <span class="tag v">verified</span> (<code>apiv3/query_parser.go</code> at v2.23.0)</li>
+<li>The 2.23.0 internal API has <b>no</b> <code>/api/services</code> or <code>/api/traces?service=</code> search, so older blog recipes fail. Its routes are <code>/api/traces/{id}</code>, <code>/api/dependencies</code>, <code>/api/deep-dependencies</code>, <code>/api/metrics/*</code>, <code>/api/archive/{id}</code>, <code>/api/transform</code> and <code>/api/quality-metrics</code>. Jaeger calls it "intentionally undocumented and subject to change". <span class="tag v">verified</span> (<code>http_handler.go</code> at v2.23.0; APIs doc)</li>
+<li>Root detection and hex trace IDs in the OTLP JSON output: <span class="tag i">inferred</span>. Adjust the <code>jq</code> if the shape differs.</li>
+</ul>
+<figure class="snip up" data-src="upstream:https://github.com/jaegertracing/jaeger/tree/v2.23.0/cmd/jaeger/internal/extension/jaegerquery/internal (apiv3/http_gateway.go:34-40; http_handler.go:105-114)">
+<figcaption><b>The query routes Jaeger 2.23.0 registers, which the recipes above rely on: api_v3 under /api/v3, and an internal API under /api with trace-by-ID but no services or search route.</b><span class="path">github.com/jaegertracing/jaeger @ v2.23.0: cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/http_gateway.go:34-40 and http_handler.go:105-114</span></figcaption>
+<pre><code>	routeGetTrace      = "/api/v3/traces/{" + paramTraceID + "}"   <span class="c"># apiv3/http_gateway.go</span>
+	routeFindTraces    = "/api/v3/traces"
+	routeFindSummaries = "/api/v3/trace-summaries"
+	routeFindSpans     = "/api/v3/spans"
+	routeGetServices   = "/api/v3/services"
+	routeGetOperations = "/api/v3/operations"
+	routeCapabilities  = "/api/v3/capabilities"
+...
+func (aH *APIHandler) RegisterRoutes(router *http.ServeMux) {   <span class="c"># http_handler.go: each route gets the /api prefix</span>
+	aH.handleFunc(router, aH.getTrace, http.MethodGet, "/traces/{%s}", traceIDParam)
+	aH.handleFunc(router, aH.archiveTrace, http.MethodPost, "/archive/{%s}", traceIDParam)
+	aH.handleFunc(router, aH.transformOTLP, http.MethodPost, "/transform")
+	aH.handleFunc(router, aH.dependencies, http.MethodGet, "/dependencies")
+	aH.handleFunc(router, aH.deepDependencies, http.MethodGet, "/deep-dependencies")
+	aH.handleFunc(router, aH.latencies, http.MethodGet, "/metrics/latencies")
+	aH.handleFunc(router, aH.calls, http.MethodGet, "/metrics/calls")
+	aH.handleFunc(router, aH.errors, http.MethodGet, "/metrics/errors")
+	aH.handleFunc(router, aH.getQualityMetrics, http.MethodGet, "/quality-metrics")</code></pre>
+</figure>
+
+<h3>How the repo's own scripts use it</h3>
+<div class="scroll"><table><thead><tr><th>Script</th><th>What it does with Jaeger</th><th>Evidence</th></tr></thead><tbody>
+<tr><td><code>checks/trace-smoke.py [TRACE_ID]</code></td><td>Polls <code>GET :16686/api/v3/services</code> up to 30 times (about 15 s), accepting <code>{}</code> or <code>{"services":[…]}</code>. Without an argument it posts one OTLP/JSON span (service and operation <code>hiveyard-storage-check</code>, 1 µs long, random 32-hex trace ID) to <code>:4318/v1/traces</code> and fails if <code>partialSuccess.rejectedSpans</code> is non-zero. It then polls <code>GET :16686/api/traces/&lt;id&gt;</code> up to 20 times for a span with that trace ID and operation, and prints the trace ID. With an argument it skips the send, which makes it the retention check after a restart. It never touches agent traffic.</td><td><span class="tag v">verified</span> (source; failure path ran)</td></tr>
+<tr><td><code>observability/transcript-ref.py TRANSCRIPT LINE</code></td><td>Does <b>not</b> talk to Jaeger. It prints the IDs you would look up there: <code>runtime</code>, <code>session</code> (Claude <code>sessionId</code>, Codex <code>session_meta.payload.id</code>), <code>record_sha256</code>, <code>tool_ids</code> (Claude <code>tool_use.id</code> / <code>tool_result.tool_use_id</code>, Codex <code>call_id</code>), and for a routed prompt <code>buzz_root</code> and <code>buzz_agent</code>.</td><td><span class="tag v">verified</span> (source)</td></tr>
+<tr><td>Joining the two (manual)</td><td>Claude: <code>session</code> = span <code>session.id</code>, <code>tool_ids</code> = <code>claude_code.tool</code> <code>tool_use_id</code>, transcript <code>requestId</code> = <code>claude_code.llm_request</code> <code>request_id</code>. Codex: <code>session</code> = <code>thread.id</code> (likely), <code>tool_ids</code> = <code>call_id</code>. Search those as Tags and copy the trace ID into the record, or write <code>unlinked</code>.</td><td>attribute names <span class="tag v">verified</span> (Claude docs) / Codex source <span class="tag i">inferred</span> / equality of values <span class="tag i">inferred</span></td></tr>
+</tbody></table></div>
+<figure class="snip src" data-src="checks/trace-smoke.py:30-60">
+<figcaption><b>What the smoke check sends and then looks for: one 1-microsecond OTLP/JSON span posted to :4318, found again by trace ID through the UI's JSON API on :16686.</b><span class="path">checks/trace-smoke.py:30-60</span></figcaption>
+<pre><code>def send(trace_id):
+    now = time.time_ns()
+    payload = {"resourceSpans": [{
+        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": NAME}}]},
+        "scopeSpans": [{"scope": {"name": NAME}, "spans": [{
+            "traceId": trace_id, "spanId": secrets.token_hex(8), "name": NAME,
+            "startTimeUnixNano": str(now - 1000), "endTimeUnixNano": str(now),
+        }]}],
+    }]}
+    request = Request("http://127.0.0.1:4318/v1/traces", data=json.dumps(payload).encode(),   <span class="c"># OTLP/HTTP with a JSON body</span>
+                      headers={"Content-Type": "application/json"})
+...
+def lookup(trace_id):
+    for _ in range(20):
+...
+            with urlopen("http://127.0.0.1:16686/api/traces/" + trace_id, timeout=3) as response:   <span class="c"># the internal JSON API the UI reads</span>
+                data = json.load(response).get("data") or []
+            if any(span.get("traceID") == trace_id and span.get("operationName") == NAME
+                   for trace in data for span in trace.get("spans", [])):
+                return</code></pre>
+</figure>
+<p class="src">checks/trace-smoke.py; observability/transcript-ref.py; observability/README.md; https://www.jaegertracing.io/docs/2.23/architecture/apis/; https://www.jaegertracing.io/docs/2.23/frontend-ui/; github.com/jaegertracing/jaeger v2.23.0 cmd/jaeger/internal/extension/jaegerquery/internal/{http_handler.go,apiv3/http_gateway.go,apiv3/query_parser.go}</p>
+
+<h2 id="uses">4. What Jaeger would actually get Hiveyard</h2>
+<p>Ranked by value per unit of setup, against this project's real problems: an unproven handoff, evidence that must point at something checkable, and opaque agent turns. "Supported today" means the repo already has the pieces, even though nothing runs.</p>
+<div class="scroll"><table><thead><tr><th>#</th><th>Use</th><th>What must emit</th><th>What you would see</th><th>Honest limits</th><th>Supported today?</th></tr></thead><tbody>
+<tr><td>1</td><td><b>See inside one Claude turn</b>: which tools ran, how long each took, model latency, retries</td><td>Claude traces (repo config exists), Jaeger up, Buzz relaunched through <code>start.command</code></td><td>The interaction tree. <code>ttft_ms</code> and <code>duration_ms</code> per request, per-request token tags, <code>tool_name</code>, <code>bash_argv0</code>, permission waits.</td><td>Beta schema. No cost. Tokens per request, not totals. Spans appear only when they end, in batches of about 5 s. Identity attributes are included.</td><td>Config yes; run no <span class="tag d">design</span></td></tr>
+<tr><td>2</td><td><b>Same for a Codex turn</b></td><td>Merge <code>codex-traces.toml</code></td><td>A <code>turn</code> span with <code>codex.turn.token_usage.*</code>, and tool-dispatch spans named by tool with <code>call_id</code></td><td>Spans undocumented by OpenAI (source-read). TRACE-level tool spans may be filtered <span class="tag u">unknown</span>. The merge affects every Codex session on this login.</td><td>Config yes; merge no <span class="tag d">design</span></td></tr>
+<tr><td>3</td><td><b>Evidence record: link transcript line, span and Buzz event</b></td><td>As in 1 and 2</td><td>The exact span for a <code>transcript-ref.py</code> row (Tags search on <code>tool_use_id</code>, <code>call_id</code>, <code>session.id</code> or <code>request_id</code>), whose trace ID goes in the acceptance table's <b>Trace</b> column</td><td>Manual. Spans are unsigned and any local process (including the agent's own shell) can write fake ones, so they corroborate and do not prove; the signed relay event and the transcript hash stay primary. The 7-day TTL means you must export the trace JSON into the private evidence directory.</td><td>Transcript side yes (<code>transcript-ref.py</code> <span class="tag v">verified</span>); trace side <span class="tag d">design</span></td></tr>
+<tr><td>4</td><td><b>Find stuck or slow turns</b></td><td>As in 1 and 2 (OpenClaw has <code>openclaw.session.stuck</code> if wired)</td><td>Min-duration search on <code>claude_code.interaction</code> or Codex <code>turn</code>. Long <code>blocked_on_user</code>. <code>attempt</code> &gt; 1, <code>status_code</code>, <code>error</code>.</td><td>An in-flight root span is not exported until it ends, so a truly stuck turn shows only finished children, under a missing parent. No alerting. Buzz wake and queue latency is invisible unless the relay is wired. <span class="tag i">inferred</span></td><td><span class="tag d">design</span></td></tr>
+<tr><td>5</td><td><b>Spot runaway loops</b></td><td>As in 1 and 2; OpenClaw's loop detector emits <code>openclaw.tool.loop</code></td><td>Trace Statistics: dozens of <code>llm_request</code> or the same <code>tool_name</code> repeated in one interaction</td><td>After the fact and per turn. A loop across turns needs a <code>session.id</code> search. No alert. Totals are still metrics.</td><td><span class="tag d">design</span></td></tr>
+<tr><td>6</td><td><b>Reconstruct one handoff across agents</b> (coordinator to builder to human)</td><td>Today: separate traces per turn, joined by hand through the Buzz root and timestamps. Design A: the sending agent adds its trace ID to the room message. For Claude, <code>$TRACEPARENT</code> in a Bash call holds it (field 2). Design B: Buzz carries <code>traceparent</code> in message tags and starts the receiving turn with it. Claude SDK sessions honour inbound <code>TRACEPARENT</code>, and Codex's app-server accepts per-request trace context.</td><td>A: a trace ID in the Buzz message that you paste into Jaeger's search. B: one trace spanning both agents' turns.</td><td>A is cooperative: the agent can omit or misstate it. Whether Codex gives shells <code>TRACEPARENT</code> is <span class="tag u">unknown</span>. B needs a Buzz change; v1.0.6 does nothing like it <span class="tag i">inferred</span>. Jaeger cannot stitch separate traces.</td><td>No <span class="tag d">design</span></td></tr>
+<tr><td>7</td><td><b>Compare a contained OpenClaw turn with a native one</b></td><td>OpenClaw <code>diagnostics-otel</code> (traces only, metrics off) plus a route to a trace store</td><td><code>openclaw.run</code> / <code>model.call</code> / <code>tool.execution</code> against <code>claude_code.*</code>: durations, tool counts, model time to first byte</td><td>Different schemas: compare shapes and timings, not field by field. A route to this Jaeger gives the bot read access to every native trace, so use a separate instance or a write-only collector.</td><td>No <span class="tag d">design</span></td></tr>
+<tr><td>8</td><td><b>Relay and database latency</b></td><td><code>buzz-relay</code> OTLP gRPC (a variable plus a second network in <code>relay.sh</code>)</td><td><code>buzz-relay</code> spans, including Postgres spans</td><td>Unknown field contents (pubkeys). One more container on the trace network.</td><td>No <span class="tag d">design</span></td></tr>
+</tbody></table></div>
+<h3>What Jaeger will not give you</h3>
+<ul>
+<li><b>Token totals and cost</b> per agent, room or day. Those are metrics, and this design keeps none. Use the transcript recipes on <a href="observability.html#token-usage-per-agent-per-room-overall">Tracing, tokens &amp; agent-to-agent</a>. Adding them would mean a collector with a metrics backend. <span class="tag d">design</span></li>
+<li><b>What was said.</b> Content is redacted. The Buzz history is in the relay's Postgres, and the reasoning is in the transcripts.</li>
+<li><b>Sampling surprises:</b> Claude's sampler is not documented (<span class="tag u">unknown</span>; probably always on). OpenClaw has <code>sampleRate</code>, and the relay uses <code>parentbased_always_on</code>. At this project's volume nothing needs sampling.</li>
+<li><b>Anything older than about 7 days</b>, or a tamper-proof record.</li>
+</ul>
+
+<h2 id="review">5. Review of the repo's Jaeger and observability docs</h2>
+<h3>Wrong, stale or over-claimed</h3>
+<div class="scroll"><table><thead><tr><th>#</th><th>Where</th><th>Statement</th><th>Problem</th></tr></thead><tbody>
+<tr><td>1</td><td><code>site/concepts.html</code>:36, :64</td><td>"Agents send OTLP traces to Jaeger." / "Both agents export traces."</td><td><b>Over-claim.</b> Neither does on the setup Mac. Claude needs Buzz launched by <code>start.command</code>, Codex needs a manual merge, and Jaeger was never deployed. <span class="tag v">verified</span></td></tr>
+<tr><td>2</td><td><code>site/index.html</code>:28</td><td>"The relay, memory and traces run on your machine."</td><td>The design is stated as the current state. Here only the relay runs. <span class="tag v">verified</span></td></tr>
+<tr><td>3</td><td><code>README.md</code>:93; <code>site/reference.html</code>:40</td><td>"Volume <code>hiveyard-jaeger-badger</code>, seven days of spans."</td><td>Present tense, but the volume does not exist. 168 h is a per-span TTL, not a retention guarantee, and there is no backup. <span class="tag v">verified</span></td></tr>
+<tr><td>4</td><td><code>docs/acceptance.md</code>:62</td><td>"The native Jaeger binary validated its configuration and reopened its Badger files."</td><td>Ambiguous and unverifiable. Which binary? Not the pinned container image, and no artifact is kept. It does not exercise OTLP ingest, query, the container or the port mapping, yet it reads as tracing evidence. <span class="tag u">unknown</span> what ran</td></tr>
+<tr><td>5</td><td><code>README.md</code>:115; <code>site/setup.html</code>:81</td><td>"Run <code>./start.command --full</code> to add GBrain and Jaeger." / "…and starts Jaeger."</td><td>Incomplete. It fails if 4317, 4318 or 16686 is taken (4318 is, here). GBrain runs first and a GBrain failure blocks Jaeger. <code>./hiveyard up --full</code> also recreates a running OpenClaw container. Starting Jaeger does not make any agent export. <span class="tag v">verified</span> (code)</td></tr>
+<tr><td>6</td><td><code>observability/README.md</code>:20</td><td>"use Jaeger's UI to open its trace and record the native session or request ID"</td><td>No instructions, and no attribute names. They exist: Claude <code>session.id</code>, <code>request_id</code>, <code>tool_use_id</code>; Codex <code>thread.id</code>, <code>turn.id</code>, <code>call_id</code>.</td></tr>
+<tr><td>7</td><td><code>observability/README.md</code>:26</td><td>"This config enables traces and disables prompt text, tool contents, raw API bodies, logs and metrics."</td><td>True but incomplete. Spans still carry <code>user.email</code>, <code>user.account_uuid</code>, <code>organization.id</code>, tool names and <code>bash_argv0</code>, into a store with no auth. <span class="tag v">verified</span> (vendor docs)</td></tr>
+<tr><td>8</td><td><code>observability/README.md</code>:28</td><td>"Jaeger accepts traces with this configuration."</td><td>It does not say that metrics and logs are rejected (404 or Unimplemented), so token totals and cost will never be in Jaeger. <span class="tag v">verified</span></td></tr>
+<tr><td>9</td><td><code>observability/README.md</code>:22; <code>README.md</code>:147</td><td>Ports, network, "Native Mac agents use loopback"</td><td>Correct to the code, but silent on port conflicts. It does not say that no container is on <code>hiveyard-traces</code>, so OpenClaw and the relay cannot report. <span class="tag v">verified</span></td></tr>
+<tr><td>10</td><td><code>observability/README.md</code>:3, :27</td><td>"Use a dedicated team macOS login" / the Codex merge "also covers other Codex sessions using that home"</td><td>The setup Mac is the owner's personal login, which has other projects' Codex trust entries and a separate Codex app-server daemon. The docs do not flag this deviation or its consequence: the merge would export the owner's unrelated Codex work. <span class="tag i">inferred</span></td></tr>
+<tr><td>11</td><td><code>observability/README.md</code>:27</td><td>Codex section</td><td>No expected service name and no span names. OpenAI does not document them, and the 0.172.0 source has them, including token fields on the turn span.</td></tr>
+<tr><td>12</td><td><code>observability/jaeger.sh</code> (behaviour, undocumented)</td><td>Reuse check</td><td>Published ports are not compared, so a port change needs <code>container delete hiveyard-jaeger</code> first. No doc says this. <span class="tag v">verified</span></td></tr>
+<tr><td>13</td><td><code>README.md</code>:45-47 diagram</td><td>Dotted Claude and Codex arrows to Jaeger</td><td>Fine as design, but unlabelled. It omits that OpenClaw and the relay can export and are not wired.</td></tr>
+<tr><td>14</td><td><code>INSTRUCT_CODEX.md</code> (untracked)</td><td>Items 4 and 6 and the trace-smoke <code>OSError</code> note</td><td>Stale. <code>start.command</code> now passes <code>--env</code> (lines 73-85), <code>jaeger.sh</code> compares the image digest and config hash (lines 30-38), and <code>trace-smoke.py</code> catches <code>OSError</code> (lines 24, 75). <span class="tag v">verified</span></td></tr>
+<tr><td>15</td><td>Everywhere</td><td>(absent)</td><td>No doc mentions OpenClaw's bundled <code>diagnostics-otel</code>, the relay's OTLP support, Buzz's metrics-only exporter, or how to view traces.</td></tr>
+</tbody></table></div>
+<p>Accurate as written: <code>README.md</code>:16 ("Jaeger span retention | Pending"), <code>docs/acceptance.md</code>:64 (retention and trace correlation "need a deployment run") and the acceptance table's <code>unlinked</code> Trace column. <span class="tag v">verified</span></p>
+
+<h3>What an operator needs that is missing</h3>
+<ul>
+<li>A pre-flight port check and the port-change procedure (#12)</li>
+<li>Viewing instructions for the UI and API, and the join attributes per runtime</li>
+<li>What the spans contain (identity) and who can read them (any local process)</li>
+<li>Which runtimes are wired, which could be, and at what containment cost</li>
+<li>Retention operations: export a trace before the TTL, wipe the store (stop, <code>container delete hiveyard-jaeger</code>, <code>container volume delete hiveyard-jaeger-badger</code>), disk growth</li>
+<li>How to confirm an exporter is live: the env names on the Buzz process, the service appearing in <code>/api/v3/services</code>, and <code>CLAUDE_CODE_OTEL_DIAG_STDERR=1</code> for silent failures</li>
+</ul>
+
+<h3>Ready-to-paste snippets <span class="tag d">design</span></h3>
+<p><b>A. <code>observability/README.md</code>: insert before "Start the trace store"</b></p>
+<pre><code>## Check the trace ports first
+
+Jaeger publishes 127.0.0.1:4317 (OTLP gRPC), 127.0.0.1:4318 (OTLP HTTP) and 127.0.0.1:16686 (UI and query API).
+If another program holds one of them, `observability/jaeger.sh start` fails when Apple Container binds it.
+Check before starting:
+
+    for p in 4317 4318 16686; do lsof -nP -iTCP:$p -sTCP:LISTEN; done
+
+Any output means the port is taken. Either free it, or move Hiveyard's host port: change the `-p` mapping in
+`observability/jaeger.sh`, the endpoints in `observability/claude-traces.env` and `observability/codex-traces.toml`,
+and the URL in `checks/trace-smoke.py`. The container port stays 4318. `jaeger.sh` reuses an existing
+`hiveyard-jaeger` container without comparing its ports, so run `container delete hiveyard-jaeger` first
+(the span volume is kept).</code></pre>
+<p><b>B. <code>observability/README.md</code>: new section "View traces"</b></p>
+<pre><code>## View traces
+
+Open http://127.0.0.1:16686, choose a service (`claude-code` for Claude, the Codex originator for Codex,
+`hiveyard-storage-check` for the smoke span) and Find Traces. A Claude turn is one `claude_code.interaction`
+trace with `claude_code.llm_request` and `claude_code.tool` children. Search Tags with `key=value`.
+
+| Transcript field (`transcript-ref.py`) | Claude span attribute        | Codex span attribute |
+| --- | --- | --- |
+| `session`                              | `session.id`                 | `thread.id`          |
+| `tool_ids`                             | `tool_use_id` (claude_code.tool) | `call_id`        |
+| transcript `requestId`                 | `request_id` (claude_code.llm_request) | (none)     |
+
+From a shell: `curl -s http://127.0.0.1:16686/api/v3/services`, and `curl -s http://127.0.0.1:16686/api/traces/TRACE_ID`.
+Spans expire after seven days, so save `curl -s http://127.0.0.1:16686/api/v3/traces/TRACE_ID` into the private evidence
+directory when a trace backs a record.</code></pre>
+<p><b>C. <code>observability/README.md</code>: replace the last two sentences of the Claude bullet</b></p>
+<pre><code>This config exports traces only. Prompt text, tool contents and raw API bodies stay out, but every span carries
+the signed-in account (`user.email`, `user.account_uuid`, `organization.id`), the session ID, tool names and the
+first word of each Bash command. The trace store has no login: any local process can read and write it.
+Jaeger keeps no metrics or logs, so token totals and cost stay in the native transcripts.</code></pre>
+<p><b>D. <code>observability/README.md</code>: new section "Which runtimes report"</b></p>
+<pre><code>| Runtime | Exporter | Wired by Hiveyard |
+| --- | --- | --- |
+| Claude Code (Buzz) | OTLP HTTP traces | Yes, when Buzz is launched by `./start.command` with Buzz closed |
+| Codex (Buzz) | OTLP HTTP traces | Yes, after merging `codex-traces.toml` into the login's `~/.codex/config.toml` |
+| OpenClaw | bundled `diagnostics-otel`, OTLP HTTP protobuf | No. Its container has no route to Jaeger, and adding one exposes the query API to the agent. |
+| Buzz relay | OTLP gRPC traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set | No. The relay is not on `hiveyard-traces`. |</code></pre>
+<p><b>E. <code>README.md</code>:93: Jaeger row, last cell</b></p>
+<pre><code>Volume `hiveyard-jaeger-badger`; spans expire after seven days (Badger TTL). Created on the first `jaeger.sh start`.</code></pre>
+<p><b>F. <code>site/concepts.html</code>:36 and :64</b></p>
+<pre><code>Agents can send OTLP traces to Jaeger once tracing is enabled for them (see the tracing guide).
+…
+Both agents can export traces. Claude needs Buzz launched by the start script; Codex needs its telemetry settings merged.</code></pre>
+<p><b>G. <code>docs/acceptance.md</code>:62: Tracing row</b></p>
+<pre><code>| Tracing | Not deployed on the setup Mac. A Jaeger 2.23.0 binary run outside Apple Container accepted `jaeger.yaml`
+and reopened its Badger files. The container, OTLP ingest, query and retention have not been exercised. |</code></pre>
+<p><b>H. <code>site/setup.html</code>:81: append</b></p>
+<pre><code>Jaeger needs ports 4317, 4318 and 16686 free on loopback. Starting it does not make the agents export:
+see the tracing guide. ./hiveyard up --full also restarts any contained agent recorded as running.</code></pre>
+<p class="src">README.md; observability/README.md; docs/acceptance.md; site/{index,concepts,reference,setup}.html; docs/getting-started.html and INSTRUCT_CODEX.md (both untracked); observability/jaeger.sh; agents/agent (start-desired)</p>
+
+<h2 id="first-traces">6. First traces: walk-through for the day it is deployed</h2>
+<p>All of this is <span class="tag d">design</span>. The expected output comes from the code, and none of it has been run. It assumes the port conflict has been resolved by option A (stop Narad) or C (port 14318). With C, replace 4318 with 14318 on the Mac side.</p>
+<ol>
+<li><b>Pre-flight.</b> <code>for p in 4317 4318 16686; do lsof -nP -iTCP:$p -sTCP:LISTEN; done</code>. Expect: no output.</li>
+<li><b>Start the store.</b> <code>observability/jaeger.sh start</code>. Expect: image pull progress (first time only), then network and volume creation messages on stderr, then the new container's identifier. Exact text: <span class="tag u">unknown</span>.</li>
+<li><b>Inventory.</b> <code>./hiveyard status</code>. Expect a row like <code>hiveyard-jaeger  running  hiveyard-traces  127.0.0.1:4317-&gt;4317/tcp, 127.0.0.1:4318-&gt;4318/tcp, 127.0.0.1:16686-&gt;16686/tcp</code>. This is the row format from <code>checks/status.sh</code>. <span class="tag v">verified</span> (format)</li>
+<li><b>Smoke span.</b> <code>trace_id=$(checks/trace-smoke.py) &amp;&amp; echo "$trace_id"</code>. Expect one 32-hex line within about 15 s. "Local Jaeger query service is unavailable." means Jaeger is not up yet; check <code>observability/jaeger.sh logs</code>.</li>
+<li><b>See it.</b> <code>curl -s http://127.0.0.1:16686/api/v3/services</code>. Expect <code>{"services":["hiveyard-storage-check"]}</code>, possibly with Jaeger's own service <span class="tag u">unknown</span>. In the UI, choose that service and Find Traces: one trace, one span, about 1 µs.</li>
+<li><b>Retention.</b> <code>observability/jaeger.sh stop &amp;&amp; observability/jaeger.sh start &amp;&amp; checks/trace-smoke.py "$trace_id"</code>. Expect the same ID printed again. Record it for <code>docs/acceptance.md</code>.</li>
+<li><b>Claude exporter.</b> When every agent is idle, quit Buzz, then run <code>./start.command --core</code>. Using <code>./hiveyard up --core</code> instead also recreates the OpenClaw container. Confirm the names reached Buzz: <code>ps -E -p "$(pgrep -x Buzz)" -o command= | tr ' ' '\n' | grep -oE '^(OTEL_[A-Z_]+|CLAUDE_CODE_[A-Z_]*TELEMETRY[A-Z_]*)=' | sort -u</code>. Expect 13 names: 9 with values and the 4 <code>OTEL_LOG_*</code> names passed empty.</li>
+<li><b>One Claude turn.</b> In <code>project-smoke</code>, mention the coordinator with a harmless request. About 5 s after the turn ends, <code>/api/v3/services</code> should list <code>claude-code</code>. In the UI: service <code>claude-code</code>, operation <code>claude_code.interaction</code>, Find Traces, open the newest.</li>
+<li><b>Join it.</b> The transcript is the newest file in <code>~/.claude/projects/-Users-example-experiments-hiveyard--local-handoff-planning/</code>. Its filename (the session UUID) should equal the span's <code>session.id</code>. Compare request IDs: <code>jq -r 'select(.type=="assistant") | .requestId' "$f" | sort -u</code> against <code>curl -s http://127.0.0.1:16686/api/traces/$id | jq -r '.data[0].spans[].tags[] | select(.key=="request_id") | .value' | sort -u</code>. Expect the same set. <span class="tag i">inferred</span></li>
+<li><b>Codex exporter (optional, user-wide).</b> Merge <code>observability/codex-traces.toml</code> into <code>~/.codex/config.toml</code>, restart Buzz, and mention the builder. Expect a new service (likely <code>buzz_codex_plugin</code>) with a turn span carrying <code>thread.id</code>, which should match the rollout's <code>session_meta.payload.id</code>. <span class="tag i">inferred</span></li>
+<li><b>Record.</b> <code>observability/transcript-ref.py "$snapshot" LINE</code> for the prompt and tool lines. Find the matching span by Tags (<code>tool_use_id=…</code> or <code>call_id=…</code>), then save <code>/api/v3/traces/&lt;id&gt;</code> JSON into the private evidence directory and write the trace ID in the Trace column, or <code>unlinked</code>.</li>
+<li><b>Shut down</b> as usual: <code>./hiveyard down</code> or <code>observability/jaeger.sh stop</code>. The volume is kept.</li>
+</ol>
+
+<h2 id="corrections">Corrections made to other pages</h2>
+<p>Edits to <a href="observability.html">observability.html</a>, kept minimal. No other page was touched.</p>
+<ul>
+<li>Added links to this page and to <a href="ports-flows.html">Ports, flows &amp; exports</a> in the "Related" line. Added pointers here from the Jaeger stack table, the Codex row, the Claude telemetry note, "Ways to close them" and "Not verified".</li>
+<li>"Published ports" row: "would probably fail to publish 4318" now gives the mechanism (Apple Container's runtime binds ports at boot and aborts the run on a failed bind; source read, not run). It now also notes that today's exporter target, Narad's API, returns 404 for <code>/v1/traces</code>, so spans would be dropped.</li>
+<li>Claude telemetry table: "values were not read" replaced with the verified values from <code>claude-traces.env</code> (it holds no secrets). The endpoint row now states <code>http/protobuf</code> to <code>http://127.0.0.1:4318/v1/traces</code> instead of citing the README diagram. The "net effect" line now mentions the identity attributes.</li>
+<li>Codex row and evidence-tooling bullet: "whether Codex spans carry tokens / Codex span attributes: unknown" now gives the 0.172.0 source facts (<code>codex.turn.token_usage.*</code>, <code>thread.id</code>, <code>turn.id</code>, <code>call_id</code>), tagged inferred.</li>
+<li>Buzz relay row: "would emit when enabled: n/a" corrected. The pinned relay exports OTLP gRPC traces when <code>OTEL_EXPORTER_OTLP_ENDPOINT</code> is set.</li>
+<li>"Ways to close them" item 1: <code>checks/trace-smoke.py</code> added to the files a port move must edit, plus the reuse-ignores-ports caveat.</li>
+<li>"Not verified" list: the <code>claude-traces.env</code> item is resolved. The 4318-failure and Codex-span items now point here with their current status.</li>
+</ul>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li><b>Everything live.</b> No Jaeger UI view, API call, ingest or retention was exercised. Settle with the <a href="#first-traces">walk-through</a>.</li>
+<li><b>The exact failure</b> of <code>container run</code> on the 4318 bind, and whether a stopped <code>hiveyard-jaeger</code> record remains afterwards. The mechanism is from Apple Container 1.3.1 source. Settle by running it with the port still taken (it creates the network and volume) and then <code>container ls --all</code>.</li>
+<li><b>Narad's response to an OTLP POST</b> (only GET was tried, which returned 404), and whether Narad logs request bodies. Not tested, on purpose.</li>
+<li><b>Codex spans</b> (names, whether TRACE-level tool spans are exported, the service name, whether <code>thread.id</code> equals the rollout session ID, and whether exec'd shells get <code>TRACEPARENT</code>). Read from source, not observed.</li>
+<li><b>Claude spans in this Buzz setup</b>: that Buzz's spawn really passes the inherited <code>OTEL_*</code> variables (inferred from source), the 13 env names after relaunch, where Claude's stderr goes, and whether inbound <code>TRACEPARENT</code> is honoured for Buzz's <code>sdk-ts</code> entrypoint.</li>
+<li><b>Jaeger UI view names</b>, the compare feature and the dependency graph on 2.23.0: from general Jaeger UI knowledge and the config doc, not exercised.</li>
+<li><b>Relay span contents</b> (pubkeys, channel IDs, any message text) when its OTLP export is on: unknown. Settle by reading the <code>#[instrument]</code> fields in <code>block/buzz</code> at <code>8f3f4e2</code>, or by a test export.</li>
+<li><b>Buzz Mesh-LLM telemetry</b> at the pinned rev <code>e8c9e7f</code>: the "off unless <code>[telemetry]</code> enabled" rule was read on Mesh-LLM's default branch.</li>
+<li><b>Claude's trace sampler</b> and span volume per turn: not documented; observe after deployment.</li>
+<li>What the acceptance record's "native Jaeger binary" run was. No artifact exists in the repo.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

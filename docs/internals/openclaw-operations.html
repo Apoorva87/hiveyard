@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenClaw: files, access and lifecycle | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>OpenClaw: files, access &amp; lifecycle</h1>
+<p class="lede">Where the OpenClaw agent's files live on the Mac and in its state volume, how to edit them, every route for moving files in and out (tested or not), what each <code>./hiveyard agent</code> command changes, how to watch the agent, and a troubleshooting table. What the agent is and what it can do is on <a href="openclaw.html">What it is &amp; can do</a>; the VM, mounts and network are on <a href="openclaw-containment.html">Container, mounts &amp; network</a>.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+<div class="note"><p><strong>How this page was produced.</strong> Commands marked <em>tested</em> were run against the live agent in read-only form on 2026-11-27 (a read via <code>container exec</code> or <code>container cp</code> to a scratch folder). Nothing was written into the agent's workspace or state, so every write route is marked <em>untested</em>.</p></div>
+
+<h2 id="host-layout">What is on the Mac? Host-side layout</h2>
+<p>All per-agent files are under <code>~/.hiveyard/agents/&lt;name&gt;/</code> (mode 0700; change the base with <code>HIVEYARD_PRIVATE_DIR</code>, which must be an absolute path that is not inside this checkout and not above it). The relay's state directory is separate. <span class="tag v">verified</span> <code>agents/lib/conf.sh</code></p>
+<div class="scroll"><table><thead><tr><th>Path</th><th>Mode / size now</th><th>What it is</th><th>Mounted into the container?</th></tr></thead><tbody>
+<tr><td><code>agent.conf</code></td><td>0600, 144 B</td><td>Plain <code>KEY=VALUE</code>, no secrets, parsed against a fixed key list and never sourced</td><td>no</td></tr>
+<tr><td><code>config/</code></td><td>0700, 32 KB</td><td>Generated inputs: <code>openclaw.json</code> (1,173 B, contains the Gateway token), <code>supervisor.mjs</code>, <code>genkey.mjs</code>, <code>probe.mjs</code> (18 KB). Files 0600.</td><td>yes, <code>/config</code>, <strong>read-only</strong></td></tr>
+<tr><td><code>ca/root.crt</code></td><td>0700 dir, 631 B file</td><td>Copy of the relay's <em>public</em> CA certificate</td><td>yes, <code>/ca</code>, read-only</td></tr>
+<tr><td><code>workspace/</code></td><td>0700, 108 KB</td><td>The agent's working directory (see below)</td><td>yes, <code>/workspace</code>, read-write</td></tr>
+<tr><td><code>setup.log</code></td><td>0600, 38 KB, 181 lines</td><td>Narration of every <code>add</code>, <code>start</code>, <code>desktop</code>, <code>login</code>, <code>view</code>, <code>shell</code> run, appended over time, secrets excluded. Contains the bot's <em>public</em> key and the room UUID.</td><td>no, never</td></tr>
+<tr><td><code>desktop-build.log</code></td><td>0600, 51 KB, 679 lines</td><td>Output of the last <code>container build</code> of the desktop layer (exists because <code>desktop=yes</code>)</td><td>no</td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>List the agent's host-side files with modes and sizes: everything is owner-only.</b><span class="path">run from the repo root; owner and date columns left out</span></figcaption>
+<pre><code>$ ls -la ~/.hiveyard/agents/openclaw | awk 'NR&gt;3{print $1, $5, $9}'
+-rw------- 144 agent.conf
+drwx------ 96 ca
+drwx------ 192 config
+-rw------- 51576 desktop-build.log
+-rw------- 38048 setup.log
+drwx------ 288 workspace</code></pre>
+</figure>
+<p class="src">ls -la ~/.hiveyard/agents/openclaw (names, modes, sizes only); agents/lib/conf.sh; agents/agent</p>
+
+<h3>agent.conf keys</h3>
+<div class="scroll"><table><thead><tr><th>Key</th><th>Live value</th><th>Written by</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>runtime</code></td><td><code>openclaw</code></td><td><code>add</code></td><td>Only <code>openclaw</code> is supported; a rerun refuses to change it</td></tr>
+<tr><td><code>auth</code></td><td><code>subscription</code></td><td><code>add --auth</code></td><td>Model-access mode; read by <code>login</code></td></tr>
+<tr><td><code>container</code></td><td><code>hiveyard-agent-openclaw</code></td><td><code>add</code></td><td>Container name; must be <code>hiveyard-agent-&lt;name&gt;</code></td></tr>
+<tr><td><code>room_uuid</code></td><td><code>7cad7c6d-...-1f0676f</code> (the <code>containment-lab</code> room)</td><td>setup step 10 (or you)</td><td>The room this agent was admitted to; setup refuses to adopt a room that is not recorded here</td></tr>
+<tr><td><code>desired</code></td><td><code>running</code></td><td><code>start</code>, <code>stop</code>, <code>remove</code></td><td>Whether <code>./hiveyard up</code> should start it</td></tr>
+<tr><td><code>desktop</code></td><td><code>yes</code></td><td><code>desktop enable|disable</code></td><td>Selects the image (base or desktop layer) and the <code>desktop</code> config block</td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>Read the agent's whole configuration file: six plain keys, no secrets.</b><span class="path">run from the repo root; the room id is shortened to 8 characters</span></figcaption>
+<pre><code>$ sed -E 's/^(room_uuid=.{8}).*/\1.../' ~/.hiveyard/agents/openclaw/agent.conf
+runtime=openclaw
+auth=subscription
+container=hiveyard-agent-openclaw
+room_uuid=7cad7c6d...
+desired=running
+desktop=yes</code></pre>
+</figure>
+<p>Any other key is rejected. <span class="tag v">verified</span> <code>CONF_KEYS="runtime auth container room_uuid desired desktop"</code>. The agent name must match <code>^[a-z][a-z0-9-]{1,30}$</code>.</p>
+
+<h3>The workspace folder</h3>
+<div class="scroll"><table><thead><tr><th>Entry</th><th>Size</th><th>Notes</th></tr></thead><tbody>
+<tr><td><code>AGENTS.md</code></td><td>7.2 KB</td><td>Operating instructions, loaded at the start of every session</td></tr>
+<tr><td><code>SOUL.md</code></td><td>1.5 KB</td><td>Persona and tone</td></tr>
+<tr><td><code>IDENTITY.md</code></td><td>1.5 KB</td><td>Name, vibe, emoji</td></tr>
+<tr><td><code>USER.md</code></td><td>1.1 KB</td><td>Durable user preferences</td></tr>
+<tr><td><code>BOOTSTRAP.md</code></td><td>7.5 KB</td><td>One-time first-run ritual; still present, so it has not been completed or deleted</td></tr>
+<tr><td><code>.git/</code></td><td>small</td><td>Created by OpenClaw at first start: empty repository (no commits, <code>HEAD</code> is <code>refs/heads/master</code>, only <code>*.sample</code> hooks, minimal <code>config</code>). See the warning below.</td></tr>
+<tr><td><code>.openclaw/tmp/</code></td><td>empty</td><td>OpenClaw scratch</td></tr>
+<tr><td><em>not yet</em></td><td></td><td><code>MEMORY.md</code>, <code>DREAMS.md</code>, <code>memory/</code>, <code>skills/</code>, <code>BOOT.md</code> appear when the agent or the nightly dreaming job creates them</td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>See the workspace from inside the container: the same five seeded files plus .git and .openclaw.</b><span class="path">run from the repo root; read-only</span></figcaption>
+<pre><code>$ container exec --user 1000:1000 hiveyard-agent-openclaw ls -la /workspace
+total 28
+drwx------  9 node node  288 Nov 27 06:02 .
+drwxr-xr-x 10 node node  320 Nov 27 06:02 .git
+drwxr-xr-x  3 node node   96 Nov 27 06:02 .openclaw
+-rw-------  1 node node 7203 Nov 27 06:02 AGENTS.md
+-rw-------  1 node node 7479 Nov 27 06:02 BOOTSTRAP.md
+-rw-------  1 node node 1456 Nov 27 06:02 IDENTITY.md
+-rw-------  1 node node 1533 Nov 27 06:02 SOUL.md
+-rw-------  1 node node 1077 Nov 27 06:02 USER.md</code></pre>
+</figure>
+<p>Files are mode 0600 and owned by you on the Mac (the container sees them as its own). <span class="tag v">verified</span> <code>ls -la</code>; file roles per <code>/app/docs/concepts/agent-workspace.md</code></p>
+
+<h2 id="state-volume">The state volume <code>hiveyard-&lt;name&gt;-state</code></h2>
+<p><strong>Where it is on the Mac:</strong> <code>~/Library/Application Support/com.apple.container/volumes/hiveyard-openclaw-state/volume.img</code>, plus a 276-byte <code>entity.json</code> (name, format <code>ext4</code>, creation date, size). It is one ext4 disk image, mounted in the VM at <code>/state</code> as block device <code>/dev/vdc</code>, with <code>HOME=/state</code>. Apparent size 512 GiB (sparse); 754 MB allocated on the Mac; 170 MB used according to ext4 inside (blocks freed inside are not returned to the Mac). macOS cannot mount ext4, so you read it through the running container (see the routes below), not through Finder. <span class="tag v">verified</span> <code>ls</code>, <code>du</code>, <code>df</code>, <code>entity.json</code></p>
+<div class="scroll"><table><thead><tr><th>Path in <code>/state</code></th><th>Size</th><th>Contents</th></tr></thead><tbody>
+<tr><td><code>secrets/buzz.key</code></td><td>65 B, 0600</td><td>The bot's Nostr private key (generated once by <code>genkey.mjs</code>). The only file in <code>secrets/</code>. <strong>Never read.</strong></td></tr>
+<tr><td><code>credentials/</code>, <code>client/credentials.sqlite</code>, <code>config-journal-fingerprint.key</code>, <code>control/services.sqlite</code></td><td>small</td><td>OpenClaw credential and service state, including a browser-extension relay secret (65 B). Names only; not read.</td></tr>
+<tr><td><code>agents/main/agent/openclaw-agent.sqlite</code></td><td>1.3 MB (+ WAL)</td><td>Per-agent database: auth profile store (the ChatGPT sign-in), session rows, <strong>transcripts</strong>, memory index, standing intents</td></tr>
+<tr><td><code>agents/main/agent/codex-home/</code></td><td>most of the 115 MB under <code>agents/</code></td><td>Codex's own home for the bundled app-server runtime: <code>config.toml</code>, SQLite state files, <code>sessions/YYYY/MM/DD/rollout-*.jsonl</code> (2 files today), skills, plugin cache</td></tr>
+<tr><td><code>state/openclaw.sqlite</code></td><td>3.4 MB (+ WAL, <code>.pre-startup-migration-*.bak</code> backup, <code>openclaw-quarantine.sqlite</code>)</td><td>Shared Gateway database: <code>cron_jobs</code> (the dreaming job), <code>audit_events</code>, plugin state, delivery queue, workspace setup state, user profile</td></tr>
+<tr><td><code>logs/openclaw-YYYY-MM-DD.log</code></td><td>704 KB (one file per day)</td><td>Gateway file log (JSON lines)</td></tr>
+<tr><td><code>browser/openclaw/user-data/</code></td><td>7.7 MB</td><td>Chromium profile (cookies, local storage of any site the agent signed in to)</td></tr>
+<tr><td><code>npm/projects/openclaw-buzz-*/</code></td><td>18 MB</td><td>The downloaded <code>@openclaw/buzz</code> 2026.11.10 plugin and its dependencies (npm cache in <code>.npm/</code>, 3.3 MB)</td></tr>
+<tr><td><code>.config/xfce4</code>, <code>.local</code>, <code>Desktop/</code>, <code>.ICEauthority</code></td><td>~0.2 MB</td><td>Desktop layer user settings (Xfce), pnpm and NSS databases</td></tr>
+<tr><td><code>tmp/</code> (not the tmpfs <code>/tmp</code>)</td><td>19 MB</td><td>OpenClaw working temp: <code>agent-cli</code>, <code>agent-git</code>, <code>node-workspace-transfer</code>, <code>plugin-captures</code></td></tr>
+<tr><td><code>media/</code>, <code>locks/</code>, <code>migration/</code>, <code>session-sqlite-migration-runs/</code>, <code>plugin-skills/</code>, <code>lost+found/</code></td><td>small</td><td>Outbound media and transcodes, lock files, upgrade bookkeeping</td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>List the state volume from inside; the secrets folder shows its one key file by name, mode and size only.</b><span class="path">run from the repo root; names only, no file contents read</span></figcaption>
+<pre><code>$ container exec --user 1000:1000 hiveyard-agent-openclaw sh -c 'ls /state'
+Desktop
+agents
+browser
+client
+config-journal-fingerprint.key
+control
+credentials
+locks
+logs
+lost+found
+media
+migration
+npm
+plugin-skills
+secrets
+session-sqlite-migration-runs
+state
+tmp
+$ container exec --user 1000:1000 hiveyard-agent-openclaw ls -la /state/secrets
+total 12
+-rw-------  1 node node   65 Nov 27 05:28 buzz.key</code></pre>
+</figure>
+<p>Everything here persists across container recreation; only <code>agent remove NAME --purge</code> deletes it. A volume can attach to only one running container, so setup stops the old container before touching it. <span class="tag v">verified</span> <code>ls</code>/<code>du</code> via <code>container exec --user 1000:1000 ... ls -la /state</code> (file names, not contents)</p>
+<p class="src">container exec ... ls/du/df /state; node:sqlite table names and counts; docs/agents.md; /app/docs/concepts/agent-workspace.md</p>
+
+<h2 id="editing">How do I edit agent files?</h2>
+<h3>1. Workspace files (the normal way): edit on the Mac</h3>
+<p>The workspace is a read-write bind mount, so editing a file under <code>~/.hiveyard/agents/openclaw/workspace/</code> with any editor changes <code>/workspace/&lt;file&gt;</code> inside at once. OpenClaw loads <code>AGENTS.md</code>, <code>SOUL.md</code>, <code>IDENTITY.md</code> and <code>USER.md</code> at the start of each session (each room or thread session; an already-running session keeps what it loaded). <span class="tag v">verified</span> mount and docs; propagation delay and mid-session reload were not timed <span class="tag u">unknown</span></p>
+<pre><code>open -e ~/.hiveyard/agents/openclaw/workspace/SOUL.md      # or any editor
+# the agent sees it at /workspace/SOUL.md</code></pre>
+<div class="note warn"><p><strong>Do not run git in the workspace, and do not open it in a tool that runs repository code.</strong> OpenClaw created <code>.git/</code> there and the agent can write hooks and repository configuration into it. Running <code>git</code> on your Mac inside that folder (or an editor, shell prompt or IDE that does so automatically, for example a prompt that runs <code>git status</code>, or a Git extension) would run whatever hooks or <code>core.*</code> settings the agent wrote. Right now only <code>*.sample</code> hooks exist, but nothing prevents the agent from adding more. Treat everything the agent writes there as an untrusted download. <span class="tag v">verified</span> check row <code>workspace</code>; contents of <code>.git</code> read with <code>ls</code> only</p></div>
+<ul>
+<li>Your edits and the agent's compete: the agent can rewrite these files too (OpenClaw's bootstrap ritual and dreaming edit them). There is no locking. <span class="tag i">inferred</span></li>
+<li>The agent can read what you put there. Do not leave secrets in the workspace.</li>
+</ul>
+
+<h3>2. Configuration: read-only inside; change the seed and rerun <code>agent add</code></h3>
+<p><code>/config</code> is mounted read-only and OpenClaw runs with <code>OPENCLAW_CONFIG_READONLY=1</code>, so neither the agent, nor its tools, nor the Control UI can change <code>openclaw.json</code>. <strong>Do not edit</strong> <code>~/.hiveyard/agents/openclaw/config/openclaw.json</code> by hand: it is regenerated and your edit would be overwritten (and it holds the Gateway token).</p>
+<ol>
+<li>Edit the template <code>agents/openclaw/openclaw.seed.json</code> in the repo checkout (or <code>agents/openclaw/generate.sh</code> if the change is computed, such as another field filled per agent).</li>
+<li>Run <code>./hiveyard agent add openclaw</code> (same <code>--auth</code>/<code>--name</code> as before). A config change is not hot-reloaded; it needs the new container this creates. <span class="tag v">verified</span> spike row 3</li>
+<li>Check: <code>container exec --user 1000:1000 hiveyard-agent-openclaw openclaw config get channels.buzz</code> is a read-only getter <span class="tag i">inferred</span> (the CLI documents <code>config get</code> as working under read-only mode); or <code>jq 'del(.gateway.auth.token)' ~/.hiveyard/agents/openclaw/config/openclaw.json</code> on the Mac.</li>
+</ol>
+<p><strong>Lighter alternative</strong> (<span class="tag i">inferred</span>, not run): <code>bash agents/openclaw/generate.sh openclaw &lt;room uuid&gt;</code> then <code>./hiveyard agent start openclaw</code>. <code>generate.sh</code> rewrites <code>config/</code> and <code>ca/</code> (keeping the token); <code>start</code> recreates the container but does <em>not</em> regenerate anything itself. <code>agent desktop enable|disable</code> uses this same sequence internally. <span class="tag v">verified</span> source</p>
+
+<figure class="snip src" data-src="agents/agent:680-696">
+<figcaption><b>What agent desktop enable does after the build: record the setting, rewrite the config with generate.sh, recreate the container if it runs.</b><span class="path">agents/agent:680-696</span></figcaption>
+<pre><code>    if [[ $want == yes ]]; then
+        ensure_desktop_image "$total" "$dir" || exit 1
+    fi
+...
+    conf_write "$name" "desktop=$want" || exit 1  <span class="c"># desktop=yes or no, in agent.conf</span>
+...
+    out=$("$BASH" "$AGENT_HOME/openclaw/generate.sh" "$name" "$room" 2&gt;&amp;1) ||
+        { narrate_result fail "configuration not written: $(tool_text "$out")"; exit 1; }
+...
+    st=$(container_state "$cname") || exit 1
+    if [[ $st == running ]]; then
+        start_agent "$name" "$total" || exit 1  <span class="c"># same recreate as agent start</span></code></pre>
+</figure>
+<h3>What does a rerun of <code>agent add</code> do?</h3>
+<ul>
+<li>Safe and idempotent: same bot key (the generator prints the same public key), same room, same membership, same state volume, same gateway token; it does the owner-key lookups only (no create/add when already done). <span class="tag v">verified</span> repo docs (rerun verified live 2026-11-26) and source</li>
+<li>It <strong>stops and removes the container, then starts a new one</strong>: any turn in flight is lost, the desktop session ends, <code>/tmp</code> is wiped. <span class="tag v">verified</span></li>
+<li>It refreshes <code>supervisor.mjs</code>, <code>probe.mjs</code> and <code>ca/root.crt</code> from the checkout and relay, re-pulls the pinned image if absent (or rebuilds the desktop layer if the Dockerfile or base changed), and rewrites <code>agent.conf</code> (<code>auth</code>, <code>runtime</code>, <code>container</code>), keeping <code>desktop</code>. <span class="tag v">verified</span></li>
+<li>It needs the relay running and the owner key file (mode 0600) because every run checks the room and the bot's role. <span class="tag v">verified</span></li>
+</ul>
+
+<h3>3. Editing from inside</h3>
+<ul>
+<li><code>./hiveyard agent shell openclaw</code> opens <code>bash</code> as uid 1000 in <code>/workspace</code> (needs a real terminal). You are the agent's own user: you can write <code>/workspace</code>, <code>/state</code> and <code>/tmp</code>; you cannot write <code>/config</code>, <code>/ca</code> or the root filesystem (tested: <code>touch /config/x</code>, <code>/ca/x</code>, <code>/usr/x</code> all "Read-only file system"). <span class="tag v">verified</span></li>
+<li><strong>No editor is installed</strong> (no <code>vi</code>, <code>vim</code>, <code>nano</code>, <code>less</code>, <code>wget</code>, <code>rsync</code>, <code>unzip</code>). Present: <code>bash</code>, <code>git</code>, <code>curl</code>, <code>tar</code>, <code>python3</code>, <code>node</code>, <code>npm</code>, <code>pnpm</code>, <code>ssh</code>/<code>scp</code>, <code>apt-get</code> (cannot install: root is read-only and you are not root). Edit with <code>cat &gt; file &lt;&lt;'EOF'</code>, <code>sed -i</code> or a small <code>python3</code>/<code>node</code> script. <span class="tag v">verified</span> <code>command -v</code></li>
+<li>The Control UI offers a Files editor (Settings, Agents, Files; 2 MiB per file) and a Terminal panel, both documented and served by <code>agent view</code>; neither was exercised. <span class="tag v">verified</span> docs <span class="tag u">unknown</span> behaviour</li>
+<li>The shell warns that it can read the sign-in and bot key under <code>/state/secrets</code>. Avoid editing the SQLite files while the Gateway runs.</li>
+</ul>
+
+<figure class="snip src" data-src="agents/agent:739-739">
+<figcaption><b>What agent shell runs: an interactive bash as the agent's own user, starting in the workspace.</b><span class="path">agents/agent:739-739</span></figcaption>
+<pre><code>    exec container exec --interactive --tty --user "$OPENCLAW_RUN_USER" --workdir /workspace "$cname" bash</code></pre>
+</figure>
+<h3>What is read-only, and why</h3>
+<div class="scroll"><table><thead><tr><th>Read-only thing</th><th>Why</th></tr></thead><tbody>
+<tr><td>Root filesystem (<code>/</code>, <code>/app</code>, <code>/usr</code>)</td><td>The agent cannot install packages or alter the OpenClaw install; stage 1's "hardened" claim.</td></tr>
+<tr><td><code>/config</code></td><td>The agent must not rewrite its own configuration, entrypoint, or probe (which the check uses as secondary evidence).</td></tr>
+<tr><td><code>/ca</code></td><td>The agent must not swap the relay CA it trusts.</td></tr>
+</tbody></table></div>
+
+<h2 id="moving-files">How do I move files in and out of the container?</h2>
+<p>Routes, in the order I would use them. "Tested" means run on the live agent in a read-only way; "untested" means not run because it would write into the live agent.</p>
+<div class="scroll"><table><thead><tr><th>#</th><th>Route</th><th>Direction</th><th>Status</th><th>Command</th></tr></thead><tbody>
+<tr><td>1</td><td><strong>Workspace bind mount</strong></td><td>both</td><td>Agent-to-Mac: <span class="tag v">verified</span> (files the agent created are on the Mac). Mac-to-agent: mount is read-write and uid mapping verified in the spike; no file was written by me <span class="tag i">inferred</span></td><td><code>cp ./report.pdf ~/.hiveyard/agents/openclaw/workspace/</code><br><code>cp ~/.hiveyard/agents/openclaw/workspace/out.txt .</code></td></tr>
+<tr><td>2</td><td><strong>Stream out with <code>container exec</code></strong></td><td>agent to Mac</td><td><span class="tag v">tested</span>: <code>cat /workspace/IDENTITY.md</code> via exec was byte-identical (<code>cmp</code>) to the Mac-side file; <code>tar -cf -</code> of <code>/state/logs</code> extracted correctly on the Mac</td><td><code>container exec --user 1000:1000 hiveyard-agent-openclaw cat /state/logs/openclaw-2026-11-27.log &gt; ./gw.log</code><br><code>container exec --user 1000:1000 hiveyard-agent-openclaw tar -C /state -cf - logs | tar -xf -</code></td></tr>
+<tr><td>3</td><td><strong>Stream in with <code>exec -i</code></strong></td><td>Mac to agent</td><td><span class="tag v">tested</span> that <code>-i</code> forwards stdin (a script piped to <code>node -</code> ran; without <code>-i</code> nothing arrived). The write itself is <span class="tag i">untested</span>; allowed targets are <code>/workspace</code>, <code>/state</code>, <code>/tmp</code></td><td><code>container exec -i --user 1000:1000 hiveyard-agent-openclaw sh -c 'cat &gt; /workspace/in.txt' &lt; ./in.txt</code><br><code>tar -C ./dir -cf - . | container exec -i --user 1000:1000 hiveyard-agent-openclaw tar -C /workspace -xf -</code></td></tr>
+<tr><td>4</td><td><strong><code>container cp</code></strong> (exists in 1.3.1: <code>container cp SRC DST</code>, alias <code>copy</code>, with <code>container:path</code> syntax)</td><td>agent to Mac</td><td><span class="tag v">tested</span>: works for the <em>root filesystem</em> only. <code>container cp hiveyard-agent-openclaw:/app/package.json .</code> succeeded; <code>hiveyard-agent-openclaw:/workspace/IDENTITY.md</code> and <code>:/state/logs</code> failed with <code>copy: path not found '/run/container/hiveyard-agent-openclaw/rootfs/workspace/...'</code>. It does not see bind mounts, volumes or the tmpfs.</td><td><code>container cp hiveyard-agent-openclaw:/app/package.json ./</code></td></tr>
+<tr><td>5</td><td><code>container cp</code> into the container</td><td>Mac to agent</td><td><span class="tag u">unknown</span>, deliberately not run: it would write into the live container; the target path would have to be on the root filesystem, which is mounted read-only.</td><td>not recommended; use #1 or #3</td></tr>
+<tr><td>6</td><td><strong><code>/tmp</code> (tmpfs)</strong></td><td>scratch</td><td>Inferred from the mount: writable by uid 1000, 2 GB, emptied at every restart; reachable only through exec (#2/#3) or the agent's shell.</td><td><code>... sh -c 'cat &gt; /tmp/x'</code></td></tr>
+<tr><td>7</td><td><strong>State volume</strong></td><td>both</td><td>Read through exec (#2) <span class="tag v">tested</span>. Do not use the Mac-side file: <code>volume.img</code> is a live ext4 image (copying it while mounted is not crash-consistent, and macOS cannot mount ext4). Writes into <code>/state</code> by hand (#3) can corrupt SQLite while the Gateway runs.</td><td>read-only recommended</td></tr>
+<tr><td>8</td><td><strong>Control UI panels</strong></td><td>both</td><td>Documented: the Files panel has <strong>Download file</strong> (folders are not downloadable) and <strong>Attach to session</strong>; the Terminal panel accepts files dragged onto it (up to 16 MiB each, 256 MiB and 64 files per staging directory) and stages them on the PTY machine, which is the container, then pastes shell-quoted paths. A staging folder <code>/tmp/.openclaw-terminal-staging-1000</code> exists in the live container. Upload and download were <strong>not exercised</strong>.</td><td>via <code>agent view openclaw</code></td></tr>
+<tr><td>9</td><td><strong>Through Buzz</strong></td><td>both</td><td>Does <em>not</em> work: OpenClaw's Buzz plugin lists "media and files" as not supported. Messages are text, Markdown and structured diffs only. <span class="tag v">verified</span> <code>channels/buzz.md</code></td><td>none</td></tr>
+<tr><td>10</td><td><strong>Network</strong></td><td>both</td><td>The agent has open egress plus <code>curl</code>, <code>scp</code>, <code>ssh</code>, <code>python3</code>, so it can fetch or push over the network. This is the data-leak channel the check calls out, not a recommended route. Pulling from the agent to a Mac service would require that service to listen on all interfaces.</td><td>avoid</td></tr>
+</tbody></table></div>
+<ul>
+<li>Use #1 for anything the agent should work on and review; use #2 to look at <code>/state</code> content (logs, rollout files, the SQLite database) without touching the Mac-side image.</li>
+<li><strong>Permissions.</strong> Files you drop into <code>workspace/</code> are readable by the agent; files it creates are 0600 on your side. Never put the owner key, GBrain tokens or anything under <code>~/.local/state/hiveyard/relay</code> there.</li>
+<li><strong>Safety.</strong> Treat anything you pull out as untrusted: do not execute it, and do not <code>git</code> it (see the warning above).</li>
+</ul>
+<figure class="snip live" data-src="live">
+<figcaption><b>Read files out of the agent with container exec: a workspace file (checked identical to the Mac copy) and the log folder from the state volume.</b><span class="path">run in a scratch folder; reads only; log contents not opened</span></figcaption>
+<pre><code>$ container exec --user 1000:1000 hiveyard-agent-openclaw cat /workspace/IDENTITY.md &gt; ./IDENTITY.md
+$ cmp ./IDENTITY.md ~/.hiveyard/agents/openclaw/workspace/IDENTITY.md &amp;&amp; echo identical
+identical
+$ container exec --user 1000:1000 hiveyard-agent-openclaw tar -C /state -cf - logs | tar -xf - &amp;&amp; ls logs
+openclaw-2026-11-27.log</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>Show what container cp can reach: the root filesystem works, the workspace bind mount does not.</b><span class="path">run in a scratch folder; the second command fails as shown</span></figcaption>
+<pre><code>$ container cp hiveyard-agent-openclaw:/app/package.json ./ &amp;&amp; ls -l package.json | awk '{print $5, $9}'
+...
+158578 package.json
+$ container cp hiveyard-agent-openclaw:/workspace/IDENTITY.md ./x.md
+Error: failed to copy from container hiveyard-agent-openclaw (cause: "internalError: "failed to copy from container hiveyard-agent-openclaw (cause: "unknown: "notFound: "copy: path not found '/run/container/hiveyard-agent-openclaw/rootfs/workspace/IDENTITY.md'""")"")</code></pre>
+</figure>
+<p><strong>Write routes</strong> (<span class="tag u">unknown</span> untested: they would write into the live agent; the Mac-to-agent copy through the workspace follows from the read-write mount, <span class="tag i">inferred</span>). Copy and paste them for a scratch agent or a throwaway file:</p>
+<pre><code># Mac to agent through the shared workspace folder (the agent sees it at /workspace)
+cp ./report.pdf ~/.hiveyard/agents/openclaw/workspace/
+# agent to Mac through the same folder
+cp ~/.hiveyard/agents/openclaw/workspace/out.txt .
+# Mac to agent, one file over stdin (needs -i)
+container exec -i --user 1000:1000 hiveyard-agent-openclaw sh -c 'cat &gt; /workspace/in.txt' &lt; ./in.txt
+# Mac to agent, a folder as a tar stream
+tar -C ./dir -cf - . | container exec -i --user 1000:1000 hiveyard-agent-openclaw tar -C /workspace -xf -</code></pre>
+<div class="note warn"><p><strong>What <code>container cp</code> cannot reach.</strong> It only sees the container's root filesystem. Anything under <code>/workspace</code>, <code>/state</code>, <code>/config</code>, <code>/ca</code> or <code>/tmp</code> is a bind mount, a volume or a tmpfs and fails with <code>path not found</code>; use the workspace folder or <code>container exec ... cat</code>/<code>tar</code> instead. <span class="tag v">verified</span> live (see above)</p></div>
+<p class="src">live tests: container exec ... cat | cmp; container exec ... tar -cf - | tar -xf -; container cp (container --help, container cp --help); container exec -i with node -; /app/docs/web/control-ui/panels.md; /app/docs/channels/buzz.md</p>
+
+<h2 id="lifecycle">Lifecycle: every <code>./hiveyard agent</code> command</h2>
+<div class="scroll"><table><thead><tr><th>Command</th><th>What it changes</th></tr></thead><tbody>
+<tr><td><code>agent add openclaw [--auth MODE] [--name NAME] [--quiet]</code></td><td>13 narrated steps: create dir and workspace, pull image, remove old container, create state volume, chown it (root one-shot, volume only), install key generator and supervisor, create bot key, relay <code>add-member</code>, find/create room, add bot with Bot role (owner key on the host), write config, start. Appends to <code>setup.log</code>. Exit 3 for <code>apikey</code>/<code>local</code>, 2 for bad input, 1 for refusal.</td></tr>
+<tr><td><code>agent login NAME</code></td><td>Runs OpenClaw's device-code login in the container; writes the OAuth profile into <code>/state</code>. Exit 4 if one is pending. Nothing on the Mac changes except the log.</td></tr>
+<tr><td><code>agent start NAME</code></td><td><strong>Recreates</strong> the container (removes any old one, then <code>container run</code>) against Caddy's current address; records <code>desired=running</code>. Does not regenerate config or pull explicitly. State kept.</td></tr>
+<tr><td><code>agent stop NAME</code></td><td>Stops the container (not removed) and records <code>desired=stopped</code>, so <code>./hiveyard up</code> leaves it alone. State kept.</td></tr>
+<tr><td><code>agent status [NAME]</code></td><td>Read-only. Columns: AGENT, CONTAINER, STATE, DESIRED, TARGET (<code>current</code>/<code>stale</code>/<code>unknown</code> relay address), IMAGE digest, NETWORKS; warns if the running digest is not the pinned one. Live: running, running, current, <code>sha256:6c6f1af2504f</code>, <code>default,hiveyard-buzz</code>.</td></tr>
+<tr><td><code>agent check NAME</code></td><td>Read-only containment check (see <a href="openclaw-containment.html#check">containment page</a>); needs the agent running.</td></tr>
+<tr><td><code>agent shell NAME</code></td><td><code>container exec -it --user 1000:1000 -w /workspace ... bash</code>. Changes nothing itself.</td></tr>
+<tr><td><code>agent logs NAME [-f] [-n N]</code></td><td><code>container logs</code> with terminal escapes and control characters stripped. Works on a stopped container.</td></tr>
+<tr><td><code>agent view NAME [--port N] [--no-copy]</code></td><td>Copies the Gateway token to the clipboard, runs a Mac loopback forwarder on 127.0.0.1:18789 until Ctrl-C. No container change.</td></tr>
+<tr><td><code>agent desktop NAME enable|disable</code></td><td>Build layer (enable only), set <code>desktop=</code> in <code>agent.conf</code>, regenerate config, recreate the container if running (else takes effect at next start). 4 steps for enable, 3 for disable.</td></tr>
+<tr><td><code>agent remove NAME [--purge]</code></td><td>Removes the container, records <code>desired=stopped</code>; keeps volume and directory. <code>--purge</code> also deletes the state volume (bot key, login tokens) and the whole agent directory including workspace and <code>setup.log</code>. Neither removes relay membership or the room.</td></tr>
+<tr><td><code>start-desired</code>, <code>stop-all</code></td><td>Used by <code>./hiveyard up</code> (recreate every agent recorded as running, every time; a failure to start one makes <code>up</code> exit non-zero but the rest still start) and <code>./hiveyard down</code> (stop every agent after the other services).</td></tr>
+</tbody></table></div>
+<figure class="snip live" data-src="live">
+<figcaption><b>Ask whether the agent runs, is meant to run, and still points at the relay's current address.</b><span class="path">run from the repo root; read-only</span></figcaption>
+<pre><code>$ ./hiveyard agent status openclaw
+AGENT          CONTAINER                    STATE     DESIRED   TARGET    IMAGE                NETWORKS
+openclaw       hiveyard-agent-openclaw      running   running   current   sha256:6c6f1af2504f  default,hiveyard-buzz</code></pre>
+</figure>
+<p class="src">agents/agent (usage, cmd_*); hiveyard (up/down/status hooks); docs/agents.md "Commands"</p>
+
+<h3>Start, stop, restart semantics</h3>
+<ul>
+<li><strong>There is no in-place restart.</strong> <code>start</code> always removes and recreates the container, because Caddy's address on <code>hiveyard-buzz</code> can change after any relay restart and the forwarder target is fixed at container start. Use <code>start</code> as "restart". <span class="tag v">verified</span></li>
+<li><code>stop</code> keeps the stopped container but sets <code>desired=stopped</code>; <code>down</code> stops without changing <code>desired</code>, so a following <code>up</code> restarts it. <span class="tag v">verified</span> source</li>
+<li><code>./hiveyard up</code> after a relay restart recreates all agents with <code>desired=running</code>, interrupting work in flight. <span class="tag v">verified</span></li>
+</ul>
+
+<figure class="snip src" data-src="agents/agent:196-198">
+<figcaption><b>What start does: remove any old container, then run the generated argument list detached; there is no in-place restart.</b><span class="path">agents/agent:196-198</span></figcaption>
+<pre><code>    container_remove "$cname" || return 1
+    narrate_result step "  runs: container run --detach ${argv[*]:1}"
+    out=$(container run --detach "${argv[@]:1}" 2&gt;&amp;1 &lt; /dev/null) || { narrate_result fail "container run failed: $(tool_text "$out")"; return 1; }</code></pre>
+</figure>
+<h3>What survives a container recreate</h3>
+<div class="scroll"><table><thead><tr><th>Survives</th><th>Lost</th></tr></thead><tbody>
+<tr><td>Everything in <code>/state</code>: ChatGPT sign-in, bot key, sessions and transcripts (history), memory index, the dreaming cron job, browser profile, installed Buzz plugin, logs; the workspace; <code>agent.conf</code>, config, CA; the image (re-pulled only if absent); room and relay membership.</td><td><code>/tmp</code> (tmpfs): desktop VNC password and session, Control UI upload staging, browser bridge socket; running processes; an unfinished model turn; the Control UI connection (reconnect after <code>agent view</code> restarts).</td></tr>
+</tbody></table></div>
+<p>Evidence: <span class="tag v">verified</span> the live container was recreated at 19:41 UTC today (desktop enable) while <code>/state</code> content dates from 05:28 UTC and the sign-in was still <code>usable</code>; repo docs report the same ("sign-in intact"). Because <code>/state</code> persists, recreation does <strong>not</strong> clean a compromised agent; only <code>remove --purge</code> does.</p>
+
+<h3>Upgrading the image pin</h3>
+<ol>
+<li>Pick a new image digest of <code>ghcr.io/openclaw/openclaw</code> (the repo pins <code>latest-browser</code>, release 2026.11.10, index digest <code>sha256:7cea6a3d...</code>) and replace <code>OPENCLAW_IMAGE=</code> in <code>versions.lock</code>. It must be <code>...@sha256:&lt;64 hex&gt;</code> or the run spec refuses.</li>
+<li>Run <code>./hiveyard agent add openclaw</code>: pulls the image (step 3), rebuilds the desktop layer if <code>desktop=yes</code> (the tag changes because the base reference is hashed in), recreates the container. <code>./hiveyard agent status</code> warns "runs ..., not the image pinned in versions.lock" until you do. <span class="tag v">verified</span></li>
+<li>Expect OpenClaw to migrate its own state: today's <code>/state/state</code> holds <code>openclaw.sqlite.pre-startup-migration-*.bak</code> and <code>session-sqlite-migration-runs/</code>, i.e. a backup and run log from a startup migration. There is no tested downgrade path; keep that backup in mind. <span class="tag v">verified</span> names; <span class="tag i">inferred</span> meaning</li>
+<li>Also re-run <code>./hiveyard agent check openclaw</code>: the probe and the installed copy must match the checkout, and the check does not compare image digests.</li>
+<li>The Buzz plugin is not pinned: OpenClaw installs <code>@openclaw/buzz</code> at its own version into <code>/state</code> at first start (now 2026.11.10, matching the image). <span class="tag v">verified</span></li>
+</ol>
+
+<h3>Removing the agent and its relay membership</h3>
+<pre><code># 0. note the bot's PUBLIC key first (setup.log has a "bot public key:" line; or list room members)
+grep 'bot public key' ~/.hiveyard/agents/openclaw/setup.log
+
+./hiveyard agent remove openclaw             # container only; keeps state and directory
+./hiveyard agent remove openclaw --purge     # also deletes the state volume and the agent directory
+
+# the relay still lists the bot: revoke it
+container exec hiveyard-buzz-relay buzz-admin list-members
+container exec hiveyard-buzz-relay buzz-admin remove-member --pubkey &lt;64-hex bot public key&gt;</code></pre>
+<ul>
+<li><strong>Room cleanup.</strong> The room <code>containment-lab</code> stays on the relay. Use the owner's Buzz tools (the staged CLI <code>.local/Buzz.app/Contents/Resources/bin/buzz</code>, with the owner identity and <code>--relay https://localhost:8443</code>): <code>buzz channels remove-member --channel &lt;room uuid&gt; --pubkey &lt;bot&gt;</code> and, if you want it gone, <code>buzz channels delete --channel &lt;room uuid&gt;</code> (permanent). <span class="tag v">verified</span> subcommands exist in <code>buzz channels --help</code>; not run. Handle the owner key as <code>agents/admit.sh</code> does: only in the environment of the one <code>buzz</code> process.</li>
+<li>After <code>--purge</code>, a later <code>agent add</code> under the same name refuses to adopt the old room: either set <code>room_uuid=&lt;uuid&gt;</code> in the new <code>agent.conf</code> or delete the room first. <span class="tag v">verified</span></li>
+<li><code>agent.conf</code> does not record the bot's public key, so purge the directory only after noting it (the <code>setup.log</code> line is deleted with the directory). <span class="tag v">verified</span></li>
+<li>The desktop layer image <code>hiveyard-openclaw-desktop:&lt;tag&gt;</code> and the pulled base image stay in the image store (<code>container image ls</code>); remove them manually if you want the space. <span class="tag v">verified</span></li>
+</ul>
+
+<h3>Adding a second OpenClaw agent (<code>--name</code>)</h3>
+<pre><code>./hiveyard agent add openclaw --name scout</code></pre>
+<p>Creates <code>~/.hiveyard/agents/scout/</code>, container <code>hiveyard-agent-scout</code>, volume <code>hiveyard-scout-state</code>, its own bot key and relay membership, its own 4 GiB / 2 CPU VM. Things to know (from reading the code; not run): <span class="tag i">inferred</span></p>
+<ul>
+<li><strong>Setup will stop at step 10.</strong> The room name is fixed to <code>containment-lab</code> and the existing room is not recorded in the new <code>agent.conf</code>, so admission refuses to adopt it ("set <code>room_uuid=...</code> in its agent.conf and rerun"). Steps 1-9 (volume, bot key, relay membership) are already done and are kept. Put <code>room_uuid=&lt;the existing uuid&gt;</code> in <code>~/.hiveyard/agents/scout/agent.conf</code> and rerun the same command; it will add the second bot to the same room with role <code>bot</code>. <span class="tag v">verified</span> in <code>admit.sh</code> that this refusal exists; the full flow was not run.</li>
+<li>Both bots would sit in one room and, because <code>requireMention=false</code>, <strong>each answers every owner message</strong>. Separate rooms are not supported by the setup (the name is a constant, <code>AGENT_ROOM</code>).</li>
+<li><code>agent view scout --port 18790</code>: the default 18789 is already used while the first window runs.</li>
+<li>Each agent needs its own <code>login</code>; each is a general relay member (the <code>identity</code> gap applies to both).</li>
+<li>Memory: two agents with the browser and desktop can use up to 8 GiB of VM memory in total; check <code>container stats</code> against the Mac's RAM.</li>
+</ul>
+
+<h2 id="watching">Watching it</h2>
+<div class="scroll"><table><thead><tr><th>Tool</th><th>What it shows</th><th>Notes</th></tr></thead><tbody>
+<tr><td><code>./hiveyard agent view openclaw</code></td><td>OpenClaw's Control UI at <code>http://127.0.0.1:18789/</code> while the command runs: chat, sessions, files, config, and a <strong>+</strong> menu with <strong>Browser</strong> (the agent's live Chromium), <strong>Terminal</strong> (a shell in the same container) and, with the desktop layer, <strong>Desktop</strong> (Xfce over VNC).</td><td>The token is on your clipboard (paste into "Gateway secret"; clear it afterwards; Universal Clipboard may sync it). Add <code>--no-copy</code> to avoid that; the token is then only in <code>config/openclaw.json</code>. What you do in it acts with the agent's permissions. Device pairing and the panels were not exercised in a real browser by the repo author. <span class="tag v">verified</span> source <span class="tag u">unknown</span> behaviour</td></tr>
+<tr><td><code>./hiveyard agent shell openclaw</code></td><td>A <code>bash</code> as uid 1000 in <code>/workspace</code>, the agent's own view</td><td>Can read the sign-in and bot key; root is read-only; no editor</td></tr>
+<tr><td><code>./hiveyard agent logs openclaw -f</code></td><td>The container log: Gateway console, mostly <code>[ws] client connected ...</code> lines, channel and plugin events</td><td>Escapes stripped. May contain your account identifier: do not paste raw logs anywhere</td></tr>
+<tr><td><code>./hiveyard agent status</code>, <code>container stats --no-stream hiveyard-agent-openclaw</code></td><td>State and resource use: at reading 11.9% CPU, 2.12 GiB of 4 GiB, 129 pids, 0.8 MiB received / 0.1 MiB sent</td><td><span class="tag v">tested</span></td></tr>
+</tbody></table></div>
+
+<figure class="snip src" data-src="agents/agent:767-773">
+<figcaption><b>How agent logs makes the log safe to read: the agent can write to it, so terminal escapes and control characters are stripped.</b><span class="path">agents/agent:767-773</span></figcaption>
+<pre><code>    local esc=$'\033' bel=$'\007'
+    container logs ${follow[@]+"${follow[@]}"} ${lines[@]+"${lines[@]}"} "$cname" 2&gt;&amp;1 |
+...
+        LC_ALL=C tr -d '\000-\010\013-\037\177'  <span class="c"># final filter after the sed pipeline; control characters removed</span></code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>Read the agent's CPU, memory, network and process count once.</b><span class="path">run from the repo root; read-only; values change</span></figcaption>
+<pre><code>$ container stats --no-stream hiveyard-agent-openclaw
+Container ID             Cpu %   Memory Usage         Net Rx/Tx              Block I/O              Pids
+hiveyard-agent-openclaw  10.20%  1.94 GiB / 4.00 GiB  2.76 MiB / 366.90 KiB  1.41 GiB / 280.06 MiB  128</code></pre>
+</figure>
+<h3>Where session transcripts live and how to read them from outside</h3>
+<ol>
+<li><strong>OpenClaw CLI via exec (tested).</strong> List: <code>container exec --user 1000:1000 hiveyard-agent-openclaw openclaw sessions</code> (or <code>--json</code>). Shows kind <code>group</code>, key <code>agent:main:buzz:group:buzz:&lt;room uuid&gt;</code> (room session), model, runtime, tokens. Other subcommands exist: <code>openclaw sessions tail</code> (human-readable trajectory progress), <code>export-trajectory</code> (redacted bundle), <code>compact</code>, <code>archive</code>, <code>delete</code> (destructive; avoid). <span class="tag v">verified</span> help output; <code>tail</code>/<code>export-trajectory</code> not run</li>
+<li><strong>Control UI.</strong> The session list and chat history through <code>agent view</code>. <span class="tag v">verified</span> docs</li>
+<li><strong>Database.</strong> Transcripts are rows in <code>transcript_events</code> in <code>/state/agents/main/agent/openclaw-agent.sqlite</code> (columns seen: <code>session_id, seq, event_json, event_zstd, message_role, created_at, ...</code>; some payloads may be zstd-compressed in <code>event_zstd</code>). No <code>sqlite3</code> binary exists in the container, but Node 24 has <code>node:sqlite</code>; I listed table names and counts this way by piping a script into <code>container exec -i ... node --no-warnings -</code> with the database opened read-only. Reading content this way was not done. <span class="tag v">tested</span> (schema and counts)</li>
+<li><strong>Codex native threads.</strong> <code>/state/agents/main/agent/codex-home/sessions/YYYY/MM/DD/rollout-*.jsonl</code>: plain JSON lines; read with <code>container exec ... cat</code> (#2 above). Two files existed. <span class="tag v">verified</span> names</li>
+<li><strong>Gateway log.</strong> <code>/state/logs/openclaw-YYYY-MM-DD.log</code> (JSON lines) via exec, or <code>openclaw logs</code> inside. <span class="tag v">tested</span></li>
+<li><strong>In Buzz itself</strong>, the room history in the Buzz app shows what the agent said; but OpenClaw's own tool calls and reasoning are only in its transcripts. <span class="tag i">inferred</span></li>
+<li>The Mac-side <code>volume.img</code> holds all of this too but is not a practical way to read it (ext4 image of a live disk).</li>
+</ol>
+<p class="src">container exec ... openclaw sessions / sessions --help; node:sqlite pragma_table_info; agents/agent (cmd_view, cmd_shell, cmd_logs); docs/agents.md "Watch and enter the agent"</p>
+
+<h2 id="troubleshooting">Troubleshooting</h2>
+<div class="scroll"><table><thead><tr><th>Symptom</th><th>Likely cause</th><th>Fix</th></tr></thead><tbody>
+<tr><td>In the room the agent replies "Couldn't sign in to the AI service"</td><td>Not signed in, or the sign-in expired</td><td><code>./hiveyard agent login openclaw</code> and approve the code at <code>https://auth.openai.com/codex/device</code> (valid about 15 min). Also the expected answer before the first login.</td></tr>
+<tr><td><code>agent login</code> exits 4 "already in progress"</td><td>An earlier code is still pending in the Gateway (Ctrl-C does not cancel)</td><td>Approve that code or wait for it to expire, then rerun.</td></tr>
+<tr><td>Agent does not answer after the relay was restarted; <code>agent status</code> shows TARGET <code>stale</code></td><td>Caddy's address changed; the forwarder inside points at the old one</td><td><code>./hiveyard agent start openclaw</code> (or <code>./hiveyard up</code>).</td></tr>
+<tr><td><code>agent check</code> prints <code>fail probe ... in-container rows were NOT checked</code></td><td>Installed <code>config/probe.mjs</code> differs from the checkout's (after a checkout update)</td><td><code>./hiveyard agent add openclaw</code> (keeps login, key, state). A <code>warn files</code> about <code>supervisor.mjs</code> has the same fix.</td></tr>
+<tr><td>Agent is connected but ignores a message in the room</td><td>The sender is not the owner key in <code>groupAllowFrom</code> (all others, including bots, are dropped), or the bot lost its Bot role, or it is a new thread whose session started fresh</td><td>Check <code>openclaw channels status --probe</code> in the container; <code>buzz channels members --channel &lt;uuid&gt;</code> must list the bot with role <code>bot</code>; <code>buzz-admin list-members</code> must list its key. <span class="tag i">inferred</span></td></tr>
+<tr><td>Log shows "Config warnings: channels.buzz: Plugin 'buzz' channel settings cannot be checked until its data/settings upgrade finishes"</td><td>Transient startup message while OpenClaw prepares its databases or installs the plugin (seen as the first line of today's log)</td><td>Wait; check <code>openclaw channels status</code> says <code>connected</code>. If the plugin never installs, the container cannot reach <code>registry.npmjs.org</code>. <span class="tag i">inferred</span></td></tr>
+<tr><td><code>agent add</code> stops: "stage 1 supports only a relay whose HIVEYARD_RELAY_HOST is 'localhost'"</td><td>The relay cert names another host</td><td>Cannot be supported in stage 1; nothing was created.</td></tr>
+<tr><td><code>agent add</code> stops at step 10 or 11 about the owner key</td><td><code>owner-key.txt</code> missing, symlink, not yours, not 0600, empty, or the relay was initialised from a public key only</td><td><code>chmod 600</code> it, or restore it, or use a relay initialised with <code>init-new</code>; rerun (finished steps are skipped).</td></tr>
+<tr><td>"room 'containment-lab' already exists ... agent.conf does not record it"</td><td>A second agent, or a purge followed by a new <code>add</code></td><td>Set <code>room_uuid=&lt;uuid&gt;</code> in that agent's <code>agent.conf</code> and rerun, or delete the room.</td></tr>
+<tr><td>Container start fails with <code>VZErrorDomain Code=2</code> or the volume is "in use"</td><td>A volume attaches to one running container at a time</td><td>Stop/remove the other container using it (<code>agent add</code> does this itself); <code>container ls</code>.</td></tr>
+<tr><td><code>./hiveyard up</code> exits non-zero "agent 'NAME' was not started"</td><td>That agent failed to start; the relay and other agents are fine</td><td>Read the lines above it, fix, then <code>./hiveyard agent start NAME</code>.</td></tr>
+<tr><td><code>agent view</code> says the window could not be opened</td><td>Port 18789 in use (another view, or a second agent)</td><td><code>--port N</code> (1024-65535).</td></tr>
+<tr><td>Control UI asks for a secret, or says unauthorized</td><td>Gateway token not pasted, or clipboard overwritten</td><td>Rerun <code>agent view</code> (it recopies), or read <code>.gateway.auth.token</code> from <code>config/openclaw.json</code> yourself (owner-only file). Never put it in a URL.</td></tr>
+<tr><td>Desktop panel unavailable or empty</td><td>Desktop layer not enabled, or the managed session did not start (memory?), or the panel itself is untested</td><td>Check <code>agent.conf</code> has <code>desktop=yes</code> and the image is the desktop tag in <code>agent status</code>; <code>./hiveyard agent desktop openclaw enable</code>; check <code>container stats</code> (browser + desktop used 2.1-2.4 of 4 GiB). <span class="tag u">unknown</span> beyond that</td></tr>
+<tr><td>Container killed or sluggish under a browser/desktop load</td><td>The 4 GiB cgroup limit (memory.max) is reached; <code>/tmp</code> tmpfs is memory-backed <span class="tag i">inferred</span></td><td>Raise <code>--memory 4g</code> in <code>agents/openclaw/runspec.sh</code> and run <code>agent start</code>; the check's <code>spec</code> row reads the same file, so it stays consistent. Not tested.</td></tr>
+<tr><td><code>container cp</code> says "path not found .../rootfs/workspace/..."</td><td><code>container cp</code> only reaches the root filesystem, not bind mounts, volumes or tmpfs</td><td>Use the workspace folder on the Mac, or <code>container exec ... cat</code>/<code>tar</code> (see moving files).</td></tr>
+<tr><td>Strange behaviour after running <code>git</code> or opening the workspace in an IDE</td><td>Agent-written hooks or config in <code>workspace/.git</code></td><td>Do not do that. Inspect with <code>ls</code> and <code>cat</code> only; if in doubt, <code>agent remove --purge</code>.</td></tr>
+<tr><td><code>agent remove</code> or <code>stop</code> says a container exists but "was not created by this setup"</td><td>The <code>org.hiveyard.service</code> label does not match (foreign container with the same name)</td><td>Resolve manually; the script will not touch it.</td></tr>
+<tr><td>Agent still has old behaviour after you changed the seed</td><td>Config is read-only and not hot-reloaded; the container was not recreated</td><td><code>./hiveyard agent add openclaw</code>.</td></tr>
+<tr><td><code>--auth apikey</code> or <code>local</code> exits 3</td><td>Not implemented in stage 1</td><td>Use <code>subscription</code>.</td></tr>
+</tbody></table></div>
+<p class="src">docs/agents.md "Troubleshooting"; agents/agent; agents/admit.sh; live observations marked inferred</p>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li><strong>Write routes into the agent</strong> (workspace copy, <code>exec -i ... cat &gt;</code>, <code>tar</code> extract, <code>container cp</code> into the container, Control UI upload) were not run because the brief forbids writing into the live agent. Settle with a throwaway agent (<code>agent add openclaw --name scratch</code>) or a one-off file placed in the workspace and removed again.</li>
+<li><strong>Mid-session pickup of workspace edits</strong> (does an existing room session reload <code>AGENTS.md</code>?) and file-lock behaviour between you and the agent. <span class="tag u">unknown</span></li>
+<li><strong>Control UI behaviours</strong>: pairing, Files editor, Terminal upload, Browser and Desktop panels, and what it does when asked to change read-only config. <span class="tag u">unknown</span></li>
+<li><strong>Upgrade and downgrade:</strong> the pin-bump procedure follows the code; no upgrade was performed. State migration backups exist, but no rollback was tested. <span class="tag u">unknown</span></li>
+<li><strong>Second agent:</strong> the room-adoption refusal and workaround come from reading <code>admit.sh</code>; the flow was not run. <span class="tag i">inferred</span></li>
+<li><strong>Transcript contents</strong> were not read (they contain your conversations); only names, counts and column names. <code>sessions tail</code> and <code>export-trajectory</code> were not run.</li>
+<li><strong>Time Machine</strong>: <code>tmutil isexcluded</code> reports <code>volume.img</code> as <code>[Included]</code> (no exclusion in place), but <code>tmutil destinationinfo</code> shows no destination configured, so it is not being backed up today. <span class="tag v">verified</span> (2026-11-27)</li>
+<li>The gateway token and everything under <code>/state/secrets</code>, <code>/state/credentials</code> and <code>auth_profile_store</code> were deliberately not read.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

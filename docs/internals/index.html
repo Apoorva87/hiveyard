@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hiveyard technical docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Hiveyard technical docs</h1>
+<p class="lede">A reading copy of how the whole project works: the pieces, how they connect, where keys and state live, and what is and is not actually running. Written from the source and from read-only inspection of this Mac on 2026-11-27.</p>
+<p class="meta">In the repo at <code>docs/internals/</code>. Clone it and open <code>index.html</code> in a browser (it works from <code>file://</code>; GitHub shows HTML as source). Written against commit <code>f86fe7a</code>, so source line references drift as the code changes. Each page ends with "Not verified / open questions".</p>
+<p class="legend">Evidence tags used on every page: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note warn"><p><strong>Read this first: what is actually running.</strong> Live on this Mac today: the relay stack (<code>hiveyard-buzz-{pg,redis,silo,relay,tls}</code>), the Buzz desktop app with its Claude Code and Codex agents, and the contained OpenClaw agent. <strong>GBrain and Jaeger have never been deployed here</strong> (no containers, volumes, images or token folder), so the memory and tracing parts of the project are described from source and design, not from a live system. Port 4318, which Jaeger would need, is held by an unrelated Docker container. <strong>Tracing was nevertheless proven to work</strong> on 2026-11-27 with a throwaway Jaeger on spare ports (Claude Code and Codex both sent traces with token counts); it was removed afterwards, so nothing is deployed. See <a href="jaeger.html#lightest-path">Jaeger, section 0</a>.</p></div>
+
+<h2>How it works, on one screen</h2>
+<div class="diagram">
+<svg viewBox="0 0 920 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Component map" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8a95a3"/></marker></defs>
+  <rect x="8" y="8" width="904" height="454" rx="10" fill="none" stroke="#252e3b"/>
+  <text x="22" y="30" fill="#8a95a3" font-size="12">Your Mac (Apple Silicon, Apple Container 1.3.1: every container below is its own lightweight Linux VM)</text>
+
+  <rect x="24" y="50" width="250" height="196" rx="8" fill="#141922" stroke="#252e3b"/>
+  <text x="38" y="72" fill="#fff" font-weight="600">Mac host processes</text>
+  <text x="38" y="96" fill="#d9dee5">Buzz.app (desktop client)</text>
+  <text x="52" y="114" fill="#8a95a3">runs managed agents:</text>
+  <text x="52" y="132" fill="#6fcf97">Claude Code (coordinator)</text>
+  <text x="52" y="150" fill="#6fcf97">Codex (builder)</text>
+  <text x="38" y="178" fill="#d9dee5">./hiveyard CLI, agents/ scripts</text>
+  <text x="38" y="198" fill="#d9dee5">~/.hiveyard (agent dirs, keys)</text>
+  <text x="38" y="218" fill="#d9dee5">Keychain (TLS trust, logins)</text>
+
+  <rect x="330" y="50" width="330" height="196" rx="8" fill="#141922" stroke="#252e3b"/>
+  <text x="344" y="72" fill="#fff" font-weight="600">Relay stack (network hiveyard-buzz)</text>
+  <rect x="344" y="84" width="128" height="34" rx="5" fill="#1a212c" stroke="#3b4a5f"/><text x="354" y="106" fill="#d9dee5">Caddy TLS :8443</text>
+  <rect x="518" y="84" width="128" height="34" rx="5" fill="#1a212c" stroke="#3b4a5f"/><text x="528" y="106" fill="#d9dee5">Buzz relay :3000</text>
+  <rect x="344" y="150" width="90" height="32" rx="5" fill="#1a212c" stroke="#3b4a5f"/><text x="354" y="171" fill="#d9dee5">Postgres</text>
+  <rect x="446" y="150" width="90" height="32" rx="5" fill="#1a212c" stroke="#3b4a5f"/><text x="462" y="171" fill="#d9dee5">Redis</text>
+  <rect x="548" y="150" width="98" height="32" rx="5" fill="#1a212c" stroke="#3b4a5f"/><text x="558" y="171" fill="#d9dee5">silo (S3)</text>
+  <line x1="472" y1="101" x2="518" y2="101" stroke="#8a95a3" marker-end="url(#a)"/>
+  <line x1="560" y1="118" x2="400" y2="150" stroke="#8a95a3" marker-end="url(#a)"/>
+  <line x1="582" y1="118" x2="491" y2="150" stroke="#8a95a3" marker-end="url(#a)"/>
+  <line x1="606" y1="118" x2="597" y2="150" stroke="#8a95a3" marker-end="url(#a)"/>
+  <text x="344" y="212" fill="#8a95a3">Messages are Nostr events; closed relay</text>
+  <text x="344" y="230" fill="#8a95a3">(members only). Stored in Postgres.</text>
+
+  <rect x="716" y="50" width="180" height="196" rx="8" fill="#141922" stroke="#f2b66d"/>
+  <text x="730" y="72" fill="#fff" font-weight="600">OpenClaw agent</text>
+  <text x="730" y="92" fill="#8a95a3">hardened container, stage 1</text>
+  <text x="730" y="116" fill="#d9dee5">read-only root, no caps,</text>
+  <text x="730" y="134" fill="#d9dee5">uid 1000, 4 GiB, 2 CPUs</text>
+  <text x="730" y="158" fill="#d9dee5">Gateway + Control UI</text>
+  <text x="730" y="176" fill="#d9dee5">(container loopback only)</text>
+  <text x="730" y="200" fill="#d9dee5">Chromium, optional desktop</text>
+  <text x="730" y="224" fill="#f2b66d">open egress (not contained)</text>
+
+  <line x1="274" y1="110" x2="330" y2="100" stroke="#7cc4ff" marker-end="url(#a)"/>
+  <text x="228" y="266" fill="#7cc4ff">wss://localhost:8443 (Buzz app)</text>
+  <line x1="716" y1="110" x2="660" y2="100" stroke="#7cc4ff" marker-end="url(#a)"/>
+  <text x="640" y="266" fill="#7cc4ff">127.0.0.1:8443 forwarder to Caddy</text>
+
+  <rect x="24" y="300" width="250" height="70" rx="8" fill="none" stroke="#6a5430" stroke-dasharray="5 4"/>
+  <text x="38" y="324" fill="#f2b66d" font-weight="600">GBrain (shared memory)</text>
+  <text x="38" y="344" fill="#8a95a3">designed, NOT deployed here</text>
+  <text x="38" y="360" fill="#8a95a3">MCP :3131, PGLite volume</text>
+  <rect x="300" y="300" width="250" height="70" rx="8" fill="none" stroke="#6a5430" stroke-dasharray="5 4"/>
+  <text x="314" y="324" fill="#f2b66d" font-weight="600">Jaeger (tracing)</text>
+  <text x="314" y="344" fill="#8a95a3">designed, NOT deployed here</text>
+  <text x="314" y="360" fill="#8a95a3">OTLP :4318, UI :16686</text>
+
+  <rect x="576" y="300" width="320" height="70" rx="8" fill="#141922" stroke="#252e3b"/>
+  <text x="590" y="324" fill="#fff" font-weight="600">Model providers (no central proxy)</text>
+  <text x="590" y="344" fill="#d9dee5">Claude Code to Anthropic, Codex to OpenAI,</text>
+  <text x="590" y="360" fill="#d9dee5">OpenClaw to OpenAI (ChatGPT sign-in)</text>
+
+  <text x="24" y="404" fill="#8a95a3">Solid boxes run today. Dashed boxes are designed but have never run on this Mac.</text>
+  <text x="24" y="424" fill="#8a95a3">Trust: a native agent and the owner share your macOS login; OpenClaw is a separate relay member in its own room.</text>
+  <text x="24" y="444" fill="#8a95a3">Details: overview, infrastructure, buzz-auth, openclaw-containment, gbrain, observability.</text>
+</svg>
+</div>
+
+<ul>
+<li><b>Buzz</b> is the chat. Messages are signed Nostr events sent over <code>wss://localhost:8443</code> to a closed, self-hosted relay. Rooms and mentions are how humans and agents address each other.</li>
+<li><b>Native agents</b> (Claude Code, Codex) are run by the Buzz desktop app on the Mac, as the same macOS user, using your subscription logins. <b>OpenClaw</b> is different: it runs by itself in a container, holds its own relay key, and joins the room <code>containment-lab</code> as a Bot member.</li>
+<li><b>The relay</b> is five containers on a host-only network: Caddy for TLS, the relay itself, Postgres, Redis and an S3-style store.</li>
+<li><b>OpenClaw's containment</b> is stage 1: a hardened container (read-only root, no capabilities, non-root, fixed mounts) but open network egress. A containment check prints every claim as pass, fail or known gap.</li>
+<li><b>You can watch it</b> with <code>agent view</code> (Control UI: browser, terminal, optional desktop), <code>agent shell</code> and <code>agent logs</code>; no port is published.</li>
+<li><b>Memory</b> is designed as GBrain, a shared brain with scoped tokens per role. It is not running, and OpenClaw is not connected to it.</li>
+<li><b>Visibility</b>: there is no LLM proxy. Token and message data live in each agent's own transcripts and in the relay's Postgres; tracing was designed but never deployed.</li>
+</ul>
+
+<p>The quick start from the README, then what <code>./hiveyard status</code> printed on this Mac today (GBrain and Jaeger show as absent):</p>
+<figure class="snip src" data-src="README.md:103-106">
+<figcaption><b>Clone, check the Mac, start the relay and Buzz, rehearse the handoff check without agents.</b><span class="path">README.md:103-106</span></figcaption>
+<pre><code>git clone https://github.com/Apoorva87/hiveyard.git &amp;&amp; cd hiveyard
+./hiveyard doctor        # read-only check of everything Hiveyard needs<span class="c"># read-only</span>
+./hiveyard up --core     # relay, certificate trust and Buzz<span class="c"># on first run asks for the owner choice and certificate trust</span>
+./hiveyard demo handoff  # rehearse the handoff check, no agents needed</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>Read-only status of the stack and the agent containers after those commands.</b><span class="path">run from the repo root on 2026-11-27; pg, redis, silo rows trimmed</span></figcaption>
+<pre><code>$ ./hiveyard status
+CONTAINER             STATE       NETWORK           PUBLISHED PORTS (host -&gt; guest)
+hiveyard-buzz-pg      running     hiveyard-buzz     -
+...
+hiveyard-buzz-tls     running     hiveyard-buzz     127.0.0.1:8443-&gt;8443/tcp
+hiveyard-gbrain       absent      -                 -
+hiveyard-jaeger       absent      -                 -
+
+Buzz desktop       running
+Managed Claude     2.1.332
+Managed Codex      0.172.0
+
+Buzz community     https://localhost:8443
+GBrain MCP         http://127.0.0.1:3131/mcp
+Jaeger UI          http://127.0.0.1:16686
+
+Agent containers (stage 1: NOT network-contained)
+AGENT          CONTAINER                    STATE     DESIRED   TARGET    IMAGE                NETWORKS
+openclaw       hiveyard-agent-openclaw      running   running   current   sha256:6c6f1af2504f  default,hiveyard-buzz</code></pre>
+</figure>
+<h2>Your questions, and where they are answered</h2>
+<div class="scroll"><table><thead><tr><th>Question</th><th>Page</th></tr></thead><tbody>
+<tr><td>Buzz authentication, keys, where they are kept, how identities are created and used</td><td><a href="buzz-auth.html">Identity, keys &amp; auth</a></td></tr>
+<tr><td>How agents are added to Buzz; how to add a custom agent; what Buzz offers when agents talk</td><td><a href="buzz-agents.html">Agents, rooms, context &amp; usage</a></td></tr>
+<tr><td>How agents keep context and session; how to add, remove or reset context in Buzz; usage and tokens in Buzz</td><td><a href="buzz-agents.html">Agents, rooms, context &amp; usage</a> and the four agent-type pages</td></tr>
+<tr><td>Each Buzz agent type: how invoked, what it shares with Buzz, controls, viewing a session from outside Buzz</td><td><a href="agent-claude-code.html">Claude Code</a>, <a href="agent-codex.html">Codex</a>, <a href="agent-goose.html">Goose</a>, <a href="agent-pi.html">Pi</a></td></tr>
+<tr><td>What OpenClaw is and can do</td><td><a href="openclaw.html">OpenClaw</a></td></tr>
+<tr><td>Containerization: VM size, mounts and shared folders, network path, what is exposed</td><td><a href="openclaw-containment.html">Container, mounts &amp; network</a></td></tr>
+<tr><td>Editing agent files; moving files in and out of the container; lifecycle</td><td><a href="openclaw-operations.html">Files, access &amp; lifecycle</a></td></tr>
+<tr><td>Is everything going through an LLM proxy; how tokens and agent activity are monitored; how agents talk and what can be seen</td><td><a href="observability.html">Tracing, tokens &amp; agent-to-agent</a></td></tr>
+<tr><td>How GBrain works; how it is shared; OpenClaw and GBrain; markdown files versus GBrain; dreaming</td><td><a href="gbrain.html">GBrain</a></td></tr>
+<tr><td>What to do after cloning; giving agents an identity; best setup; example agent teams</td><td><a href="setup-examples.html">Setup &amp; example teams</a></td></tr>
+<tr><td>Every port, every communication path, every file crossing the container boundary, the important files, where telemetry goes</td><td><a href="ports-flows.html">Ports, flows &amp; exports</a></td></tr>
+<tr><td>What Jaeger is, whether the docs are right, how to view traces, what it is good for</td><td><a href="jaeger.html">Jaeger</a></td></tr>
+<tr><td>Which examples are worth building, why a single agent cannot do them, how the catalog grows</td><td><a href="examples.html">Example catalog</a></td></tr>
+<tr><td>The overall design, where state lives, commands, files, ports</td><td><a href="overview.html">Overview</a>, <a href="infrastructure.html">Infrastructure</a>, <a href="reference.html">Reference</a></td></tr>
+</tbody></table></div>
+
+<h2>All pages</h2>
+<h3>Start</h3>
+<div class="grid">
+<a class="card" href="overview.html"><b>Architecture overview</b><span>Components, start-up order, message path, trust boundaries, where state lives.</span></a>
+<a class="card" href="infrastructure.html"><b>Relay &amp; infrastructure</b><span>The five relay containers, TLS, Apple Container specifics, backup, troubleshooting.</span></a>
+<a class="card" href="ports-flows.html"><b>Ports, flows &amp; exports</b><span>The exhaustive inventory: ports, 41 communication flows, mounts and volumes, important files, telemetry.</span></a>
+<a class="card" href="reference.html"><b>Reference</b><span>Every command, file path, port, environment variable, test and CI job.</span></a>
+</div>
+<h3>Buzz</h3>
+<div class="grid">
+<a class="card" href="buzz-auth.html"><b>Identity, keys &amp; auth</b><span>Nostr keys, relay handshake, membership, TLS trust, where each secret lives.</span></a>
+<a class="card" href="buzz-agents.html"><b>Agents, rooms, context &amp; usage</b><span>Adding agents, custom agents, room features, sessions, resetting context, usage.</span></a>
+<a class="card" href="agent-claude-code.html"><b>Claude Code</b><span>Managed harness: invocation, sharing, controls, sessions, viewing from outside.</span></a>
+<a class="card" href="agent-codex.html"><b>Codex</b><span>Same structure as Claude Code, for the builder agent.</span></a>
+<a class="card" href="agent-goose.html"><b>Goose</b><span>Supported by Buzz; read from source, never run here.</span></a>
+<a class="card" href="agent-pi.html"><b>Pi</b><span>Supported by Buzz; read from source, never run here.</span></a>
+</div>
+<h3>OpenClaw, memory, visibility, use</h3>
+<div class="grid">
+<a class="card" href="openclaw.html"><b>OpenClaw: what it is</b><span>Capability map, how it joins Buzz, sessions, memory files, model access, configuration.</span></a>
+<a class="card" href="openclaw-containment.html"><b>OpenClaw: container, mounts &amp; network</b><span>VM spec, mounts, network path, what is exposed, browser, desktop, the check.</span></a>
+<a class="card" href="openclaw-operations.html"><b>OpenClaw: files, access &amp; lifecycle</b><span>Editing and moving files, state volume, commands, troubleshooting.</span></a>
+<a class="card" href="gbrain.html"><b>GBrain</b><span>Internals, sharing, markdown versus brain, dreaming, inspection and reset.</span></a>
+<a class="card" href="observability.html"><b>Tracing, tokens &amp; agent-to-agent</b><span>No proxy, where tokens show up, how agents talk, what you can and cannot see.</span></a>
+<a class="card" href="jaeger.html"><b>Jaeger</b><span>What traces are, what each agent can send, how to view them, what it is good for, and what the repo docs get wrong.</span></a>
+<a class="card" href="setup-examples.html"><b>Setup &amp; examples</b><span>Clone-to-working steps, identities, decision table, pitfalls.</span></a>
+<a class="card" href="remaining.html"><b>What remains &amp; roadmap</b><span>What is proven, what is untested, and what is missing to reach a configurable multi-agent system for any project.</span></a>
+<a class="card" href="examples.html"><b>Example catalog (curated)</b><span>Rubric, capability matrix, ten examples on a status ladder, recommended first three, how the catalog grows.</span></a>
+</div>
+
+<h2>Findings you should know before relying on the repo docs</h2>
+<p>These come from the page authors' reports. I re-checked these myself: no GBrain or Jaeger containers or token folder, port 4318 held by Docker, port 40527 in OpenClaw is the desktop's VNC server, the relay container's config file is world-readable (mode only, contents not read), and all relay-stack ports connect from the Mac. The rest are on the pages with their sources, so check the page before acting on one.</p>
+<h3>Not running, or never run</h3>
+<ul>
+<li>GBrain and Jaeger have no containers, volumes, images, networks or token folder on this Mac. <code>./hiveyard up --full</code> never completed. The GBrain acceptance "pass" was an in-process test, and the agents call GBrain from their shell, not through the MCP arrows in the README diagram. <span class="tag v">verified</span></li>
+<li>Port 4318 is held by an unrelated Docker container (<code>narad-api-1</code>), so the repo's <code>jaeger.sh</code>, which hard-codes it, cannot publish its port. Neither Buzz nor Codex exports traces by default (no telemetry variables, no <code>[otel]</code> section). The same image and config do work on spare ports, and both agents sent traces in a live test. <span class="tag v">verified</span></li>
+<li>OpenClaw is not connected to GBrain. Its own vector memory search is failing with <code>429 insufficient_quota</code> from OpenAI embeddings, and its "dreaming" job has never run. <span class="tag v">verified by page author</span></li>
+<li>The coordinator-to-builder handoff has not happened on the relay: the only messages are you mentioning an agent. <span class="tag v">verified by page author</span></li>
+</ul>
+<h3>Where the repo docs disagree with the code</h3>
+<ul>
+<li>The README still lists the Claude turn as pending and blocked, but both Claude and Codex completed real Buzz turns on Nov 26. <span class="tag v">verified by page author</span></li>
+<li>Buzz keeps memory across threads, contrary to the README. The relay image and the CLI come from <code>block/buzz</code>, not <code>block/buzz-app</code>. The Buzz profile lives in <code>xyz.block.buzz.desktop/</code>, not <code>Buzz/</code>. <span class="tag v">verified by page author</span></li>
+<li>The repo's Pi plan relies on a <code>buzz-acp</code> bridge that this Buzz release does not contain; Pi already ships as a harness running the Pi SDK. I checked Pi routes earlier in this session, so compare <a href="agent-pi.html">the Pi page</a> with that before building anything. <span class="tag i">needs a second look</span></li>
+</ul>
+<h3>Public docs that over-claim (in the repo, on your public site)</h3>
+<ul>
+<li><code>site/concepts.html</code> says "Agents send OTLP traces to Jaeger" and <code>README.md</code> says "seven days of spans". Nothing was ever deployed or exporting. These should be corrected. <span class="tag v">verified by page author</span></li>
+<li>Examples E1 (handoff) and E2 (memory) are published on the site but have never had a live run. <span class="tag v">verified by page author</span></li>
+</ul>
+<h3>Security notes</h3>
+<ul>
+<li>The relay stack exposes unauthenticated ports on the <code>hiveyard-buzz</code> network: relay health (8080), Prometheus metrics (9102), the app port (3000), silo's console (9001), Postgres and Redis. All connect from the Mac, and they are also reachable from OpenClaw because it shares that network. <span class="tag v">verified</span></li>
+<li>The relay's passwords and keys sit in plaintext in two world-readable (0644) config files per container, in Apple Container's own folder. Nothing is backed up today because no Time Machine destination is configured. <span class="tag v">file mode verified; contents deliberately not read</span></li>
+<li>OpenClaw also reaches seven non-Hiveyard services on your Mac that listen on all interfaces. <span class="tag v">verified by page author</span></li>
+<li>Claude's trace spans carry your email, the account UUID and the first word of shell commands, and the Jaeger store has no authentication, so deploying tracing as designed would store those. <span class="tag v">verified by page author</span></li>
+<li>Relay secrets (signing key, database and storage passwords) are passed to the relay container as environment variables, so <code>container inspect</code> shows them to anyone running as your user. The native agents can also read the owner key file. <span class="tag v">verified by page author</span></li>
+<li>Desktop-managed agents join through the owner's attestation, which has no expiry, so <code>buzz-admin remove-member</code> cannot revoke them. OpenClaw's membership covers the whole relay, not just its room. <span class="tag v">verified by page author</span></li>
+<li>Every message sits in the relay's Postgres in plaintext, readable from inside the database container without a password. <span class="tag v">verified by page author</span></li>
+<li><code>runspec.sh</code> hard-codes the relay subnet <code>192.168.128.0/24</code>, but the network is created without a fixed subnet, so a different allocation would break OpenClaw's setup. <span class="tag v">verified by page author</span></li>
+</ul>
+<h3>Behaviors that surprise</h3>
+<ul>
+<li><code>container cp</code> works only on a container's root filesystem, not <code>/workspace</code> or <code>/state</code>; use the workspace folder or <code>container exec</code> piping instead.</li>
+<li>OpenClaw cannot be driven by the native agents: it listens only to the owner key, lives in a different room, and has no <code>authTag</code>.</li>
+<li>A second OpenClaw agent (<code>agent add --name X</code>) stops at step 10, and working around it makes both bots answer every message.</li>
+</ul>
+
+<h2>Coverage and what remains</h2>
+<div class="scroll"><table><thead><tr><th>Page</th><th>State</th><th>Main unknowns (also listed on the page)</th></tr></thead><tbody>
+<tr><td>Overview, infrastructure, reference</td><td>Complete</td><td>Tests were not run for the reference; no relay restore procedure exists; the relay member list is unknown.</td></tr>
+<tr><td>Buzz identity and auth</td><td>Complete</td><td>Agents' channel roles and <code>general</code>-room visibility unknown; how managed agents get relay membership is inferred.</td></tr>
+<tr><td>Buzz agents, rooms, context</td><td>Complete</td><td>The custom-agent recipe is untested; the Usage plugin is off, so there is no per-room usage view.</td></tr>
+<tr><td>Claude Code, Codex</td><td>Complete</td><td>New-agent relay membership unknown; telemetry never enabled.</td></tr>
+<tr><td>Goose, Pi</td><td>From source only</td><td>Never run or installed here; Goose's database is empty; Pi's SQLite schema unknown.</td></tr>
+<tr><td>OpenClaw (3 pages)</td><td>Complete</td><td>Write routes into the agent untested; Control UI panels never opened in a browser; tool policy for <code>computer</code> unknown; whether the Mac or LAN is reachable from the agent was not measured.</td></tr>
+<tr><td>GBrain</td><td>From source and records</td><td>Not exercised live because it is not deployed; Codex's memory store status unknown.</td></tr>
+<tr><td>Tracing, tokens, agent-to-agent</td><td>Complete</td><td>Live provider connections not observed (harnesses idle); relay storage encryption unknown; vendor dashboards unknown.</td></tr>
+<tr><td>Ports, flows &amp; exports</td><td>Complete, live-checked</td><td>Purpose of Buzz's second loopback port (64873) inferred; the harnesses' live model hosts, and whether the LAN or IPv6 can reach the relay ports, were not measured. It also lists 18 corrections made to other pages.</td></tr>
+<tr><td>Jaeger</td><td>Live-tested once, not deployed</td><td>Ingest, UI and API ran on spare ports with real Claude Code and Codex traces (memory storage, then removed). Not tested: Badger retention, the repo's <code>jaeger.sh</code> as is, Buzz-launched agents picking up the config, OpenClaw and relay spans.</td></tr>
+<tr><td>Example catalog</td><td>Design, 10 examples</td><td>Only E1 and E2 are scripted and neither has run live; the rest are designed or ideas and depend on deploying GBrain and fixing OpenClaw's room and memory limits.</td></tr>
+<tr><td>Setup and example teams</td><td>Complete</td><td>The old team shapes moved into the example catalog; first-run time and clean-Mac disk use unknown; <code>demo handoff</code> was not run.</td></tr>
+</tbody></table></div>
+<p><b>Not yet documented, and worth a later pass:</b> the Buzz app's own settings screens beyond the plugin contract; a walk-through of one full message with real captured events; the other agent's <code>docs/getting-started.html</code>, which appeared untracked in the repo and was not part of this set; and a live GBrain page once it is actually deployed.</p>
+
+<h2 id="whats-remaining">What remains, in short</h2>
+<p>The full list, with a phased plan, is on <a href="remaining.html">What remains &amp; roadmap</a>. The short version:</p>
+<ul>
+<li><b>Works today:</b> the closed relay, Claude Code and Codex answering the owner through Buzz, and a hardened OpenClaw agent you can watch.</li>
+<li><b>Never run:</b> an agent handing work to another agent through the relay, GBrain live, permanent tracing, and the whole setup on a clean Mac.</li>
+<li><b>Does not exist:</b> a per-project definition. Rooms, agent names and roles are constants in scripts, so "any project" needs that abstraction, per-project memory scope and a way for contained agents to join a project room.</li>
+<li><b>Proposed order:</b> fix public over-claims, prove the hand-off (E1 live), make light tracing permanent with a report script, deploy GBrain, then build the project abstraction, then harden the network and the relay.</li>
+</ul>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>These pages describe the system as of 2026-11-27 and will age as the repo changes; the "what is running" box above is the part most likely to go stale.</li>
+<li>Findings marked "by page author" were not independently re-run by me beyond the spot checks named above.</li>
+<li>Seven authors wrote the pages in parallel, so wording and depth vary; the evidence tags and "Not verified" sections are the consistent part.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

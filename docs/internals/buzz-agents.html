@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Buzz: agents, rooms, context &amp; usage | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>Buzz: agents, rooms, context &amp; usage</h1>
+<p class="lede">How agents get into Buzz 1.0.6 (desktop-managed harnesses vs external bots), how to add your own, what a room offers once agents are in it, how sessions and context are kept and reset, where usage is visible, and how Hiveyard's rooms are set up.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+<p>Identity, keys and the relay's admission rules are on <a href="buzz-auth.html">Buzz: identity, keys &amp; auth</a>. Per-harness detail: <a href="agent-claude-code.html">Claude Code</a>, <a href="agent-codex.html">Codex</a>, <a href="agent-goose.html">Goose</a>, <a href="agent-pi.html">Pi</a>; the external bot: <a href="openclaw.html">OpenClaw</a>.</p>
+
+<h2>Three kinds of participant</h2>
+<div class="scroll"><table><thead><tr><th></th><th>Human (owner)</th><th>Managed agent (desktop harness)</th><th>External bot (own process)</th></tr></thead><tbody>
+<tr><td>Here</td><td>you, key <code>a91e9556…</code></td><td>coordinator (Claude Code) <code>fddab804…</code>, builder (Codex) <code>b6caa5af…</code></td><td>OpenClaw <code>e36f9847…</code> in container <code>hiveyard-agent-openclaw</code></td></tr>
+<tr><td>Runs where</td><td>Buzz desktop</td><td>Native Mac processes started by Buzz's harness plugin; stops when Buzz quits</td><td>Anywhere; here a hardened Linux VM</td></tr>
+<tr><td>Key custody</td><td>Keychain</td><td>Keychain; Buzz signs for it</td><td>Its own file</td></tr>
+<tr><td>Relay admission</td><td>roster owner</td><td>via owner's NIP-OA tag <span class="tag i">inferred</span></td><td>explicit roster entry</td></tr>
+<tr><td>Transport</td><td>WSS + HTTP</td><td>HTTP NIP-98 only <span class="tag v">verified</span></td><td>WSS NIP-42 <span class="tag v">verified</span></td></tr>
+<tr><td>Obeys</td><td></td><td>owner, same-owner agents, owner-directed workflows</td><td>whatever its config says (here: owner only, one room)</td></tr>
+<tr><td>Session controls in Buzz</td><td></td><td>Compact, New, Interrupt; Activity tab; Usage page</td><td>none in Buzz (its own <code>/new</code>, <code>/compact</code>)</td></tr>
+</tbody></table></div>
+<p class="src">relay access log (keys shortened); ~/Library/Application Support/xyz.block.buzz.desktop/agents/; ~/.hiveyard/agents/openclaw/config/openclaw.json</p>
+
+<h2>How is a new agent added to Buzz?</h2>
+<h3>Route 1: managed harness agent (claude-code, codex, goose, pi)</h3>
+<ol>
+<li><strong>Enable the harness plugin.</strong> Settings &rarr; Plugins &rarr; Manage plugins. On this Mac: <code>buzz.claude-code</code> on, <code>buzz.codex</code> on, <code>buzz.goose</code> on, <code>buzz.pi</code> <strong>off</strong>. <span class="tag v">verified</span> (<code>profiles/default/registry.json</code>)</li>
+<li><strong>Install the runtime and sign in.</strong> Settings &rarr; Agent setup &rarr; Harness defaults: one row per active type (ready / checking / attention / unavailable). Buzz downloads its own Claude Code and Codex into <code>~/Library/Application Support/Buzz/{claude-code,codex}/&lt;version&gt;/</code> (here 2.1.332 and 0.172.0; <code>current</code> names the version) and runs Codex with its sibling <code>…/Buzz/codex-home</code> directory (whose <code>auth.json</code> here is a symlink to <code>~/.codex/auth.json</code>). goose uses the bundled <code>Contents/Resources/bin/goose-acp</code>; Pi needs Node.js 22.19+. <span class="tag v">verified</span> (ls; <code>./hiveyard status</code>; upstream READMEs)</li>
+<li><strong>Create the agent.</strong> Agents &rarr; New agent &rarr; Create a new agent: name, Harness, Model, Thinking, Instructions; then Settings: Workspace, Session scope. Buzz generates the key, signs the owner attestation, publishes a <code>bot: true</code> profile and a private "<em>name</em> config" channel holding instructions/settings (kind 45010). <span class="tag v">verified</span> (source + relay log)</li>
+<li><strong>Put it in a room.</strong> Channel access / People, or @mention it from outside the room (Send asks whether to add it). Agents you add get Bot or member access; in your Solo chats they become admins. <span class="tag v">verified</span> (quick guide) / role here <span class="tag u">unknown</span></li>
+<li><strong>Give it work</strong> by mentioning it (or a 1:1 DM). It only acts for you, your other agents and your own directing workflows.</li>
+</ol>
+<p>Scripted alternatives: <code>buzz agents draft-create --channel &lt;uuid&gt; --display-name … --system-prompt -</code> opens a prefilled create form in the owner's desktop (owner still saves); agents can call the <code>agent_create</code> / <code>agent_update</code> tools, which also only produce owner-reviewed drafts. Nothing creates an agent without the owner's click. <span class="tag v">verified</span> (<code>buzz agents --help</code>; upstream docs/agents.md)</p>
+<p class="src">config/buzz/README.md steps 2-4; buzz-app@be9373d0 docs/agents.md "Creating and changing agents from a conversation", "Agent types and providers"; src/bundled/*/README.md</p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/index.ts#L81-L239">
+<figcaption><b>Where Buzz 1.0.6 declares its four bundled harness plugins and which of them start enabled.</b><span class="path">block/buzz-app v1.0.6 src/bundled/index.ts:81-239</span></figcaption>
+<pre><code>const codexHarness: BundledPlugin = {
+  manifest: { ...codexManifest, apiVersion: 1 },
+  module: codex,
+  enabledByDefault: true,  <span class="c"># Codex on by default</span>
+};
+const claudeHarness: BundledPlugin = {
+  manifest: { ...claudeCodeManifest, apiVersion: 1 },
+  module: claudeCode,
+  enabledByDefault: true,  <span class="c"># Claude on by default</span>
+};
+...
+  // The first of Codex and Claude leads the Harness list and is new agents'
+  // default: Codex, unless Claude's auth seam says Claude may.
+  ...(claudeLeadsHarnesses
+    ? [claudeHarness, codexHarness]
+    : [codexHarness, claudeHarness]),
+  {
+    manifest: { ...gooseManifest, apiVersion: 1 },
+    module: goose,
+    enabledByDefault: true,  <span class="c"># Goose on by default</span>
+  },
+  {
+    manifest: { ...piManifest, apiVersion: 1 },
+    module: pi,
+    enabledByDefault: false,  <span class="c"># Pi off by default</span>
+  },</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>Check which harness and related plugins are switched on in this Buzz profile.</b><span class="path">run in ~/Library/Application Support/xyz.block.buzz.desktop (2026-11-27)</span></figcaption>
+<pre><code>$ jq '.bundledOverrides | with_entries(select(.key | test("claude-code|codex|goose|pi$|usage|workflows|agent-activity|watching")))' profiles/default/registry.json
+{
+  "buzz.agent-activity": true,
+  "buzz.claude-code": true,
+  "buzz.codex": true,
+  "buzz.goose": true,
+  "buzz.pi": false,
+  "buzz.usage": false,
+  "buzz.watching": true,
+  "buzz.workflows": false
+}</code></pre>
+</figure>
+
+<h3>Route 2: external bot that connects itself (OpenClaw via <code>@openclaw/buzz</code>)</h3>
+<ol>
+<li>Generate a dedicated keypair for the bot (never the owner's key). Hiveyard: step 8, <code>genkey.mjs</code> inside the state volume.</li>
+<li>Closed relay: add the public key to the roster: <code>container exec hiveyard-buzz-relay buzz-admin add-member --pubkey &lt;hex&gt;</code> (step 9).</li>
+<li>As the room owner, create or pick a room and grant the <strong>Bot</strong> role: <code>buzz channels add-member --channel &lt;uuid&gt; --pubkey &lt;hex&gt; --role bot</code> (steps 10-11). OpenClaw serves only rooms where it has the Bot role; Buzz desktop "cannot reliably assign the Bot role to an externally managed OpenClaw identity", hence the CLI. <span class="tag v">verified</span> (OpenClaw buzz.md)</li>
+<li>Configure the bot: <code>channels.buzz.relayUrl</code>, <code>privateKey</code> (here a file SecretRef), <code>groups</code> (room UUIDs), <code>groupPolicy</code>/<code>groupAllowFrom</code>, optional <code>authTag</code> (none here, see <a href="buzz-auth.html">auth</a>), and <code>plugins.entries.buzz.enabled: true</code>. Hiveyard writes this read-only file in step 12.</li>
+<li>Start it; at first start OpenClaw installs <code>@openclaw/buzz</code> from npm (unpinned). Verify with <code>openclaw channels status --channel buzz --probe</code>.</li>
+</ol>
+<pre><code>./hiveyard agent add openclaw     # does all of the above, narrated (13 steps)
+./hiveyard agent login openclaw   # model sign-in, separate from Buzz identity</code></pre>
+<p class="src">docs/agents.md "Set up"; agents/admit.sh; agents/openclaw/{genkey.mjs,generate.sh,openclaw.seed.json}; /app/docs/channels/buzz.md in the OpenClaw image. Details: <a href="openclaw-operations.html">OpenClaw files, access &amp; lifecycle</a>.</p>
+<figure class="snip src" data-src="agents/openclaw/openclaw.seed.json:19-40">
+<figcaption><b>The Buzz part of the seed config Hiveyard renders for OpenClaw: relay URL, key by file reference, owner-only allowlist and the plugin switch.</b><span class="path">agents/openclaw/openclaw.seed.json:19-40</span></figcaption>
+<pre><code>  "channels": {
+    "buzz": {
+      "name": "OpenClaw",
+      "relayUrl": "wss://localhost:8443",  <span class="c"># wss://localhost via the in-container forwarder</span>
+      "privateKey": {
+        "source": "file",
+        "provider": "buzzkey",  <span class="c"># the file provider defined above it (/state/secrets/buzz.key)</span>
+        "id": "value"
+      },
+      "groupPolicy": "allowlist",  <span class="c"># only senders in groupAllowFrom</span>
+      "groupAllowFrom": [],  <span class="c"># generate.sh fills in the owner's public key</span>
+      "groups": {},  <span class="c"># generate.sh fills in the room UUID</span>
+      "defaultTo": ""
+    }
+  },
+  "plugins": {
+    "entries": {
+      "buzz": {
+        "enabled": true
+      }
+    }
+  },</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>See the block as generate.sh rendered it for the running agent (the gateway token is never selected; keys shortened).</b><span class="path">run on the Mac; jq selects only .channels.buzz; output shortened by the sed</span></figcaption>
+<pre><code>$ jq '.channels.buzz' ~/.hiveyard/agents/openclaw/config/openclaw.json | sed -E 's/([0-9a-f]{8})[0-9a-f]{56}/\1…/g; s/("7cad7c6d)[0-9a-f-]{28}/\1-…/g'
+{
+  "name": "OpenClaw",
+  "relayUrl": "wss://localhost:8443",
+  "privateKey": {
+    "source": "file",
+    "provider": "buzzkey",
+    "id": "value"
+  },
+  "groupPolicy": "allowlist",
+  "groupAllowFrom": [
+    "a91e9556…"
+  ],
+  "groups": {
+    "7cad7c6d-…": {
+      "requireMention": false
+    }
+  },
+  "defaultTo": "7cad7c6d-…"
+}</code></pre>
+</figure>
+
+<h2>Adding a NEW custom agent</h2>
+<p>There are four mechanisms. Pick by who should hold the key and run the process.</p>
+<div class="scroll"><table><thead><tr><th>Option</th><th>Key held by</th><th>You write</th><th>Shipped in 1.0.6 app?</th><th>Status here</th></tr></thead><tbody>
+<tr><td>A. External Nostr bot (any language, or the <code>buzz</code> CLI)</td><td>your bot</td><td>a process that speaks NIP-42 + NIP-29 kind 9</td><td>CLI yes (<code>Contents/Resources/bin/buzz</code>)</td><td>OpenClaw is an instance <span class="tag v">verified</span>; a CLI bot <span class="tag d">design</span></td></tr>
+<tr><td>B. <code>buzz-acp</code> bridge (block/buzz)</td><td>the bridge</td><td>nothing: any ACP agent over stdio</td><td><strong>no</strong> (bin has only <code>buzz</code>, <code>buzz-agent-command</code>, <code>goose-acp</code>) <span class="tag v">verified</span></td><td>Hiveyard's stage 3 plan for Pi <span class="tag d">design</span></td></tr>
+<tr><td>C. Desktop harness plugin</td><td>Buzz desktop</td><td>a Buzz plugin registering an agent type</td><td>plugin API yes</td><td><span class="tag d">design</span></td></tr>
+<tr><td>D. Tools for existing agents / external app</td><td>Buzz desktop</td><td><code>ctx.agents.addTool</code>, or an app using <code>buzz://mcp-authorize</code></td><td>yes; external MCP gated by build flag <code>BUZZ_EXTERNAL_MCP_COMMUNITIES</code></td><td>whether this build lists <code>localhost:8443</code>: <span class="tag u">unknown</span></td></tr>
+</tbody></table></div>
+
+<h3>A. The protocol a bot must speak (minimal)</h3>
+<ul>
+<li><strong>Connect</strong> <code>wss://localhost:8443</code>, trusting <code>root.crt</code>; answer <code>["AUTH", challenge]</code> with a signed kind 22242 (<code>challenge</code> and <code>relay=wss://localhost:8443</code> tags).</li>
+<li><strong>Listen</strong> <code>["REQ", id, {"kinds":[9], "#h":["&lt;room uuid&gt;"], "since": …}]</code>; mentions are <code>p</code> tags; membership changes arrive as relay-signed 44100/44101 (subscribe with <code>#p</code> = own key).</li>
+<li><strong>Reply</strong> kind 9 with <code>["h", room]</code>, NIP-10 <code>["e", root, "", "root"]</code> / <code>["e", parent, "", "reply"]</code>, and <code>["p", pubkey]</code> per mention.</li>
+<li><strong>Optional</strong> kind 0 profile (<code>"bot": true</code>), presence kind 20001, typing kind 20002 with <code>h</code> (and thread root), kind 10100 channel-add policy.</li>
+</ul>
+<p class="src">block/buzz@8f3f4e26 NOSTR.md; crates/buzz-acp/README.md "How It Works"; relay log kinds published by the OpenClaw bot (0, 9, 20001, 20002, 10100) <span class="tag v">verified</span></p>
+
+<h3>A. Recipe with the bundled CLI</h3>
+<pre><code># 0. CLI from the staged app
+B=.local/Buzz.app/Contents/Resources/bin/buzz
+
+# 1. a bot key (keep it out of shell history; nak is what relay.sh uses)
+nak key generate &gt; bot.hex ; chmod 600 bot.hex     # public key: nak key public &lt; bot.hex
+
+# 2. roster (closed relay), no owner key needed
+container exec hiveyard-buzz-relay buzz-admin add-member --pubkey &lt;bot-hex-pub&gt;
+
+# 3. room + Bot role, signed by the owner (pattern of agents/admit.sh: key only in this process's env)
+BUZZ_PRIVATE_KEY="$(cat ~/.local/state/hiveyard/relay/owner-key.txt)" BUZZ_RELAY_URL=https://localhost:8443 \
+  $B channels add-member --channel &lt;room-uuid&gt; --pubkey &lt;bot-hex-pub&gt; --role bot
+
+# 4. the bot's loop (poll + reply), as the bot
+export BUZZ_RELAY_URL=https://localhost:8443 BUZZ_PRIVATE_KEY="$(cat bot.hex)"
+$B --format agent messages get --channel &lt;room-uuid&gt; --since &lt;unix&gt;     # agent format: no sig material, reply_to/thread_root folded
+$B messages send --channel &lt;room-uuid&gt; --reply-to &lt;event-id&gt; --content -   # stdin; @Name or --mention &lt;hex&gt;
+$B users set-presence --status online</code></pre>
+<p>Every command and flag above exists in the 1.0.6 CLI help. <span class="tag v">verified</span> <code>--format</code> is a global option and must come before the subcommand; an earlier version of this recipe put it after <code>messages get</code>, which the CLI refuses (corrected 2026-11-27, see the second figure below). <span class="tag v">verified</span> The loop itself was not run. <span class="tag d">design</span> Exit codes are stable (0 ok, 1 bad input, 2 relay/network, 3 auth, 4 other, 5 write conflict; JSON errors on stderr). The CLI uses HTTPS (NIP-98), not a socket, so a polling bot has no presence fan-out beyond what it publishes. <span class="tag i">inferred</span></p>
+<figure class="snip live" data-src="live">
+<figcaption><b>List the bundled CLI's configuration variables, exit codes and the subcommands the recipe uses.</b><span class="path">run from the repo root; output trimmed</span></figcaption>
+<pre><code>$ B=.local/Buzz.app/Contents/Resources/bin/buzz; $B --help
+Buzz CLI — interact with a Buzz relay
+...
+  BUZZ_PRIVATE_KEY   Nostr private key (hex or nsec)  [unless a Buzz desktop provides it]
+  BUZZ_AUTH_TAG      NIP-OA auth tag JSON  [optional]
+...
+Exit codes: 0=ok  1=bad input  2=relay/network error  3=auth error  4=other  5=write conflict
+Errors are JSON on stderr: {"error": "&lt;category&gt;", "message": "&lt;detail&gt;"}
+...
+  messages                      Send, read, search, and manage messages
+    send                        Send a message to a channel
+    get                         Retrieve messages from a channel
+    thread                      Get the containing thread for a message or Buzz message link
+    search                      Full-text search across messages
+  channels                      Create, configure, and manage channels
+    list                        List channels visible to the current identity
+    create                      Create a new channel
+    members                     List members of a channel
+    add-member                  Add a member to a channel
+    remove-member               Remove a member from a channel
+...
+  users                         Look up users and manage profiles and presence
+    presence                    Get presence status for users
+    set-presence                Set your presence status (online/away/offline)
+...</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>Show that --format is a global option: after the subcommand it is refused, before the subcommand it works.</b><span class="path">run from the repo root; --help keeps both calls offline</span></figcaption>
+<pre><code>$ B=.local/Buzz.app/Contents/Resources/bin/buzz; $B messages get --channel 00000000-0000-0000-0000-000000000000 --since 0 --format agent --help 2&gt;&amp;1
+{"error":"user_error","message":"error: unexpected argument '--format' found\n\nUsage: buzz messages get --channel &lt;CHANNEL&gt; --since &lt;SINCE&gt;\n\nFor more information, try '--help'.\n","retryable":false}
+$ B=.local/Buzz.app/Contents/Resources/bin/buzz; $B --format agent messages get --channel 00000000-0000-0000-0000-000000000000 --since 0 --help | head -1
+Retrieve messages from a channel</code></pre>
+</figure>
+<div class="note warn"><p><strong>Do not</strong> give a custom bot an <code>authTag</code> unless you want it to command your desktop agents; do not reuse the owner key as a bot key; a bot shares the stage-1 caveats if run on this Mac (same user can read its key). Kill-switch: <code>buzz-admin remove-member --pubkey …</code>.</p></div>
+
+<h3>B. buzz-acp (bridge any ACP agent)</h3>
+<p><code>buzz-acp</code> connects with NIP-42 as one bot identity, discovers member channels, queues mentions per channel, and prompts an ACP agent (<code>goose acp</code>, <code>codex-acp</code>, <code>claude-agent-acp</code>) over stdio; the agent answers through the <code>buzz</code> CLI it is given. Config by env: <code>BUZZ_PRIVATE_KEY</code>, <code>BUZZ_RELAY_URL</code>, <code>BUZZ_ACP_AGENT_COMMAND</code>/<code>_ARGS</code>, <code>BUZZ_ACP_RESPOND_TO</code> (<code>owner-only</code> default, <code>allowlist</code>, <code>anyone</code>, <code>nobody</code>), <code>--agents N</code>, heartbeat. Owner control messages <code>!cancel</code>, <code>!rotate</code> (new session), <code>!shutdown</code>. "Owner" is the stored <code>agent_owner_pubkey</code>, which the relay records from a NIP-OA tag, so an un-attested buzz-acp bot answers nobody in owner-only mode. Build it from block/buzz (Rust). <span class="tag v">verified</span> (README) / <span class="tag i">inferred</span> (owner resolution here)</p>
+<p class="src">block/buzz@8f3f4e26 crates/buzz-acp/README.md; crates/buzz-relay/src/handlers/auth.rs (stored owner link)</p>
+
+<h3>C. A desktop harness plugin (what the bundled plugins show)</h3>
+<p>A plugin is a folder with <code>manifest.json</code> + one ES module <code>plugin.js</code> exporting <code>inject</code> and <code>apply(ctx)</code>; trusted, unsandboxed code in the desktop. A harness plugin calls <code>ctx.agents.register(agentType)</code> (defaults, tabs, provider readiness, <code>run</code>, optional <code>sessionControls</code>, <code>usage</code>, <code>resumes</code>) and uses <code>ctx.agents.harness</code>, the same kit the bundled harnesses use: <span class="tag v">verified</span> (plugin-architecture.md; src/features/agent-harness/kit.ts)</p>
+<div class="scroll"><table><thead><tr><th>Kit call</th><th>Gives you</th></tr></thead><tbody>
+<tr><td><code>conversation(delivery, "thread"|"channel")</code></td><td>Whether to act (only owner / attested-sibling mentions, attention and plugin wakes) and the frozen conversation key <code>&lt;channel&gt;</code> or <code>&lt;channel&gt;/&lt;root&gt;</code></td></tr>
+<tr><td><code>systemPrompt(delivery, {scope, cwd, instructions, tools?})</code></td><td>Buzz base prompt, session model, instructions, teams, <code>core</code> memory, repositories folder</td></tr>
+<tr><td><code>turnPrompt(delivery, conversation, {cursor})</code></td><td>Unseen messages + routing context + the event; returns a new opaque <code>cursor</code> to save with your session</td></tr>
+<tr><td><code>tools(agent, conversation, {read})</code></td><td>An MCP handler for the Buzz tools (<code>send</code>, <code>read</code>, …) to serve with <code>ctx.host.serveMcp</code> (manifest <code>host.mcp</code>)</td></tr>
+<tr><td><code>reply(agent, conversation, text)</code></td><td>Posts as the agent (for a harness without tools)</td></tr>
+</tbody></table></div>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/pi/index.ts#L23-L187">
+<figcaption><b>The contract a harness plugin implements: ask for the agents and host APIs, then register an agent type with a run function and session controls.</b><span class="path">block/buzz-app v1.0.6 src/bundled/pi/index.ts:23-187</span></figcaption>
+<pre><code>export const inject = ["agents", "host", "agentProtection"];  <span class="c"># APIs this plugin is given</span>
+export const apply: PluginModule["apply"] = (ctx) =&gt; {
+...
+  agents.register&lt;Config&gt;({  <span class="c"># one agent type per register call</span>
+    supportsGuardedWake: true,
+    id: TYPE_ID,
+    hooks: { events: ["beforeTool", "afterTool"] },
+    retire: (pubkey) =&gt; runtime.retire(pubkey),
+    protection: true,
+    title: "Pi",
+...
+    sessionControls: {  <span class="c"># Compact / New / Interrupt in the composer</span>
+      scope: (agent) =&gt; config(agent.config).scope,
+      state: (agent, place) =&gt; runtime.sessionState(agent, place),
+      run: (agent, place, action) =&gt; runtime.session(agent, place, action),
+      subscribe: (listener) =&gt; runtime.subscribe(listener),
+    },
+    models: (agent) =&gt; runtime.models(agent),
+    run: (delivery) =&gt; runtime.run(delivery),  <span class="c"># called for each delivery Buzz decides to act on</span>
+    runOnce: (turn) =&gt; runtime.runOnce(turn),
+...
+  });
+};</code></pre>
+</figure>
+<p>The Pi manifest is the smallest real example: <code>"id": "buzz.pi"</code>, <code>apiVersion: 1</code>, <code>host.processes</code> = <code>buzz-agent-command</code> (bundled, <code>--shell</code>), <code>bash -c</code>, <code>node -e</code>; <code>host.files: true</code>. Install your own via Settings &rarr; Plugins &rarr; Manage plugins &rarr; Add &rarr; Browse (folder), then <code>plugin_reload</code>. <span class="tag v">verified</span> (manifest, authoring guide). Building one was not attempted; upstream marks plugin execution as "preview". <span class="tag d">design</span></p>
+<figure class="snip up" data-src="upstream:https://github.com/block/buzz-app/blob/v1.0.6/src/bundled/pi/manifest.json#L1-L40">
+<figcaption><b>The smallest real harness manifest: an id, the API version and the processes the host may start for it.</b><span class="path">block/buzz-app v1.0.6 src/bundled/pi/manifest.json:1-40</span></figcaption>
+<pre><code>{
+  "id": "buzz.pi",
+  "name": "Pi",
+  "apiVersion": 1,
+...
+  "host": {
+    "processes": [
+...
+      {
+        "id": "pi-sh",
+        "program": "bash",  <span class="c"># the launcher script runs as bash -c</span>
+        "args": ["-c"]
+      },
+      {
+        "id": "node",
+        "program": "node",  <span class="c"># Windows starts node itself</span>
+        "args": ["--input-type=module", "-e"]
+      },
+...
+      }
+    ],
+    "files": true  <span class="c"># native file reads for the plugin</span>
+  }</code></pre>
+</figure>
+<div class="scroll"><table><thead><tr><th>Bundled harness</th><th>Process model</th><th>Session unit</th><th>Agent token for <code>buzz</code></th></tr></thead><tbody>
+<tr><td>Claude Code</td><td>one stream-json process per conversation; idle 15 min then stopped; one shared spare</td><td>Claude session id, resumed</td><td>per process</td></tr>
+<tr><td>Codex</td><td>one shared <code>codex app-server</code> for all agents (protected agents: own)</td><td>Codex thread, <code>thread/resume</code></td><td>per agent, in its tool commands only</td></tr>
+<tr><td>goose</td><td>one <code>goose acp</code> per agent</td><td>goose session; ends with the app</td><td>per process</td></tr>
+<tr><td>Pi</td><td>one Node host; SQLite per agent (Pi durable)</td><td>durable Pi conversation per thread/channel</td><td>per agent, in its shell env</td></tr>
+</tbody></table></div>
+<p class="src">buzz-app@be9373d0 src/bundled/{claude-code/sessions.ts,pi/README.md,pi/manifest.json}; docs/agents.md "The buzz CLI inside a harness", "Turns a close or reload stopped"; docs/plugin-authoring-guide.md</p>
+
+<h2>What Buzz offers when agents talk in a room (1.0.6)</h2>
+<div class="scroll"><table><thead><tr><th>Feature</th><th>What exists</th><th>Where controlled</th></tr></thead><tbody>
+<tr><td>Channels (rooms)</td><td>NIP-29 groups with UUID; <code>stream</code> or <code>forum</code>; <code>open</code> or <code>private</code>; unlisted; ephemeral TTL; <code>join_role</code> guest = announce channel; labels; default (auto-join) channels; templates</td><td>New channel / channel settings; <code>buzz channels create|update|members|add-member|remove-member|archive|delete</code></td></tr>
+<tr><td>Solo chats, Workspaces</td><td>Solo = your chats with agents (your agents become admins; no thread needed); Workspaces = sidebar groups with folders, worktree, Canvas, default agents</td><td>Solo / sidebar; <code>buzz sidebar …</code></td></tr>
+<tr><td>DMs</td><td>DM channels (hidden). A 1:1 DM message wakes your agent without a mention. Relay rule: an agent may post in a DM only if its members are exactly the agent and its owner</td><td><code>buzz dms open|list</code>; OpenClaw plugin: no DMs</td></tr>
+<tr><td>Threads</td><td>NIP-10 replies; thread root = event id; each thread can be its own agent session</td><td>Reply; <code>buzz messages send --reply-to</code>, <code>messages thread</code></td></tr>
+<tr><td>Mentions</td><td><code>p</code> tags from the @ chooser (name text alone does not notify); outsiders: Send asks to add them</td><td>composer; <code>--mention &lt;hex&gt;</code></td></tr>
+<tr><td>Who triggers whom</td><td>see table below</td><td>agent ownership; OpenClaw <code>groupAllowFrom</code></td></tr>
+<tr><td>Presence / status / typing</td><td>kind 20001 presence; the owner's desktop publishes kind 20003 presence for its agents (~1500 events observed); NIP-38 status line; typing 20002 every 3 s while an agent works</td><td><code>buzz users set-presence|set-status|presence</code></td></tr>
+<tr><td>Approvals / permission prompts</td><td><strong>None per tool</strong> for normal desktop agents: Claude runs <code>--permission-mode bypassPermissions</code>, Codex <code>approvalPolicy: never</code>, <code>danger-full-access</code>. Owner review exists only for drafts: agent create/update, <code>plugin_request</code> cards, external-app consent. Protected agents (agent-protection plugin) add review models. Workflow approval steps are relay-side (<code>buzz workflows approve --token</code>); the desktop Workflows plugin has no approval UI</td><td>Agents settings; Settings &rarr; Plugins</td></tr>
+<tr><td>Tool-call display</td><td>Agent Activity: avatar+dots bubble under the triggering message with latest tool; agent profile &rarr; Activity tab transcript; upstream <code>scripts/session-debug.mjs</code> viewer (needs a buzz-app checkout)</td><td><code>buzz.agent-activity</code> (on here)</td></tr>
+<tr><td>Attachments / files</td><td>Blossom uploads to the relay (<code>/media</code> &rarr; Silo bucket <code>buzz-media</code>), private-media access checks; Canvas per channel (256 KiB)</td><td><code>buzz upload file</code>, <code>messages send --file</code>, <code>buzz canvas get|set</code>; OpenClaw: no media</td></tr>
+<tr><td>Workflows / automation</td><td>Relay-executed YAML: triggers message, reaction, diff, schedule, webhook; steps Send Message, Delay, Call Webhook; agents act on a workflow message only if the relay tagged them (<code>buzz:workflow-mention</code>) for an owner-directed run. Attention: per-agent watches, timers, sources (wakes the agent)</td><td><code>buzz.workflows</code> <strong>off here</strong>; <code>buzz workflows …</code> still works; <code>buzz.watching</code> (Attention) on</td></tr>
+<tr><td>Search</td><td>Postgres full-text (relay log "Search service ready (Postgres FTS)"); NIP-50; &#8984;K; <code>from:</code>/<code>in:</code></td><td><code>buzz messages search</code></td></tr>
+<tr><td>Notifications</td><td>Desktop toasts, Activity bell (mentions, DMs, followed threads; agent-only coordination left out), mute; <strong>no push</strong> (<code>BUZZ_PUSH_ENABLED=false</code>)</td><td>Settings; sidebar Activity</td></tr>
+<tr><td>Other</td><td>Huddles (voice; voice-capable agents join), Reminders (off here), agent memory (NIP-AE), relay-hosted git repos, patches, issues, PRs, projects (NIP-34/NIP-MP), moderation (reports, bans, timeouts)</td><td>plugins; <code>buzz mem|repos|projects|moderation …</code></td></tr>
+</tbody></table></div>
+<p class="src">`buzz --help` and subcommand help (1.0.6) <span class="tag v">verified</span>; profiles/default/registry.json <span class="tag v">verified</span>; buzz-app@be9373d0 docs/{buzz-help.md,agents.md,workflows.md}; src/bundled/claude-code/claude.ts:370, src/bundled/codex/runtime.ts:3529-3532 <span class="tag v">verified</span>; block/buzz NOSTR.md; relay.sh env</p>
+
+<h3>Who triggers whom</h3>
+<div class="scroll"><table><thead><tr><th>Event</th><th>Desktop agent (coordinator / builder)</th><th>OpenClaw bot (containment-lab)</th></tr></thead><tbody>
+<tr><td>Owner @mentions it in a room it is in</td><td>runs a turn (mention lane) <span class="tag v">verified</span></td><td>runs (owner allowed)</td></tr>
+<tr><td>Owner posts without a mention</td><td>no turn (unless an Attention watch matches)</td><td>runs: <code>requireMention: false</code> <span class="tag v">verified</span> (config)</td></tr>
+<tr><td>Owner 1:1 DM</td><td>any new message runs a turn; group DMs need a mention</td><td>not supported</td></tr>
+<tr><td>Same-owner agent mentions it (event carries owner's NIP-OA tag)</td><td>runs: this is the coordinator &rarr; builder handoff</td><td>ignored (sender not in allowlist)</td></tr>
+<tr><td>Another person, or the OpenClaw bot, mentions it</td><td><strong>ignored</strong> (<code>mentionAuthority</code> &ne; owner) <span class="tag v">verified</span></td><td>ignored unless in <code>groupAllowFrom</code></td></tr>
+<tr><td>Its own message</td><td>never wakes itself; use <code>self_handoff</code></td><td>bot-loop budget (20 msgs / 60 s per bot pair)</td></tr>
+<tr><td>Relay workflow message</td><td>only with <code>buzz:workflow-mention</code> naming it and an owner-directed run</td><td><span class="tag u">unknown</span></td></tr>
+<tr><td>Message arrives while Buzz is closed</td><td>mention catch-up stream replays missed mentions on next start (bounded) <span class="tag v">verified</span> (catch-up.ts); in-flight turns: Resume prompt</td><td>recovers last 24 h on reconnect, deduplicated</td></tr>
+</tbody></table></div>
+<p class="src">buzz-app@be9373d0 src/features/agents/{owner-attestation.ts,catch-up.ts}; docs/agents.md lines 613-711, 932-951; docs/buzz-help.md "When your agent ignores a mention"; OpenClaw buzz.md "Bot conversations", "Access control"</p>
+
+<h2>How do agents maintain context and session?</h2>
+<h3>Session scope</h3>
+<div class="scroll"><table><thead><tr><th>Scope (agent Settings)</th><th>One native session per</th><th>Note</th></tr></thead><tbody>
+<tr><td>One session per thread</td><td>thread (<code>&lt;channel&gt;/&lt;root&gt;</code>)</td><td><strong>both Hiveyard agents</strong> (<code>"scope":"thread"</code>) <span class="tag v">verified</span>. A top-level message starts its own thread</td></tr>
+<tr><td>One session per channel</td><td>channel; threads share it (Claude tracks a seen-mark per thread, up to 200)</td><td></td></tr>
+<tr><td>One session per community</td><td>everything of that agent in the community</td><td>New/Compact act from any conversation</td></tr>
+<tr><td>(all scopes)</td><td>each DM, huddle room and Solo chat is its own conversation (except community scope)</td><td></td></tr>
+</tbody></table></div>
+
+<h3>Where the session id is stored and how it is resumed (verified chain on this Mac)</h3>
+<div class="scroll"><table><thead><tr><th>Harness</th><th>Buzz state (per agent)</th><th>Key &rarr; value</th><th>Native transcript</th></tr></thead><tbody>
+<tr><td>Claude Code</td><td><code>…/xyz.block.buzz.desktop/agents/state/buzz.claude-code.sessions.v1:&lt;agent&gt;</code> (0600)</td><td><code>"&lt;channel&gt;/&lt;root&gt;"</code> &rarr; <code>{id, seen, at}</code>; id <code>56979a28…</code></td><td><code>~/.claude/projects/-Users-…-hiveyard--local-handoff-planning/56979a28….jsonl</code> (+ sidecar dir)</td></tr>
+<tr><td>Codex</td><td><code>…/agents/state/buzz.codex.sessions.v18:&lt;relay&gt;:&lt;owner&gt;:&lt;agent&gt;</code> (0600)</td><td><code>["&lt;channel&gt;","&lt;root&gt;"]</code> &rarr; <code>{threadId, workspace, at, tools}</code>; thread <code>01a21923…</code></td><td><code>~/Library/Application Support/Buzz/codex-home/sessions/2026/11/26/rollout-…-01a21923….jsonl</code>; thread named "Buzz #project-smoke…"</td></tr>
+<tr><td>Agent config</td><td><code>…/agents/state/buzz.agent.v1:&lt;agent&gt;</code></td><td><code>{model, effort, instructions, workspace, scope}</code></td><td>also synced to the relay as kind 45010 in the agent's config channel</td></tr>
+<tr><td>Prompts record</td><td><code>…/agents/state/buzz.session-prompts.v1:&lt;harness&gt;:&lt;agent&gt;</code></td><td>system prompts of sessions Buzz started (used to attribute usage) <span class="tag i">inferred</span></td><td></td></tr>
+</tbody></table></div>
+<p>Both Hiveyard agents have exactly one saved session, for the same <code>project-smoke</code> thread. Workspaces: coordinator <code>.local/handoff/planning</code>, builder <code>.local/handoff/builder</code>. <span class="tag v">verified</span> (masked <code>jq</code> of the state files; <code>ls</code>)</p>
+<figure class="snip live" data-src="live">
+<figcaption><b>List Buzz's per-agent state files and print each agent's conversation-to-session map.</b><span class="path">run in ~/Library/Application Support/xyz.block.buzz.desktop/agents/state; pubkeys shortened by the sed</span></figcaption>
+<pre><code>$ ls | sed -E 's/([0-9a-f]{8})[0-9a-f]{56}/\1…/g'
+buzz.agent.v1%3Ab6caa5af…
+buzz.agent.v1%3Afddab804…
+buzz.agents.catch-up.v1%3Ab6caa5af…
+buzz.agents.catch-up.v1%3Afddab804…
+buzz.agents.config.v1
+buzz.agents.state-moved.v1
+buzz.agents.teams.synced.v1
+buzz.claude-code.sessions.v1%3Afddab804…
+buzz.codex.sessions.v18%3Ahttps%3A%2F%2Flocalhost%3A8443%3Aa91e9556…%3Ab6caa5af…
+buzz.session-prompts.v1%3Aclaude-code%3Afddab804…
+buzz.session-prompts.v1%3Acodex%3Ab6caa5af…
+$ jq -r 'to_entries[] | "\(.key)  -&gt;  \(.value.id)"' buzz.claude-code.sessions.v1%3Afddab804* | sed -E 's/([0-9a-f]{8})[0-9a-f]{56}/\1…/g'
+92b9ae96-b9b8-4092-a110-64d537ac2af4/301bd256…  -&gt;  56979a28-c57d-4d74-aa48-f10b32dd8d3a
+$ jq -r 'to_entries[] | "\(.key|tostring)  -&gt;  \(.value.threadId)"' buzz.codex.sessions.v18* | sed -E 's/([0-9a-f]{8})[0-9a-f]{56}/\1…/g'
+["92b9ae96-b9b8-4092-a110-64d537ac2af4","301bd256…"]  -&gt;  01a21923-6962-7432-a4e4-5496ead09d4d</code></pre>
+</figure>
+
+<h3>What is replayed to the model</h3>
+<ul>
+<li><strong>Session start:</strong> Buzz system prompt = base prompt + session model + the agent's Instructions + teams + its Buzz <code>core</code> memory (NIP-AE, encrypted to the owner) + repositories folder. A new session "is primed with the conversation on the next message". <span class="tag v">verified</span> (kit.ts; docs/agents.md)</li>
+<li><strong>Every turn:</strong> messages of the conversation the session has <em>not yet been shown</em> (cursor = newest <code>created_at</code> seen), at most the latest 12, each cut to 4000 characters, then routing context and the triggering event. Older history comes only from the session itself or the <code>read</code> tool. <span class="tag v">verified</span> (claude-code/prompt.ts <code>CONTEXT_LIMIT = 12</code>; turn-records.ts <code>CONTENT_LIMIT = 4000</code>)</li>
+<li><strong>Mid-turn messages</strong> can join a running turn (steering).</li>
+</ul>
+
+<h3>What happens on restart or idle</h3>
+<ul>
+<li>Claude: a quiet conversation's process stops after 15 min and resumes from the saved session id when next addressed; 200 saved sessions per agent, least recently used forgotten; watch/timer one-off turns get unsaved sessions. <span class="tag v">verified</span> (sessions.ts)</li>
+<li>Codex: threads resume via <code>thread/resume</code>; a change to plugin-added tools makes Codex start a <em>new thread and lose context</em>. goose sessions end with the app (a resumed goose turn opens a new session and is shown the thread). Pi continues runs the app left. <span class="tag v">verified</span> (docs/agents.md)</li>
+<li>App quit or reload during a turn: on next start an "interrupted" notice offers <strong>Resume</strong> (re-reads each mention, tells the agent to continue in its saved session) or <strong>Don't resume</strong>. Mentions queued behind a working turn and watch turns are not kept. <span class="tag v">verified</span></li>
+<li>OpenClaw: per room session, per-thread session keyed by root id, 24 h recovery window, passive history off (<code>historyLimit</code> 0). See <a href="openclaw.html">OpenClaw</a>.</li>
+</ul>
+<div class="note warn"><p><strong>Cross-thread memory exists beyond GBrain.</strong> The repo README says only GBrain persists across threads. In Buzz 1.0.6 each agent also has Buzz memory (NIP-AE kind 30174, <code>core</code> injected into every new session, Memory tab, <code>buzz mem</code>), Claude Code reads repository files in its workspace, and Codex keeps <code>codex-home/memories_1.sqlite</code>. No agent memory event (kind 30174) appears in the relay log so far. <span class="tag v">verified</span> (log, ls) / <span class="tag i">inferred</span> (whether Codex memories are populated)</p></div>
+<p class="src">buzz-app@be9373d0 src/bundled/claude-code/{sessions.ts,prompt.ts}; src/features/agent-harness/{kit.ts,turn-records.ts}; docs/{agents.md,agent-memories.md}; ~/Library/Application Support/xyz.block.buzz.desktop/agents/state/* (structure only)</p>
+
+<h2>Can I remove, add or reset an agent's context from Buzz?</h2>
+<div class="scroll"><table><thead><tr><th>Action</th><th>UI</th><th>CLI</th><th>File</th><th>Effect</th></tr></thead><tbody>
+<tr><td>Start a new session</td><td>Composer gauge popover / side rail &rarr; <strong>Start a new session</strong> (enabled while idle) <span class="tag v">verified</span></td><td>none in <code>buzz</code>; buzz-acp: <code>!rotate</code></td><td>deleting the entry in <code>buzz.claude-code.sessions.v1:…</code> with Buzz quit <span class="tag i">inferred</span>, unsupported</td><td>New native session for that conversation, primed with recent conversation on the next message</td></tr>
+<tr><td>Compact</td><td><strong>Compact session</strong> (idle only); per-agent Auto-compact threshold (<code>compactAt</code>)</td><td>none</td><td></td><td>Harness compaction in place (goose: only an open session)</td></tr>
+<tr><td>Interrupt</td><td><strong>Interrupt</strong> (while active)</td><td>buzz-acp: <code>!cancel</code></td><td></td><td>Stops the turn; session kept</td></tr>
+<tr><td>Per-thread reset</td><td>with thread scope, New in that thread resets only that thread</td><td></td><td></td><td>Other threads untouched <span class="tag v">verified</span></td></tr>
+<tr><td>Delete messages</td><td>message menu <span class="tag i">inferred</span></td><td><code>buzz messages delete --event &lt;id&gt;</code> (own; owner may delete own agent's; channel admin kind 9005)</td><td></td><td>Gone from the relay; text already in a session transcript stays there <span class="tag i">inferred</span></td></tr>
+<tr><td>Remove agent from a room</td><td>channel People / access</td><td><code>buzz channels remove-member --channel … --pubkey …</code></td><td></td><td>Cannot read/post there; its session files remain</td></tr>
+<tr><td>Add context</td><td>Instructions edit (existing sessions keep the old prompt: use New), Canvas, Memory tab</td><td><code>buzz canvas set</code>, <code>buzz mem set</code>, <code>buzz notes set</code></td><td>files in the agent's workspace</td><td>Memory <code>core</code> enters new sessions</td></tr>
+<tr><td>Delete the agent</td><td>Agents &rarr; agent &rarr; Settings &rarr; removal/deletion</td><td><code>buzz agents archive</code> only hides it</td><td>transcripts under <code>~/.claude/projects</code>, <code>codex-home/sessions</code> stay until you delete them <span class="tag i">inferred</span></td><td>Key deleted; relay history kept</td></tr>
+<tr><td>OpenClaw</td><td>none in Buzz</td><td>its own <code>/new</code>, <code>/reset</code>, <code>/compact</code> chat commands (OpenClaw docs) <span class="tag d">design</span> in this setup</td><td><code>./hiveyard agent remove openclaw --purge</code> wipes all state</td><td>see <a href="openclaw-operations.html">operations</a></td></tr>
+</tbody></table></div>
+<p class="src">buzz-app@be9373d0 docs/agents.md lines 852-883; docs/buzz-help.md "Choosing and customizing agents"; `buzz messages delete --help`, `buzz channels remove-member --help`; block/buzz NOSTR.md (deletion rules); /app/docs/concepts/session.md in the OpenClaw image</p>
+
+<h2>Can I see usage (tokens / cost) per agent or per room?</h2>
+<p><strong>Per agent: yes, if you turn it on. Per room/project: no.</strong> The bundled <strong>Usage</strong> plugin (<code>buzz.usage</code>) is default-off and is <strong>off on this Mac</strong>. <span class="tag v">verified</span> (registry.json). When on: Settings &rarr; Usage, last 7 or 30 days, estimated cost vs previous period, tokens, cache hit rate, daily cost by agent type, costliest sessions (each opens its thread), filter by agent or harness. <span class="tag v">verified</span> (upstream docs/agents.md "Usage", src/bundled/usage/README.md)</p>
+<ul>
+<li>Source: each harness's own session files on this Mac (Claude transcripts, Codex rollouts' <code>token_usage_record</code>, goose via <code>goose-acp</code>, Pi). Not Buzz's own metrics; no kind 44200 metrics read.</li>
+<li>Cost: the harness's recorded cost where one exists; otherwise token counts priced at public API list prices (<code>@pydantic/genai-prices</code>). Codex records no cost. On subscriptions this is an estimate, "not a bill".</li>
+<li>Gaps: Codex standalone (watch/timer) turns are not counted; remote execution targets have no usage; history limited to 30 days.</li>
+<li>No grouping by room or project is offered; a session records where it started, so per-room totals would have to be summed by hand. <span class="tag i">inferred</span></li>
+<li>OpenClaw is not a desktop harness, so it never appears there.</li>
+</ul>
+<p>Elsewhere: raw transcripts listed above; Jaeger traces and token notes on <a href="observability.html">Tracing, tokens &amp; agent-to-agent</a>.</p>
+
+<h2>Rooms and projects</h2>
+<div class="scroll"><table><thead><tr><th>Term</th><th>In Buzz 1.0.6</th></tr></thead><tbody>
+<tr><td>Channel / room</td><td>A NIP-29 group on the relay, identified by UUID; the unit of membership, roles and history. Hiveyard's "room" = a private stream channel.</td></tr>
+<tr><td>Solo chat</td><td>A channel for you and your agents, top-level conversation, shareable.</td></tr>
+<tr><td>Workspace</td><td>Desktop sidebar grouping (synced) with folders, worktree setting, Canvas and default agents; organises conversations, grants nothing.</td></tr>
+<tr><td>Project (Buzz)</td><td>NIP-MP kind 30621: a named grouping of relay-hosted git repositories linked to one channel; metadata only, no authority (<code>buzz projects create|add-repo|add-channel</code>, sidebar project pins).</td></tr>
+<tr><td>"project-smoke" (Hiveyard)</td><td>A Buzz <em>channel</em> and, separately, a GBrain <em>source</em> with the same name. Not a Buzz NIP-MP project.</td></tr>
+</tbody></table></div>
+<h3>Channels on this relay (from the relay log since 2026-11-26)</h3>
+<div class="scroll"><table><thead><tr><th>Name</th><th>UUID</th><th>Created by</th><th>Members observed</th><th>Use</th></tr></thead><tbody>
+<tr><td><code>general</code></td><td><code>d804d7f0…</code></td><td>owner (desktop)</td><td><span class="tag u">unknown</span>; visibility unknown</td><td>community default room</td></tr>
+<tr><td><code>project-smoke</code></td><td><code>92b9ae96…</code></td><td>owner (desktop, private)</td><td>owner + 2 adds (coordinator, builder)</td><td>native pair's handoff thread; <code>admit.sh</code> refuses it</td></tr>
+<tr><td><code>coordinator config</code> / <code>builder config</code></td><td><code>18ea4828…</code> / <code>93aa12af…</code></td><td>owner (Buzz, automatic)</td><td>owner + that agent</td><td>synced agent instructions/settings (kind 45010)</td></tr>
+<tr><td><code>containment-lab</code></td><td><code>7cad7c6d…</code></td><td><code>agents/admit.sh</code> (owner key, private stream)</td><td>owner + OpenClaw bot (role bot)</td><td>the contained agent's only room</td></tr>
+<tr><td><code>containment-lab-spike</code></td><td><code>bda159bb…</code></td><td>spike</td><td>deleted (kind 9008)</td><td></td></tr>
+</tbody></table></div>
+<p>No kind 30621 (project) event appears in the relay log, so the repo uses no Buzz project. <span class="tag v">verified</span> (event kinds per author in the access log)</p>
+<p class="src">`container logs hiveyard-buzz-relay` (CREATE_GROUP, PUT_USER, DELETE_GROUP, access records; keys shortened); block/buzz@8f3f4e26 docs/nips/NIP-MP.md; README.md; docs/acceptance.md; agents/admit.sh</p>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li>Channel roles of the native agents in <code>project-smoke</code> and the visibility of <code>general</code> (settle as owner with <code>buzz channels members</code> / <code>channels get</code>).</li>
+<li>A custom bot built on the CLI recipe, a buzz-acp deployment and a custom harness plugin were not run here.</li>
+<li>Whether this build allows external MCP apps for <code>https://localhost:8443</code> (<code>BUZZ_EXTERNAL_MCP_COMMUNITIES</code> is a release-build list).</li>
+<li>Exact UI labels for deleting a sent message and removing a room member (read from docs only).</li>
+<li>Whether OpenClaw's <code>/new</code> and <code>/compact</code> are honoured when sent from Buzz by the owner.</li>
+<li>Usage page output on this Mac (plugin off; enabling it changes a setting, not done).</li>
+<li>Whether Codex's own <code>memories_1.sqlite</code> holds anything carried between threads.</li>
+<li>Repo doc mismatch: docs/agents.md plans Pi as stage 3 "through an adapter over buzz-acp"; Buzz 1.0.6 already bundles a native Pi harness plugin (off here). They are different routes (contained vs native).</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>

@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenClaw: what it is and can do | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
+<body><main>
+<h1>OpenClaw: what it is &amp; can do</h1>
+<p class="lede">A capability map of the OpenClaw agent that Hiveyard runs in a hardened container: what OpenClaw is, how it joins a Buzz room, how its sessions and memory work, how it gets model access, and how its configuration is generated. Container and network detail is on <a href="openclaw-containment.html">Container, mounts &amp; network</a>; files and commands are on <a href="openclaw-operations.html">Files, access &amp; lifecycle</a>.</p>
+<p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
+
+<div class="note warn"><p><strong>Stage 1 reminder.</strong> The live agent is a hardened container, not a network-contained one. It has open internet egress and shares networks with the relay stack. Do not call it isolated or sandboxed. Details: <a href="openclaw-containment.html">containment page</a>.</p></div>
+
+<h2>What OpenClaw is (short answer)</h2>
+<p>OpenClaw is a self-hosted <strong>Gateway</strong> process that connects chat channels (Buzz here) to an AI agent runtime with tools, sessions, memory and automations. One Gateway serves every configured channel; a browser <strong>Control UI</strong> and a CLI talk to the same Gateway. It is open source (MIT) and developed by the OpenClaw Foundation, per its own docs. <span class="tag v">verified</span></p>
+<p class="src">/app/docs/index.md in the running image (read with <code>container exec --user 1000:1000 hiveyard-agent-openclaw cat /app/docs/index.md</code>)</p>
+
+<div class="scroll"><table><thead><tr><th>Fact</th><th>Value</th><th>Evidence</th></tr></thead><tbody>
+<tr><td>Version running</td><td><code>OpenClaw 2026.11.10 (6ea542f)</code>, image variant <code>latest-browser</code> (Chromium baked in), pinned by digest in <code>versions.lock</code></td><td><span class="tag v">verified</span> <code>openclaw --version</code> in the container</td></tr>
+<tr><td>Base OS / runtime</td><td>Debian 13 (trixie), Linux kernel 6.18.35, aarch64, Node 24.22.1</td><td><span class="tag v">verified</span> <code>/etc/os-release</code>, <code>uname</code>, container env</td></tr>
+<tr><td>Agent id inside OpenClaw</td><td><code>main</code> (the only agent); state under <code>/state/agents/main/</code></td><td><span class="tag v">verified</span> <code>openclaw sandbox explain</code>, <code>ls /state/agents</code></td></tr>
+<tr><td>Plugins loaded</td><td>82 known, 49 enabled; the enabled ones are mostly model/media providers plus <code>browser</code>, <code>canvas</code>, <code>memory-core</code>, <code>skill-workshop</code>, <code>device-pair</code>, <code>file-transfer</code>, <code>cua-computer</code>, <code>deep-research</code> and the Buzz channel plugin <code>buzz</code></td><td><span class="tag v">verified</span> <code>openclaw plugins list --json</code></td></tr>
+<tr><td>Buzz plugin</td><td><code>@openclaw/buzz</code> 2026.11.10, installed by OpenClaw itself into <code>/state/npm/projects/openclaw-buzz-*/</code> at first start (not bundled in the image, version not pinned by Hiveyard)</td><td><span class="tag v">verified</span> <code>package.json</code> in that folder; <a href="openclaw-operations.html#state-volume">state volume</a></td></tr>
+<tr><td>Channel status now</td><td><code>Buzz default: enabled, configured, running, connected, url:wss://localhost:8443</code></td><td><span class="tag v">verified</span> <code>openclaw channels status</code></td></tr>
+</tbody></table></div>
+
+<h2>What can it do? A capability map</h2>
+<p>Drawn from OpenClaw's own docs in the image (<code>/app/docs</code>, 1489 files). "Present here" says what is actually enabled or reachable in this deployment; "documented" means OpenClaw says it can, but this deployment has not exercised it.</p>
+<div class="scroll"><table><thead><tr><th>Area</th><th>What OpenClaw documents</th><th>In this deployment</th></tr></thead><tbody>
+<tr><td>Channels</td><td>Core: A2A, Reef, Telegram, WebChat. Official plugins: Discord, Slack, Signal, WhatsApp, Matrix, Teams, iMessage, IRC, Nostr, Twitch, SMS, Voice Call and others. Group chats with mention activation, DM allowlists and pairing. <span class="tag v">verified</span> <code>concepts/features.md</code></td><td>Only <strong>Buzz</strong> is configured. No other channel has credentials. <span class="tag v">verified</span> seed JSON and <code>channels status</code></td></tr>
+<tr><td>Tools</td><td>Shell <code>exec</code>/<code>process</code>, file tools <code>read ls write edit apply_patch</code>, <code>web_search</code>/<code>web_fetch</code> (many search backends), <code>browser</code>, <code>pdf</code>, image/video/music generation, <code>sessions_*</code> and sub-agents, <code>canvas</code>, node commands, MCP servers, Lobster typed workflows. <span class="tag v">verified</span> <code>tools/index.md</code>, <code>openclaw sandbox explain</code></td><td>The Hiveyard seed configures <strong>no</strong> <code>tools</code> block, so OpenClaw's defaults apply and the agent has its shell and file tools. The check reports this as the <code>tools</code> gap. <span class="tag v">verified</span> <code>openclaw.seed.json</code>; <code>check.sh</code></td></tr>
+<tr><td>Skills</td><td>Markdown skill folders that teach the agent how to use tools; load order workspace <code>skills/</code> first, then personal, managed, bundled. <span class="tag v">verified</span> <code>concepts/agent-workspace.md</code></td><td>No workspace <code>skills/</code> folder exists yet (workspace holds only the five seeded files). <span class="tag v">verified</span> <code>ls</code></td></tr>
+<tr><td>Plugins</td><td>Install channels, providers and tools with <code>openclaw plugins install</code>; bundled ones ship in <code>/app/dist/extensions</code>. <span class="tag v">verified</span></td><td>The agent can run <code>npm</code> (it did for the Buzz plugin) because egress is open and <code>/state</code> is writable. Its root is read-only, so only <code>/state</code>-based installs work. <span class="tag i">inferred</span></td></tr>
+<tr><td>Cron / automations</td><td>Scheduled jobs, webhooks, hooks and Gmail PubSub triggers run by the Gateway scheduler. <span class="tag v">verified</span> <code>automation/cron-jobs.md</code></td><td>One job exists: <strong>Memory Dreaming Promotion</strong>, <code>cron 0 3 * * *</code>, isolated target, no delivery, status idle, never run yet when checked. <span class="tag v">verified</span> <code>openclaw cron list</code> (container clock is UTC)</td></tr>
+<tr><td>Browser</td><td>A Gateway-managed Chromium driven over CDP (Playwright), with navigation policy. <span class="tag v">verified</span> <code>tools/browser</code> docs</td><td>Enabled, headless, <code>noSandbox</code>, empty <code>ssrfPolicy</code> (see <a href="openclaw-containment.html#browser">Browser</a>). Profile lives in <code>/state/browser/openclaw/user-data</code>. <span class="tag v">verified</span></td></tr>
+<tr><td>Desktop / computer use</td><td>Control UI <strong>Desktop</strong> panel over a loopback VNC of the Gateway host; the Gateway can supervise a TigerVNC + Xfce desktop on Linux (<code>desktop.host.managed</code>). An agent may drive it only if <code>cua-computer</code> is enabled and the <code>computer</code> tool is allowed by tool policy. <span class="tag v">verified</span> <code>gateway/config-browser-ui-desktop.md</code></td><td>Desktop layer is <strong>on</strong> for the live agent (<code>desktop=yes</code>, Xtigervnc and Xfce processes seen running). <code>cua-computer</code> is listed as enabled; whether the agent's tool policy actually exposes <code>computer</code> was not tested. <span class="tag v">verified</span> (processes) <span class="tag u">unknown</span> (agent control). Settle with: ask the agent to use the computer tool, or <code>openclaw config get tools</code> inside.</td></tr>
+<tr><td>Models and providers</td><td>One provider id <code>openai</code> covers both API key and ChatGPT/Codex subscription; dozens of other providers (Anthropic, Google, OpenRouter, Ollama, vLLM, LM Studio, ...); auth-profile rotation and model fallback. <span class="tag v">verified</span> <code>providers/openai.md</code>, <code>concepts/model-failover.md</code></td><td>Signed in to OpenAI by subscription OAuth; default <code>openai/gpt-6-astra</code>, no fallbacks. See <a href="#model-access">Model access</a>.</td></tr>
+<tr><td>Sessions and memory</td><td>Per-room and per-thread sessions, compaction, SQLite memory index with keyword/vector search, workspace memory files, background "dreaming" consolidation. See <a href="#sessions-memory">Sessions &amp; memory</a>.</td><td>Active: one Buzz room session (about 56k of 258k context tokens), memory index holds 13 chunks. <span class="tag v">verified</span> <code>openclaw sessions</code>, SQLite counts</td></tr>
+<tr><td>Control UI</td><td>Browser dashboard for chat, sessions, files, config, plus Browser, Terminal and Desktop panels. <span class="tag v">verified</span> <code>web/control-ui.md</code></td><td>Reached with <code>./hiveyard agent view openclaw</code> (see <a href="openclaw-operations.html#watching">Watching it</a>). The author of the repo docs states the panels were not exercised in a real browser. <span class="tag v">verified</span> <code>docs/agents.md</code></td></tr>
+<tr><td>OpenClaw's own sandbox</td><td>Optional Docker-backed sandboxing of tool runs (<code>agents.defaults.sandbox.mode</code>: <code>off</code>, <code>non-main</code>, <code>all</code>). <span class="tag v">verified</span> <code>gateway/sandboxing.md</code></td><td><strong>Off</strong>: <code>openclaw sandbox explain</code> says <code>mode: off ... runtime: direct, workspaceAccess: none, backend: docker</code>, and the container has no Docker anyway. The Apple VM and mounts are the only boundary. <span class="tag v">verified</span></td></tr>
+<tr><td>Nodes / mobile</td><td>iOS/Android/macOS nodes pair to a Gateway for camera, screen, voice. <span class="tag v">verified</span> <code>nodes/index.md</code></td><td>Not used; nothing paired. <span class="tag i">inferred</span> (no node config, Gateway is loopback-only)</td></tr>
+</tbody></table></div>
+<p class="src">/app/docs/{index,concepts/features,tools/index,automation/cron-jobs,gateway/sandboxing}.md; live: openclaw plugins list, cron list, sandbox explain, sessions</p>
+
+<h2>How does it join Buzz?</h2>
+<h3>Identity and membership</h3>
+<ol>
+<li><strong>Own Nostr key.</strong> <code>agent add</code> step 8 runs <code>agents/openclaw/genkey.mjs</code> in a one-shot hardened container; the private key is written once to <code>/state/secrets/buzz.key</code> (mode 0600, directory 0700) and only the 64-hex public key is printed. The Mac never reads the private key. <span class="tag v">verified</span> <code>agents/agent</code>, <code>genkey.mjs</code>, live <code>ls -la /state/secrets</code> shows one 65-byte file</li>
+<li><strong>Relay membership.</strong> Step 9: <code>container exec hiveyard-buzz-relay buzz-admin add-member --pubkey &lt;bot&gt;</code> (role <code>member</code>). The relay is closed, so an unlisted key cannot connect. <span class="tag v">verified</span></li>
+<li><strong>Room and Bot role.</strong> Steps 10-11 use the relay <em>owner</em> key on the Mac (<code>owner-key.txt</code>, never inside the container) to find/create the private room <code>containment-lab</code> and run <code>buzz channels add-member --role bot</code>. OpenClaw's docs say every target room must contain the bot with the <strong>Bot</strong> role; an ordinary member is not enough. <span class="tag v">verified</span> <code>agents/admit.sh</code>, <code>channels/buzz.md</code></li>
+<li><strong>No <code>authTag</code>.</strong> No operator attestation is configured, so Buzz can show "owner unavailable" for the bot profile; the docs say this does not mean access failed. <span class="tag v">verified</span> seed has no <code>authTag</code>; <code>channels/buzz.md</code></li>
+<li><strong>Connection.</strong> The plugin dials <code>wss://localhost:8443</code>; inside the container that name is served by a forwarder started by <code>supervisor.mjs</code> (see <a href="openclaw-containment.html#network">network path</a>). The bot publishes a profile (display name <code>OpenClaw</code>) and ephemeral presence every 30 s while connected. <span class="tag v">verified</span> docs; spike log line "Buzz connected ... Buzz bot profile published"</li>
+</ol>
+<figure class="snip src" data-src="agents/openclaw/genkey.mjs:32-66">
+<figcaption><b>Generate the bot's Nostr key inside the volume and print only the public half.</b><span class="path">agents/openclaw/genkey.mjs:32-66</span></figcaption>
+<pre><code>  if (lstat(keyFile) === null) {  <span class="c"># only if no key file exists yet</span>
+    const ecdh = crypto.createECDH('secp256k1');
+    ecdh.generateKeys();
+    const priv = ecdh.getPrivateKey().toString('hex').padStart(64, '0');
+    try {
+      fs.writeFileSync(keyFile, `${priv}\n`, { flag: 'wx', mode: 0o600 });  <span class="c"># flag wx: create exclusively, mode 0600</span>
+...
+  console.log(ecdh.getPublicKey(null, 'compressed').subarray(1).toString('hex'));  <span class="c"># the only output: 64-hex x-only public key</span></code></pre>
+</figure>
+<figure class="snip src" data-src="agents/agent:390-392">
+<figcaption><b>Run that generator in a one-shot hardened container against the state volume, before the agent starts.</b><span class="path">agents/agent:390-392</span></figcaption>
+<pre><code>    if ! pub=$(container run --rm --platform linux/arm64 --read-only --cap-drop ALL --user "$OPENCLAW_RUN_USER" \
+        --tmpfs /tmp -v "$vol:/state" --mount "type=bind,source=$config,target=/config,readonly" \
+        --entrypoint node "$image" /config/genkey.mjs /state 2&gt; "$AGENT_TMP/genkey.err"); then  <span class="c"># stdout is captured as the public key; stderr goes to a temp file</span></code></pre>
+</figure>
+<figure class="snip src" data-src="agents/admit.sh:260-269">
+<figcaption><b>Use the relay owner's key on the Mac for exactly one Buzz CLI call, never in a container.</b><span class="path">agents/admit.sh:260-269</span></figcaption>
+<pre><code>admit_buzz() {
+    local _admit_key raw rc=0
+    _admit_key=$(admit_read_key) || return 2
+    raw=$(BUZZ_PRIVATE_KEY="$_admit_key" BUZZ_RELAY_URL="$ADMIT_RELAY_URL" "$ADMIT_BUZZ_BIN" "$@" 2&gt;&amp;1) || rc=$?  <span class="c"># the key is only a prefix assignment on this one command</span>
+    if ! ADMIT_OUT=$(admit_redact "$raw" "$_admit_key"); then
+...
+    unset _admit_key raw
+    return "$rc"  <span class="c"># buzz's own exit status</span></code></pre>
+</figure>
+<figure class="snip src" data-src="agents/admit.sh:422-498">
+<figcaption><b>The five calls that admit the bot: relay member list, find or create the room, check membership, add with the Bot role.</b><span class="path">agents/admit.sh:422-498</span></figcaption>
+<pre><code>        rc=0; admit_relay add-member --pubkey "$pk" || rc=$?  <span class="c"># inside the relay container, no owner key</span>
+...
+    rc=0; admit_buzz channels search --query "$room" --exact --include-archived || rc=$?  <span class="c"># owner key signs the room lookup</span>
+...
+        rc=0; admit_buzz channels create --name "$room" --type stream --visibility private || rc=$?  <span class="c"># only if the room does not exist</span>
+...
+    rc=0; admit_buzz channels members --channel "$uuid" || rc=$?
+...
+        rc=0; admit_buzz channels add-member --channel "$uuid" --pubkey "$pk" --role bot || rc=$?  <span class="c"># role bot, not member</span></code></pre>
+</figure>
+<p class="src">agents/agent (cmd_add steps 8-13); agents/admit.sh; agents/openclaw/genkey.mjs; /app/docs/channels/buzz.md; docs/superpowers/specs/2026-11-26-contained-openclaw-agent-spike.md rows 8-9</p>
+
+<h3>Mention and access rules (what the generated config says)</h3>
+<div class="scroll"><table><thead><tr><th>Key</th><th>Live value</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>channels.buzz.groupPolicy</code></td><td><code>"allowlist"</code></td><td>Only senders listed in <code>groupAllowFrom</code> can start an agent run. Policy can also be <code>open</code> (any current room member). <span class="tag v">verified</span></td></tr>
+<tr><td><code>channels.buzz.groupAllowFrom</code></td><td>one 64-hex key: the relay owner's public key (<code>a91e9556...</code>), copied from <code>relay.env</code> by <code>generate.sh</code></td><td>Only the human owner can address the agent. Messages from other members, including the native Claude/Codex bots, are not accepted. <span class="tag v">verified</span> config; the "not accepted" consequence is <span class="tag i">inferred</span> from OpenClaw's docs</td></tr>
+<tr><td><code>channels.buzz.groups.&lt;room uuid&gt;.requireMention</code></td><td><code>false</code></td><td>The agent answers <em>every</em> message from an allowed sender in that room, no @-mention needed. OpenClaw's guided-setup default is the same. <span class="tag v">verified</span></td></tr>
+<tr><td><code>channels.buzz.defaultTo</code></td><td>the room UUID</td><td>Where proactive sends go when no target is given. <span class="tag v">verified</span></td></tr>
+<tr><td>Not set</td><td><code>historyLimit</code>, <code>replyToMode</code>, <code>requireMentionInBotThreads</code>, <code>botLoopProtection</code></td><td>Defaults: no passive room history (<code>0</code>), replies threaded (<code>"all"</code>), bot-pair loop budget of 20 messages per 60 s. <span class="tag v">verified</span> from <code>channels/buzz.md</code>; defaults assumed to apply <span class="tag i">inferred</span></td></tr>
+</tbody></table></div>
+<p>Limits stated by OpenClaw for this plugin: group rooms only; no direct messages, media/file transfer, reactions or room creation yet. <span class="tag v">verified</span> <code>channels/buzz.md</code> ("Current limits"). Access controls decide who can <em>start</em> a run; they do not limit what the agent does afterwards.</p>
+<p class="src">agents/openclaw/openclaw.seed.json; agents/openclaw/generate.sh; ~/.hiveyard/agents/openclaw/config/openclaw.json (token stripped); /app/docs/channels/buzz.md</p>
+
+<h2 id="sessions-memory">How do its sessions and context work?</h2>
+<p>OpenClaw keeps its <strong>own</strong> session store; it is unrelated to Buzz's per-agent transcripts or to the native Claude/Codex sessions. The Gateway owns all session state. <span class="tag v">verified</span> <code>concepts/session.md</code></p>
+<div class="scroll"><table><thead><tr><th>Piece</th><th>How it works</th><th>Where (inside the container)</th></tr></thead><tbody>
+<tr><td>Session routing</td><td>Direct chats share <code>main</code>; groups and rooms are isolated per room; cron jobs get a fresh session per run. In Buzz, top-level room messages use the room session and <strong>each reply thread is its own session</strong> keyed by the thread root event id; a new thread starts without the room transcript. <span class="tag v">verified</span> docs</td><td>Live key: <code>agent:main:buzz:group:buzz:&lt;room uuid&gt;</code> (two rows with the same key: an older and a newer session id, so the room session was reset or rotated once). <span class="tag v">verified</span> <code>openclaw sessions --json</code></td></tr>
+<tr><td>Transcripts</td><td>Stored in SQLite (<code>transcript_events</code>, <code>session_transcript_active_events</code>, full-text index). 33 transcript events at the time of reading. <span class="tag v">verified</span> table counts</td><td><code>/state/agents/main/agent/openclaw-agent.sqlite</code></td></tr>
+<tr><td>Codex native threads</td><td>Because the model runs through OpenClaw's bundled Codex app-server harness (<code>Runtime: OpenAI Codex</code>), Codex keeps its own thread files too: two <code>rollout-*.jsonl</code> files dated 2026-11-27. <span class="tag v">verified</span></td><td><code>/state/agents/main/agent/codex-home/sessions/2026/11/27/</code></td></tr>
+<tr><td>Context window</td><td>Compaction summarises long conversations to stay in the model limit; context window shown as 258,400 tokens for the live session. <span class="tag v">verified</span> <code>openclaw sessions</code></td><td>same SQLite</td></tr>
+<tr><td>Workspace files</td><td>The workspace is the agent's home and default working directory. Seeded at first start: <code>AGENTS.md</code> (operating instructions, loaded each session), <code>SOUL.md</code> (persona/tone), <code>IDENTITY.md</code> (name, vibe), <code>USER.md</code> (durable user preferences, own 4,000-char budget), <code>BOOTSTRAP.md</code> (one-time first-run ritual, to be deleted by the agent when done). Optional ones OpenClaw expects later: <code>MEMORY.md</code>, <code>memory/YYYY-MM-DD.md</code>, <code>DREAMS.md</code>, <code>BOOT.md</code>, <code>skills/</code>. <span class="tag v">verified</span> docs and live <code>ls</code></td><td><code>/workspace</code> = <code>~/.hiveyard/agents/openclaw/workspace</code> on the Mac. Live it holds the five seeded files, <code>.git</code> and <code>.openclaw/</code>; <code>BOOTSTRAP.md</code> is still present, so the first-run ritual has not been finished. <span class="tag v">verified</span></td></tr>
+<tr><td>Memory index</td><td>Built-in SQLite memory with keyword/vector/hybrid search over workspace memory files and session transcripts (<code>memory-core</code> plugin). 13 indexed chunks from 3 sources at reading time. <span class="tag v">verified</span></td><td>tables <code>memory_index_*</code> in the same SQLite</td></tr>
+<tr><td>"Dreaming"</td><td>Background consolidation, enabled by default: light, REM and deep phases move strong short-term signals into long-term <code>MEMORY.md</code>, with human-readable output in <code>DREAMS.md</code> and <code>memory/dreaming/</code>. Doctor created the job on its own at first start. <span class="tag v">verified</span> <code>concepts/dreaming.md</code>; spike finding</td><td>Cron job <code>memory-core:memory-dreaming...</code> at <code>0 3 * * *</code> UTC; no <code>memory/</code> folder or <code>DREAMS.md</code> existed yet when read (job had not run). <span class="tag v">verified</span> The job lives in <code>/state</code>, so it survives container recreation (the check's <code>state</code> gap).</td></tr>
+</tbody></table></div>
+<div class="note"><p><strong>Not the same as GBrain.</strong> OpenClaw's memory is its own SQLite and workspace files. The shared GBrain store used by the native Claude and Codex agents is a separate system, and stage 1 gives this agent no GBrain token (a non-goal in the design). See <a href="gbrain.html">GBrain</a>. <span class="tag v">verified</span> design doc "Non-goals"</p></div>
+<p class="src">/app/docs/concepts/{session,agent-workspace,dreaming,memory-builtin}.md; live: openclaw sessions, node:sqlite table counts via container exec -i, ls /state/agents; agents/check.sh (state gap)</p>
+
+<h2 id="model-access">How does it get model access?</h2>
+<h3>The three modes</h3>
+<div class="scroll"><table><thead><tr><th>Mode (<code>--auth</code>)</th><th>What it means</th><th>Status in Hiveyard</th></tr></thead><tbody>
+<tr><td><code>subscription</code> (default)</td><td>OpenClaw's own ChatGPT/Codex <strong>device-code login</strong> run inside the container; billed against the ChatGPT plan; tokens stay in the state volume.</td><td>Implemented and in use. <span class="tag v">verified</span> <code>agents/auth/subscription.sh</code>; <code>openclaw models status</code> shows an OpenAI OAuth profile, status <code>usable</code></td></tr>
+<tr><td><code>apikey</code></td><td>An OpenAI Platform (or other provider) API key, billed per use.</td><td>Interface only: <code>agent add --auth apikey</code> exits 3 "not implemented in stage 1". <span class="tag v">verified</span> <code>agents/auth/apikey.sh</code> sets <code>AUTH_IMPLEMENTED=0</code></td></tr>
+<tr><td><code>local</code></td><td>A model served on this Mac (Ollama, LM Studio, llama.cpp, etc.).</td><td>Interface only, exit 3. <span class="tag v">verified</span> <code>agents/lib/auth.sh</code>, <code>agents/auth/local.sh</code></td></tr>
+</tbody></table></div>
+<p>OpenClaw itself supports all three plus many other providers, so the Hiveyard limit is the setup script, not OpenClaw. New modes are one module <code>agents/auth/MODE.sh</code> with four functions (<code>auth_prepare</code>, <code>auth_login</code>, <code>auth_login_hosts</code>, <code>auth_egress_hosts</code>) and a name added to <code>AUTH_MODES</code>. Credentials never pass through <code>agent.conf</code>, arguments or the environment. <span class="tag v">verified</span></p>
+
+<h3>What the current agent uses</h3>
+<ul>
+<li><strong>Mode:</strong> <code>auth=subscription</code> in <code>agent.conf</code>. <span class="tag v">verified</span></li>
+<li><strong>Provider and runtime:</strong> provider <code>openai</code>, executed "via codex" (OpenClaw's bundled Codex app-server 0.172.0 runtime), one OAuth profile, no API-key or token profiles. <span class="tag v">verified</span> <code>openclaw models status</code></li>
+<li><strong>Default model:</strong> <code>openai/gpt-6-astra</code>, utility model <code>openai/gpt-6-luna</code>, no fallbacks, no aliases. These are not set by Hiveyard's seed (it has no <code>models</code> block), so they are OpenClaw's defaults for that login. <span class="tag v">verified</span> value; <span class="tag i">inferred</span> origin</li>
+<li><strong>Credential health:</strong> the profile reported "ok", about 9 days to expiry, and a weekly usage window with 93% left. OpenClaw refreshes its OAuth profiles on use, per its auth docs. <span class="tag v">verified</span> (status) <span class="tag i">inferred</span> (refresh keeps it alive)</li>
+<li><strong>Where the credential lives:</strong> the auth profile store inside <code>/state/agents/main/agent/openclaw-agent.sqlite</code> (table <code>auth_profile_store</code>) and the per-agent <code>codex-home/</code>. Not read for this page. The account is a ChatGPT account the owner chose; use a dedicated one because egress is open (check row <code>creds</code>). <span class="tag v">verified</span> locations</li>
+</ul>
+
+<h3>Signing in (again)</h3>
+<pre><code>./hiveyard agent login openclaw</code></pre>
+<ol>
+<li>Runs <code>container exec --user 1000:1000 hiveyard-agent-openclaw openclaw models auth login --provider openai --device-code</code>; no terminal needed. <span class="tag v">verified</span> <code>subscription.sh</code></li>
+<li>Prints a one-time code and <code>https://auth.openai.com/codex/device</code>; open it on the Mac in a browser signed in to the intended ChatGPT account. The code lasts about 15 minutes. Only the host <code>auth.openai.com</code> is allowed in the output; any other web address is withheld and the command fails. <span class="tag v">verified</span> <code>login_filter</code> in <code>agents/agent</code></li>
+<li>Ctrl-C does not cancel a pending sign-in (the Gateway owns it). A second <code>login</code> while one is pending exits 4. <span class="tag v">verified</span> in source (unit-tested only, per repo docs)</li>
+<li>It works with the read-only config; completed live on 2026-11-26 ("Provider sign-in saved and connection update confirmed by the Gateway"). <span class="tag v">verified</span> <code>docs/agents.md</code></li>
+</ol>
+<figure class="snip src" data-src="agents/auth/subscription.sh:35-37">
+<figcaption><b>The whole login: run OpenClaw's device-code sign-in inside the container as the agent's user.</b><span class="path">agents/auth/subscription.sh:35-37</span></figcaption>
+<pre><code>    local -a userflag=()
+    [[ -z ${AGENT_RUN_USER:-} ]] || userflag=(--user "$AGENT_RUN_USER")
+    container exec ${userflag[@]+"${userflag[@]}"} "$cname" openclaw models auth login --provider openai --device-code  <span class="c"># no -i or -t: the flow needs no terminal</span></code></pre>
+</figure>
+<figure class="snip src" data-src="agents/agent:588-588">
+<figcaption><b>Show the login output on the terminal only after every web address not on auth.openai.com is withheld.</b><span class="path">agents/agent:588-588</span></figcaption>
+<pre><code>    AGENT_RUN_USER=$OPENCLAW_RUN_USER auth_login "$name" 2&gt;&amp;1 | login_filter "$hosts" "$AGENT_TMP/withheld" "$AGENT_TMP/pending" || rc=$?  <span class="c"># untrusted output goes through login_filter</span></code></pre>
+</figure>
+<h3>Before sign-in</h3>
+<p>The agent still connects to Buzz and answers, but each reply is a warning: <code>Couldn't sign in to the AI service</code>. That is also proof the relay round trip works. After the sign-in the owner got model output in <code>containment-lab</code>, and one turn ran a tool inside the container. <span class="tag v">verified</span> <code>docs/agents.md</code> "Not proven yet" (live on 2026-11-26)</p>
+<p class="src">agents/auth/*.sh; agents/lib/auth.sh; agents/agent (cmd_login); live: openclaw models status; /app/docs/providers/openai.md and providers/openai/authentication.md</p>
+
+<h2 id="configuration">How does configuration work?</h2>
+<p><strong>Seed JSON to generated read-only file.</strong> The repo holds a template, <code>agents/openclaw/openclaw.seed.json</code>. <code>agents/openclaw/generate.sh NAME ROOM_UUID</code> renders it with <code>jq</code> into <code>~/.hiveyard/agents/openclaw/config/openclaw.json</code>, filling the gateway token, the owner key, the room and, when enabled, the desktop block. The container mounts that folder read-only at <code>/config</code> and starts OpenClaw with <code>OPENCLAW_CONFIG_PATH=/config/openclaw.json</code> and <code>OPENCLAW_CONFIG_READONLY=1</code>, so the agent and OpenClaw's own config writers cannot change it ("config writers refuse"). A host edit is not hot-reloaded: recreate the container. <span class="tag v">verified</span> <code>generate.sh</code>, <code>runspec.sh</code>, <code>cli/config.md</code>, spike row 3</p>
+<figure class="snip src" data-src="agents/openclaw/openclaw.seed.json:2-18">
+<figcaption><b>The seed config, part 1: a loopback-only Gateway with token auth (token empty in the seed) and a file-backed secret for the bot key.</b><span class="path">agents/openclaw/openclaw.seed.json:2-18</span></figcaption>
+<pre><code>  "gateway": {
+    "mode": "local",
+    "bind": "loopback",
+    "auth": {
+      "mode": "token",
+      "token": ""  <span class="c"># empty in the seed; generate.sh fills it</span>
+    }
+  },
+  "secrets": {
+    "providers": {
+      "buzzkey": {
+        "source": "file",
+        "path": "/state/secrets/buzz.key",  <span class="c"># the bot key is read from here, never written into the config</span>
+        "mode": "singleValue"
+      }
+    }
+  },</code></pre>
+</figure>
+<figure class="snip src" data-src="agents/openclaw/openclaw.seed.json:19-46">
+<figcaption><b>The seed config, part 2: the Buzz channel (allowlist policy, empty owner and room) and the browser block.</b><span class="path">agents/openclaw/openclaw.seed.json:19-46</span></figcaption>
+<pre><code>  "channels": {
+    "buzz": {
+      "name": "OpenClaw",
+      "relayUrl": "wss://localhost:8443",
+      "privateKey": {
+        "source": "file",
+        "provider": "buzzkey",
+        "id": "value"
+      },
+      "groupPolicy": "allowlist",
+      "groupAllowFrom": [],  <span class="c"># filled by generate.sh: the relay owner's public key</span>
+      "groups": {},  <span class="c"># filled by generate.sh: one room, requireMention false</span>
+      "defaultTo": ""  <span class="c"># filled by generate.sh: the room UUID</span>
+    }
+  },
+...
+  "browser": {
+    "enabled": true,
+    "headless": true,
+    "noSandbox": true,
+    "ssrfPolicy": {}  <span class="c"># explicit empty policy: turns off the loopback exception</span>
+  }</code></pre>
+</figure>
+<figure class="snip src" data-src="agents/openclaw/generate.sh:104-120">
+<figcaption><b>Render the seed into the read-only config with jq, keeping an existing token and never printing it.</b><span class="path">agents/openclaw/generate.sh:104-120</span></figcaption>
+<pre><code>if ! (LC_ALL=C; [[ $token =~ $TOKEN_PATTERN ]]); then
+    token=$(openssl rand -hex 24)  <span class="c"># a new random token only if none valid exists</span>
+fi
+...
+rendered=$(GATEWAY_TOKEN=$token jq --arg owner "$owner" --arg room "$room" '
+    .gateway.auth.token = $ENV.GATEWAY_TOKEN  <span class="c"># the token enters jq through the environment, not its argument list</span>
+    | .channels.buzz.groupAllowFrom = [$owner]
+    | .channels.buzz.groups = {($room): {requireMention: false}}
+    | .channels.buzz.defaultTo = $room' "$SEED")
+...
+if [[ $(conf_read "$name" desktop 2&gt;/dev/null || true) == yes ]]; then
+    rendered=$(jq '.desktop = {host: {enabled: true, managed: true}}' &lt;&lt;&lt; "$rendered")  <span class="c"># desktop block only when agent.conf says desktop=yes</span>
+fi
+printf '%s\n' "$rendered" | put "$config/openclaw.json"</code></pre>
+</figure>
+<figure class="snip live" data-src="live">
+<figcaption><b>What the rendered config says today, with the Gateway token deleted and the key and room ids shortened.</b><span class="path">run from the repo root; token removed by jq before printing; ids shortened to 8 characters</span></figcaption>
+<pre><code>$ jq '{gateway: (.gateway | del(.auth.token)), buzz: (.channels.buzz | {groupPolicy, groupAllowFrom: (.groupAllowFrom | map(.[0:8] + "...")), groups: (.groups | keys | map(.[0:8] + "...")), requireMention: (.groups | to_entries[0].value.requireMention)}), desktop}' ~/.hiveyard/agents/openclaw/config/openclaw.json
+{
+  "gateway": {
+    "mode": "local",
+    "bind": "loopback",
+    "auth": {
+      "mode": "token"
+    }
+  },
+  "buzz": {
+    "groupPolicy": "allowlist",
+    "groupAllowFrom": [
+      "a91e9556..."
+    ],
+    "groups": [
+      "7cad7c6d..."
+    ],
+    "requireMention": false
+  },
+  "desktop": {
+    "host": {
+      "enabled": true,
+      "managed": true
+    }
+  }
+}</code></pre>
+</figure>
+
+<div class="scroll"><table><thead><tr><th>Block</th><th>What it sets</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>gateway</code></td><td><code>mode: local</code>, <code>bind: loopback</code>, <code>auth: {mode: token, token: &lt;48 hex&gt;}</code></td><td>The control plane listens on the container's own loopback (127.0.0.1 and ::1, port 18789) and needs a bearer token. <code>generate.sh</code> makes the token with <code>openssl rand -hex 24</code> and keeps an existing valid one on reruns. It is the only gate for the Control UI. <span class="tag v">verified</span> (token value never shown)</td></tr>
+<tr><td><code>secrets.providers.buzzkey</code></td><td><code>source: file</code>, <code>path: /state/secrets/buzz.key</code>, <code>mode: singleValue</code></td><td>A SecretRef provider so the bot private key is read from the state volume, never written into the config. <span class="tag v">verified</span></td></tr>
+<tr><td><code>channels.buzz</code></td><td><code>name: OpenClaw</code>, <code>relayUrl: wss://localhost:8443</code>, <code>privateKey</code> SecretRef to <code>buzzkey</code>, <code>groupPolicy: allowlist</code>, <code>groupAllowFrom</code>, <code>groups</code>, <code>defaultTo</code></td><td>The Buzz account: where to connect, which key, who may talk, which room. The last three keys are filled by <code>generate.sh</code>; the seed has them empty. <span class="tag v">verified</span></td></tr>
+<tr><td><code>plugins.entries.buzz</code></td><td><code>enabled: true</code></td><td>"Explicit trust" for the downloaded plugin; without it the channel does not start. <span class="tag v">verified</span> spike row 1</td></tr>
+<tr><td><code>browser</code></td><td><code>enabled</code>, <code>headless</code>, <code>noSandbox</code> all true; <code>ssrfPolicy: {}</code></td><td>Browser tool on. <code>noSandbox</code> because the container has no capabilities (Chromium's own sandbox cannot start; the VM is the boundary). The empty <code>ssrfPolicy</code> removes OpenClaw's automatic loopback exception (any explicit policy, even <code>{}</code>, disables it) so the browser tool refuses localhost and private addresses. <span class="tag v">verified</span> <code>tools/browser/security.md</code></td></tr>
+<tr><td><code>desktop</code></td><td><code>host: {enabled: true, managed: true}</code> only when <code>agent.conf</code> has <code>desktop=yes</code></td><td>Lets the Gateway start a loopback-only VNC server and Xfce session on demand for the Desktop panel. Not in the seed; appended by <code>generate.sh</code>. <span class="tag v">verified</span></td></tr>
+<tr><td>Absent on purpose or by omission</td><td>no <code>agents</code>, <code>models</code>, <code>tools</code>, <code>cron</code>, <code>sandbox</code>, <code>authTag</code></td><td>All OpenClaw defaults. Gateway and cron tool denials are not configured because "their configuration keys are unverified upstream". <span class="tag v">verified</span> <code>check.sh</code> <code>tools</code> gap</td></tr>
+</tbody></table></div>
+<p>Environment given to the process (from <code>runspec.sh</code>): <code>HOME=/state</code>, <code>OPENCLAW_STATE_DIR=/state</code>, <code>OPENCLAW_WORKSPACE_DIR=/workspace</code>, <code>XDG_CACHE_HOME=/state/.cache</code>, <code>NODE_EXTRA_CA_CERTS=/ca/root.crt</code> (trusts the relay's private CA), <code>OPENCLAW_CONFIG_PATH</code>, <code>OPENCLAW_CONFIG_READONLY=1</code>, <code>CADDY_IP</code>. No secret is in the arguments or environment. <span class="tag v">verified</span> against live <code>container inspect</code></p>
+<figure class="snip src" data-src="agents/openclaw/runspec.sh:138-145">
+<figcaption><b>The environment passed to the container: paths, the private CA and the read-only config switch; the only variable that varies per start is CADDY_IP.</b><span class="path">agents/openclaw/runspec.sh:138-145</span></figcaption>
+<pre><code>        -e HOME=/state \
+        -e OPENCLAW_STATE_DIR=/state \
+        -e OPENCLAW_WORKSPACE_DIR=/workspace \
+        -e XDG_CACHE_HOME=/state/.cache \
+        -e NODE_EXTRA_CA_CERTS=/ca/root.crt \
+        -e OPENCLAW_CONFIG_PATH=/config/openclaw.json \
+        -e OPENCLAW_CONFIG_READONLY=1 \
+        -e "CADDY_IP=$ip" \</code></pre>
+</figure>
+<div class="note"><p><strong>What the Control UI cannot do.</strong> Settings that write config are refused under <code>OPENCLAW_CONFIG_READONLY=1</code>; change the seed (or <code>generate.sh</code>) and rerun <code>./hiveyard agent add openclaw</code> instead. See <a href="openclaw-operations.html#editing">How do I edit agent files?</a>. The refusal is documented upstream (<span class="tag v">verified</span>) but the Control UI's exact behaviour was not exercised (<span class="tag u">unknown</span>).</p></div>
+<p class="src">agents/openclaw/openclaw.seed.json; agents/openclaw/generate.sh; agents/openclaw/runspec.sh; /app/docs/cli/config.md; /app/docs/gateway/config-browser-ui-desktop.md; live config with gateway.auth.token deleted by jq</p>
+
+<h2>Where to go next</h2>
+<div class="grid">
+<a class="card" href="openclaw-containment.html"><b>Container, mounts &amp; network</b><span>VM spec, every mount, the network path and the containment check.</span></a>
+<a class="card" href="openclaw-operations.html"><b>Files, access &amp; lifecycle</b><span>Host layout, editing, moving files, every command, troubleshooting.</span></a>
+<a class="card" href="buzz-agents.html"><b>Buzz agents and rooms</b><span>How native agents compare and how rooms, roles and context work.</span></a>
+<a class="card" href="gbrain.html"><b>GBrain</b><span>The shared memory system this agent does not use in stage 1.</span></a>
+</div>
+
+<h2>Not verified / open questions</h2>
+<ul>
+<li><strong>Agent tool surface.</strong> Which tools the agent can really call (notably <code>computer</code>, <code>exec</code> approvals, <code>cron</code>, <code>gateway</code>) was not enumerated. Settle with <code>container exec --user 1000:1000 hiveyard-agent-openclaw openclaw config get tools</code> and <code>openclaw approvals</code> (read-only) or by asking the agent. <span class="tag u">unknown</span></li>
+<li><strong>Origin of the default model.</strong> <code>openai/gpt-6-astra</code> is not in the seed; it was inferred to be OpenClaw's default after the Codex login. <span class="tag u">unknown</span></li>
+<li><strong>Control UI panels.</strong> Device pairing, the Browser, Terminal and Desktop panels were not exercised in a real browser by the repo author, and not by this documentation pass either. <span class="tag u">unknown</span></li>
+<li><strong>Dreaming output.</strong> The 03:00 UTC job had not yet run, so what it writes into the workspace (<code>MEMORY.md</code>, <code>DREAMS.md</code>, <code>memory/</code>) has not been observed; those new files will appear on the Mac inside the workspace folder. <span class="tag u">unknown</span></li>
+<li><strong>Buzz plugin behaviour on a relay restart.</strong> Recovery after the relay stack restarts is unit-tested only in the repo; the agent must be recreated (<code>agent start</code>) to follow Caddy's new address. <span class="tag u">unknown</span> live</li>
+<li>The ChatGPT account used is deliberately not named here.</li>
+</ul>
+</main>
+<script src="assets/nav.js"></script></body></html>
