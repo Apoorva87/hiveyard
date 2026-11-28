@@ -3,4 +3,4 @@
 log_user_prompt = false
 exporter = "none"
 metrics_exporter = "none"
-trace_exporter = { otlp-http = { endpoint = "http://127.0.0.1:4318/v1/traces", protocol = "binary" } }
+trace_exporter = { otlp-http = { endpoint = "http://127.0.0.1:14318/v1/traces", protocol = "binary" } }

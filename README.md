@@ -22,7 +22,7 @@ The acceptance record identifies which program ran each check and where its evid
 
 ## Local activity dashboard
 
-Run `./hiveyard dashboard --live` and open **http://127.0.0.1:18790/**. The visible page checks session activity every 15 seconds and accounting every five minutes. OpenClaw’s session inventory is cached for 30 seconds. Ctrl-C stops the local server and its viewer.
+Run `./hiveyard dashboard --live` and open **http://127.0.0.1:18790/**. The visible page checks session activity every 15 seconds and accounting every five minutes. OpenClaw’s session inventory is cached for 30 seconds. Select **Open Jaeger traces** at the top for trace search and span timelines. Ctrl-C stops the local dashboard and its desktop viewer.
 
 **Sessions by project & agent** groups Buzz’s saved Claude and Codex bindings and OpenClaw’s reported sessions by room on this relay. Hiveyard uses the room as the project boundary. Expand an agent to see the native session ID, thread, last update and outcome. Shared thread counts group agents by thread root. Native records supply unmatched tool-call counts, and OpenClaw reports context occupancy when its token count is fresh. “Recent” means an update in the last five minutes. Ephemeral turns and bindings evicted by Buzz can be absent.
 
@@ -56,8 +56,8 @@ flowchart LR
     buzz <-->|HTTPS and WSS| caddy
     claude -->|MCP · coordinator grant| brain
     codex -->|MCP · builder grant| brain
-    claude -.->|OTLP HTTP · 4318| jaeger
-    codex -.->|OTLP HTTP · 4318| jaeger
+    claude -.->|OTLP HTTP · 14318| jaeger
+    codex -.->|OTLP HTTP · 14318| jaeger
     owner -->|Trace UI · 16686| jaeger
 ```
 
@@ -104,7 +104,7 @@ Only the last layer persists across threads, and nothing enters it by itself. Th
 | --- | --- | --- | --- | --- |
 | Buzz relay stack | Five containers: Caddy (TLS), relay, PostgreSQL, Redis, Silo | 8443 on the Mac | `hiveyard-buzz` | Named volumes. Owner and relay secrets under `~/.local/state/hiveyard/relay`, outside the checkout. |
 | GBrain | `hiveyard-gbrain` container built from the pinned commit | 3131 on loopback | default | Volume `hiveyard-gbrain`. Grants and backups under `~/.hiveyard`. |
-| Jaeger | `hiveyard-jaeger` container | 16686 (UI), 4317 and 4318 (OTLP) on loopback | `hiveyard-traces` | Volume `hiveyard-jaeger-badger`, seven days of spans. |
+| Jaeger | `hiveyard-jaeger` container | 16686 (UI), 14317 and 14318 (OTLP) on loopback | `hiveyard-traces` | Volume `hiveyard-jaeger-badger`, seven days of spans. |
 | Buzz desktop and agents | Native Mac processes | none | host | Buzz's profile, managed runtimes and Codex transcripts under `~/Library/Application Support/Buzz`. Claude's session files stay in Claude Code's own project folders. |
 
 All published ports bind to loopback. [`versions.lock`](versions.lock) pins the Buzz release and archive hash, the GBrain commit, the base images and the host CLI versions, so a rebuild gets the same software. The agents run on your Claude and ChatGPT subscriptions through their official CLIs. No API keys are involved.
@@ -158,7 +158,7 @@ Stage 1, which is what exists, is **not network-contained**: the agent can reach
 | --- | --- | --- |
 | Buzz | `https://localhost:8443` and `wss://localhost:8443` | On `hiveyard-buzz`, use Caddy's inspected IP with the configured TLS hostname and CA. The relay check demonstrates this. |
 | GBrain | `http://127.0.0.1:3131/mcp` | On the default network, use the inspected `hiveyard-gbrain` IP and port 3131. Supply the calling agent's grant. |
-| Jaeger | UI at `http://127.0.0.1:16686`, OTLP on 4317/4318 | The trace store uses its own network. Native Mac agents use loopback. |
+| Jaeger | UI at `http://127.0.0.1:16686`, OTLP on 14317/14318 | The trace store uses its own network. Native Mac agents use loopback. |
 
 The memory store has one persistent PGLite volume and one HTTP owner. Give a worker its own grant and an assigned workspace. Keep the database, personal memory, owner secrets, container controls and raw transcripts outside worker mounts. The services retain named volumes on ordinary shutdown. Follow the tested restore procedure before trusting a store with unique data.
 

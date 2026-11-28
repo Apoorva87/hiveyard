@@ -67,6 +67,11 @@ class ServiceReuse(unittest.TestCase):
                         "labels": labels, "mounts": mounts,
                         "initProcess": {"arguments": ["sh", "-ec", start_arg] if memory else ["--config=/etc/hiveyard/jaeger.yaml"]}},
                         "status": {"state": state, "networks": []}}
+        if not memory:
+            self.current["configuration"]["publishedPorts"] = [
+                dict(hostAddress="127.0.0.1", hostPort=host, containerPort=guest, proto="tcp", count=1)
+                for host, guest in [(14317, 4317), (14318, 4318), (16686, 16686)]
+            ]
         self.script = script if memory else here / "jaeger.sh"
         self.image = {"configuration": {"name": ref, "descriptor": {"digest": INDEX}},
                       "variants": [{"platform": {"os": "linux", "architecture": "arm64"}, "digest": CHILD}]}
@@ -99,6 +104,16 @@ class ServiceReuse(unittest.TestCase):
         self.setup_service(self.jaeger)
         (self.root / "observability/jaeger.yaml").write_text("# different bytes")
         self.assertEqual(self.invoke(), ["stop", "delete", "run", "run"])
+
+    def test_jaeger_migrates_old_ports_and_keeps_volume(self):
+        self.setup_service(self.jaeger)
+        for port in self.current["configuration"]["publishedPorts"]:
+            port["hostPort"] = port["containerPort"]
+        self.assertEqual(self.invoke(), ["stop", "delete", "run", "run"])
+        launch = json.loads((self.d / "calls").read_text().splitlines()[-1])
+        self.assertEqual([launch[i+1] for i, arg in enumerate(launch) if arg == "-p"],
+                         ["127.0.0.1:14317:4317", "127.0.0.1:14318:4318", "127.0.0.1:16686:16686"])
+        self.assertIn("hiveyard-jaeger-badger:/var/lib/jaeger", launch)
 
     def test_legacy_migration(self):
         self.setup_service(self.memory, legacy=True)

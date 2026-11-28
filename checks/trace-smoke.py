@@ -36,7 +36,7 @@ def send(trace_id):
             "startTimeUnixNano": str(now - 1000), "endTimeUnixNano": str(now),
         }]}],
     }]}
-    request = Request("http://127.0.0.1:4318/v1/traces", data=json.dumps(payload).encode(),
+    request = Request("http://127.0.0.1:14318/v1/traces", data=json.dumps(payload).encode(),
                       headers={"Content-Type": "application/json"})
     with urlopen(request, timeout=3) as response:
         rejected = json.load(response).get("partialSuccess", {}).get("rejectedSpans", 0)
