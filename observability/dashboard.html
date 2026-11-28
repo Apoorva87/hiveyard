@@ -25,12 +25,32 @@ footer{color:var(--muted);border-top:1px solid var(--line);padding-top:10px;marg
 #sessions section>p,#sessions a,#sessions section>button{margin:6px 10px}#sessions p{font-size:11px;color:var(--muted)}
 #sessions button{margin:4px}a{color:var(--lime)}#live-state{color:var(--muted);font-size:12px}
 @media(max-width:650px){#sessions{grid-template-columns:1fr}}
+#history{margin-bottom:12px}.history-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;background:#222c27;flex-wrap:wrap}.history-head h2{padding:0;border:0}
+.history-controls,.legend{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.history-controls label,.history-foot,.axis,.ticks,.legend,.chart-total{font-size:11px}.history-controls label{color:var(--muted)}
+.history-controls select{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:3px;padding:3px;max-width:100%}.history-controls button[aria-pressed=true]{background:var(--lime);color:var(--bg);border-color:var(--lime)}
+.history-body{padding:8px 11px}.chart-total{color:var(--muted);display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.chart-total strong{font-size:18px;color:var(--text);font-variant-numeric:tabular-nums}
+.chart-frame{display:grid;grid-template-columns:44px minmax(0,1fr);gap:3px 7px;margin:8px 0 5px}.ticks{height:86px;display:flex;flex-direction:column;justify-content:space-between;text-align:right;color:var(--muted)}
+.bars{height:86px;display:flex;gap:2px;align-items:stretch;background:linear-gradient(to bottom,var(--line) 1px,transparent 1px) 0 0/100% 50%;border-bottom:1px solid var(--line)}
+.bar{position:relative;flex:1 1 0;min-width:0;padding:0;border:0;border-radius:0;background:transparent;display:flex;flex-direction:column-reverse;justify-content:flex-start}.bar:hover,.bar:focus-visible{background:#ffffff12;outline:1px solid var(--muted);outline-offset:-1px}.bar span{width:100%;pointer-events:none}
+.axis{grid-column:2;display:flex;justify-content:space-between;color:var(--muted)}.legend{gap:3px 14px;color:var(--text)}.legend i{display:inline-block;width:8px;height:8px;margin-right:5px}.legend b{font-weight:500;color:var(--muted)}
+.history-foot{color:var(--muted);margin:4px 0}.chart-readout{min-height:1.45em}.history-detail{border-top:1px solid var(--line);font-size:11px}.history-detail>summary{padding:4px 11px;min-height:22px}.history-table{max-height:220px;overflow:auto;padding:0 10px 7px}.history-table table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%}.history-table :is(td,th){text-align:right;padding:3px 6px;border-bottom:1px solid var(--line);white-space:nowrap}.history-table :is(td,th):first-child{text-align:left}.history-table thead th{position:sticky;top:0;background:var(--surface)}
 </style>
 </head>
 <body><main>
 <header><h1>Hiveyard <span>/ Activity dashboard</span></h1><time>Snapshot · <!-- collected --></time></header>
 <div class="tools"><span id="live-state">Offline snapshot</span>
 <div class="controls"><a href="http://127.0.0.1:16686/" target="_blank" rel="noopener noreferrer">Open Jaeger traces ↗</a><button id="expand">Expand all</button><button id="collapse">Collapse all</button></div></div>
+<section id="history" aria-labelledby="history-title">
+<div class="history-head"><h2 id="history-title">Token usage over time</h2><div class="history-controls">
+<div role="group" aria-label="Time interval"><button type="button" id="daily" aria-pressed="true">Daily</button> <button type="button" id="hourly" aria-pressed="false">Hourly</button></div>
+<label id="day-label" hidden>Day <select id="usage-day"></select></label>
+<label>Model <select id="usage-model"></select></label>
+<label>Tokens <select id="usage-metric"><option value="all">All tokens</option><option value="net">Excluding cache reads</option></select></label></div></div>
+<div class="history-body"><div class="chart-total"><strong id="usage-total"></strong><span id="usage-range"></span></div>
+<div class="chart-frame"><div class="ticks" id="usage-ticks" aria-hidden="true"></div><div id="usage-bars" class="bars" role="group" aria-label="Recorded tokens by time"></div><div class="axis" id="usage-axis" aria-hidden="true"></div></div>
+<div id="usage-legend" class="legend"></div><p id="usage-readout" class="history-foot chart-readout"></p><p id="usage-coverage" class="history-foot"></p></div>
+<details class="history-detail"><summary>Exact counts by time and model</summary><div class="history-table"><table id="usage-table"></table></div></details></section>
+<script id="usage-data" type="application/json"><!-- usage data --></script>
 <div id="sessions"><!-- sessions --></div><output id="launch-status" aria-live="polite"></output>
 <div class="grid"><!-- panels --></div>
 <footer>Refresh the snapshot with <code>./hiveyard dashboard</code>, then reload this page. Times use the labels shown.</footer>
@@ -40,6 +60,7 @@ for (const [id, open] of [['expand', true], ['collapse', false]]) {
     for (const row of document.querySelectorAll('details')) row.open = open;
   });
 }
+/* usage chart */
 const launchKey = 'LIVE_KEY';
 if (launchKey) {
   const status = document.getElementById('live-state');
@@ -92,6 +113,7 @@ if (launchKey) {
       const content = await response.text();
       if (full) {
         const page = new DOMParser().parseFromString(content, 'text/html');
+        updateUsageHistory(JSON.parse(page.getElementById('usage-data').textContent));
         replaceFields(stats, page.querySelector('.grid').innerHTML);
         replaceFields(sessionArea, page.getElementById('sessions').innerHTML);
         document.querySelector('time').textContent = page.querySelector('time').textContent;

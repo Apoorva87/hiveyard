@@ -9,6 +9,9 @@ import tempfile
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple, Optional
+
+from usage_history import UsageHistory
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -40,8 +43,14 @@ def counts(usage, keys):
     return values
 
 
+class RequestUsage(NamedTuple):
+    tokens: tuple
+    model: Optional[str]
+    timestamp: Optional[str]
+
+
 def read_session(path, runtime, workspace):
-    requests, models, calls = {}, {}, {}
+    requests, turn_models, calls = {}, {}, {}
     limits = None
     snapshot = None
     with path.open() as source:
@@ -56,6 +65,8 @@ def read_session(path, runtime, workspace):
                                    payload.get("originator") != "buzz_codex_plugin" or
                                    payload.get("cwd") != str(workspace)):
                     return None
+                if kind == "turn_context" and payload.get("turn_id") and payload.get("model"):
+                    turn_models[payload["turn_id"]] = payload["model"]
                 if kind == "token_usage_record" and payload.get("response_id"):
                     u = payload["usage"]
                     input_total, read, write, out = counts(u, (
@@ -64,7 +75,9 @@ def read_session(path, runtime, workspace):
                     fresh = u["total_tokens"] - out - read - write
                     if fresh < 0 or input_total not in (fresh + read, fresh + read + write):
                         raise ValueError("Unrecognized Codex token accounting")
-                    requests[payload["response_id"]] = (fresh, read, write, out)
+                    model = payload.get("model") or turn_models.get(payload.get("turn_id"))
+                    requests[payload["response_id"]] = RequestUsage(
+                        (fresh, read, write, out), model, row.get("timestamp"))
                 if kind == "event_msg" and payload.get("type") == "token_count":
                     rl = payload.get("rate_limits") or {}
                     if any(rl.get(k) for k in ("primary", "secondary")):
@@ -76,9 +89,9 @@ def read_session(path, runtime, workspace):
                     msg = row.get("message") or {}
                     if row.get("requestId") and msg.get("usage"):
                         request = row["requestId"]
-                        requests[request] = counts(msg["usage"], (
+                        values = counts(msg["usage"], (
                             "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
-                        models[request] = msg.get("model")
+                        requests[request] = RequestUsage(values, msg.get("model"), row.get("timestamp"))
                     for block in msg.get("content", []):
                         if isinstance(block, dict) and block.get("type") == "tool_use":
                             calls[block["id"]] = block.get("name", "tool")
@@ -87,17 +100,19 @@ def read_session(path, runtime, workspace):
     # A snapshot can predate the final turn. Use its auxiliary models only when
     # the overlapping request-model totals reconcile exactly.
     if snapshot:
-        for model in set(models.values()):
-            measured = tuple(map(sum, zip(*(v for k, v in requests.items() if models[k] == model))))
-            if measured != counts(snapshot.get(model, {}), (
+        models = {r.model for r in requests.values()}
+        for model in models:
+            measured = tuple(map(sum, zip(*(r.tokens for r in requests.values() if r.model == model))))
+            if model not in snapshot or measured != counts(snapshot[model], (
                     "inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens")):
                 snapshot = None
                 break
     if snapshot:
         for model, usage in snapshot.items():
-            if model not in models.values():
-                requests["aux " + model] = counts(usage, (
+            if model not in models:
+                values = counts(usage, (
                     "inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens"))
+                requests["aux " + model] = RequestUsage(values, model, None)
     return requests, Counter(calls.values()), limits
 
 
@@ -137,7 +152,7 @@ def quota(label, used, reset, sampled):
                                     "Usage elsewhere on the account can change this reading."))
 
 
-def collect_native(root, name, warnings):
+def collect_native(root, name, warnings, history):
     workspace = root / ".local/handoff" / ("planning" if name == "Coordinator" else "builder")
     if name == "Coordinator":
         directory = Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9-]", "-", str(workspace))
@@ -160,13 +175,15 @@ def collect_native(root, name, warnings):
             warnings.append(f"{name} · a session has no supported usage records")
             continue
         request_rows = []
-        for key, values in requests.items():
+        for key, request in requests.items():
+            values = request.tokens
+            history.add(request.timestamp, request.model, sum(values), sum(values) - values[1])
             totals.update(dict(zip(FIELDS, values)))
             request_rows.append(detail(key if key.startswith("aux ") else f"Request {key[:16]}",
                                        f"{sum(values):,}", breakdown(values)))
         tools.update(calls)
         session_rows.append(detail(f"Session {path.stem[-12:]}",
-                                   f"{sum(sum(v) for v in requests.values()):,}", "".join(request_rows)))
+                                   f"{sum(sum(r.tokens) for r in requests.values()):,}", "".join(request_rows)))
     return totals, session_rows, tools, latest
 
 
@@ -214,8 +231,9 @@ def message_panel():
 
 def generate(root, session_html=None, live_key=""):
     warnings, usage_rows, quota_rows, tool_rows, combined = [], [], [], [], Counter()
+    history = UsageHistory()
     for name in ("Coordinator", "Builder"):
-        totals, sessions, tools, latest = collect_native(root, name, warnings)
+        totals, sessions, tools, latest = collect_native(root, name, warnings, history)
         if totals:
             combined.update(totals)
         usage_rows.append(detail(name, f"{sum(totals.values()):,}" if totals else "Unavailable",
@@ -249,6 +267,17 @@ def generate(root, session_html=None, live_key=""):
         usage_rows.append(detail("OpenClaw · last 30 days", f"{sum(values):,}", breakdown(values) + "".join(days)))
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         usage_rows.append(detail("OpenClaw · last 30 days", "Unavailable", note("The gateway usage summary could not be read."), "gap"))
+    history.warnings.extend(warnings)
+    try:
+        script = (HERE / "openclaw-usage.mjs").read_text()
+        report = json.loads(run("container", "exec", "--user", "1000:1000", "hiveyard-agent-openclaw",
+                                "node", "--input-type=module", "-e", script, "--", str(history.start * 1000)))
+        for stamp, model, total, net in report["points"]:
+            history.add(stamp, model, total, net)
+        if report["skipped"]:
+            history.warnings.append(f"OpenClaw · {report['skipped']} unreadable usage records")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        history.warnings.append("OpenClaw timed usage unavailable")
     try:
         live = openclaw("status --usage --json")["usage"]
         windows = [quota(f"OpenClaw · {p['provider']} · {w['label']}", w["usedPercent"],
@@ -288,7 +317,8 @@ def generate(root, session_html=None, live_key=""):
     if session_html is None:
         from activity import Activity, session_panels
         session_html = session_panels(*Activity(root).collect())
-    return (HERE / "dashboard.html").read_text().replace("<!-- collected -->", escape(date_label(datetime.now().timestamp()))).replace("<!-- panels -->", "".join(panels)).replace("<!-- sessions -->", session_html).replace("LIVE_KEY", live_key)
+    template = (HERE / "dashboard.html").read_text().replace("/* usage chart */", (HERE / "usage-chart.js").read_text())
+    return template.replace("<!-- collected -->", escape(date_label(datetime.now().timestamp()))).replace("<!-- panels -->", "".join(panels)).replace("<!-- sessions -->", session_html).replace("LIVE_KEY", live_key).replace("<!-- usage data -->", history.json())
 
 
 def main():
