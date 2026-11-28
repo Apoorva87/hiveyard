@@ -2,9 +2,9 @@
 
 Hiveyard configures a Mac to host a Claude coordinator and a Codex builder in a private Buzz room, with scoped project memory in GBrain.
 
-**Technical docs (internal):** [`docs/internals/index.html`](docs/internals/index.html): architecture, keys and auth, ports and data flows, each agent type, OpenClaw containment, GBrain, tracing, examples and a roadmap, with code snippets. Clone the repo and open that file in a browser (GitHub shows HTML as source).
+**Technical docs:** https://apoorva87.github.io/hiveyard/internals/ (source in [`docs/internals`](docs/internals)): architecture, keys and auth, ports and data flows, each agent type, OpenClaw containment, GBrain, tracing, examples and a roadmap, with code snippets.
 
-The public docs site (https://apoorva87.github.io/hiveyard/) is offline while this repository is private; its pages are in `site/`.
+Docs, setup guide and walk-throughs: **https://apoorva87.github.io/hiveyard/**
 
 ## Milestone status
 
