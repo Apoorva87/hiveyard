@@ -12,7 +12,8 @@ Repo is PUBLIC. Technical docs: docs/internals/index.html (live at /internals/ o
 ## Status (verified)
 - Works: relay stack; Claude+Codex answer the owner via Buzz; OpenClaw runs hardened (stage 1: NOT network-contained, open egress), signs in with ChatGPT device code, answers in room `containment-lab`; `agent view/shell/logs`; optional full desktop layer.
 - Jaeger is deployed. Synthetic OTLP/HTTP ingest and lookup by trace ID passed on 2026-11-28. The earlier throwaway spike captured Claude and Codex traces with token counts.
-- Never run: GBrain deployed, agent-to-agent mention/handoff on the relay, `demo handoff|memory`, clean-Mac setup.
+- GBrain is deployed. Native Claude and Codex workspace skills and the contained OpenClaw skill retrieved private notes. Live private grants, curator promotion and cross-source denials passed. See docs/memory.md.
+- Never run: agent-to-agent mention/handoff on the relay, `demo handoff`, clean-Mac setup.
 - Missing: per-project config (rooms/roles are constants), OpenClaw in a shared room, stage 2 allow-list, verified ongoing Buzz runtime trace export. Do not claim more than has been run.
 
 ## Commands

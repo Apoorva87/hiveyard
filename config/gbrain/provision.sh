@@ -18,22 +18,23 @@ fi
 gb config set search.mcp_keyword_only true
 
 # The CLI rejects duplicate source/member names. Fail on ambiguous partial setup.
-for source in shared-core project-smoke agent-coordinator agent-builder; do
+for source in shared-core project-smoke agent-coordinator agent-builder agent-openclaw; do
     if [ ! -f "$marks/source-$source" ]; then
         gb sources add "$source" --no-federated
         touch "$marks/source-$source"
     fi
 done
-for member in coordinator builder; do
+for member in coordinator builder openclaw; do
     if [ ! -f "$marks/member-$member" ]; then
         gb access member add "$member"
         touch "$marks/member-$member"
     fi
 done
 
-for role in coordinator builder shared-curator project-curator; do
+for role in coordinator builder shared-curator project-curator openclaw; do
     case $role in
         coordinator|builder) member=$role; sources="agent-$role,shared-core,project-smoke" ;;
+        openclaw) member=openclaw; sources=agent-openclaw,shared-core ;;
         shared-curator) member=coordinator; sources=shared-core ;;
         project-curator) member=coordinator; sources=project-smoke ;;
     esac

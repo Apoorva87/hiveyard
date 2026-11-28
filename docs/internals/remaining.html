@@ -24,7 +24,7 @@
 <tr><td>Native agents in Buzz (Claude Code, Codex)</td><td><span class="tag v">works, lightly</span></td><td>Both completed real turns through Buzz on 2026-11-26 and posted via Buzz send tools.</td><td>No agent-to-agent mention has ever happened; only owner to agent. README status is stale. See <a href="agent-claude-code.html">Claude</a>, <a href="agent-codex.html">Codex</a>.</td></tr>
 <tr><td>Contained OpenClaw agent</td><td><span class="tag v">works</span> (stage 1)</td><td>Runs hardened; signs in; answers in <code>containment-lab</code>; containment check 9 pass, 0 fail; browser and optional desktop run.</td><td>Not network-contained; owner-only and in its own room; cannot be driven by the native agents; second agent blocked; embeddings failing; dreaming never run. See <a href="openclaw-containment.html">containment</a>.</td></tr>
 <tr><td>Watching OpenClaw</td><td><span class="tag v">partly</span></td><td><code>agent view</code> serves the Control UI over loopback; shell and logs work.</td><td>Pairing, the Browser, Terminal and Desktop panels were never opened in a real browser. See <a href="openclaw-operations.html">operations</a>.</td></tr>
-<tr><td>Shared memory (GBrain)</td><td><span class="tag u">not deployed</span></td><td>No container, image, volume or tokens on this Mac; acceptance "pass" was an in-process test.</td><td>Build and deploy; prove scoped grants and curator promotion live; connect OpenClaw (design only). See <a href="gbrain.html">GBrain</a>.</td></tr>
+<tr><td>Shared memory (GBrain)</td><td><span class="tag v">deployed</span></td><td>Private grants, curator promotion and retrieval by Claude, Codex and OpenClaw passed live on November 28.</td><td>Exercise live backup and restoration. See <a href="gbrain.html">GBrain</a>.</td></tr>
 <tr><td>Tracing</td><td><span class="tag v">proven once, not deployed</span></td><td>A throwaway Jaeger received real Claude and Codex traces with token counts on 2026-11-27.</td><td>Permanent Jaeger on non-conflicting ports; agent settings; Buzz-launched agents picking them up (inferred); OpenClaw and relay spans; token totals across agents. See <a href="jaeger.html#lightest-path">Jaeger</a>.</td></tr>
 <tr><td>Examples</td><td><span class="tag d">designed</span></td><td>Ten on the status ladder; only E1 and E2 are scripted.</td><td>None has run live end to end; the public site publishes E1 and E2 without a live run. See <a href="examples.html">catalog</a>.</td></tr>
 <tr><td>Per-project configuration</td><td><span class="tag u">does not exist</span></td><td>Rooms are hard-coded (<code>project-smoke</code>, <code>containment-lab</code>); the agent roster and roles are fixed.</td><td>The whole abstraction in section 1. See section 4.</td></tr>
@@ -55,7 +55,7 @@
 </ul>
 <h3>Memory and visibility</h3>
 <ul>
-<li>Everything about GBrain live: grants, promotion, receipts, backup and restore, the dream cycle, OpenClaw access.</li>
+<li>Live GBrain backup and restore, and the dream cycle.</li>
 <li>Jaeger retention (Badger), the repo's <code>jaeger.sh</code> as is, relay span contents, OpenClaw's built-in OpenTelemetry plugin, relay storage encryption, vendor usage dashboards.</li>
 </ul>
 <h3>Engineering hygiene</h3>
@@ -81,7 +81,7 @@
 </ul>
 <h3>C. Memory</h3>
 <ul>
-<li>Deploy GBrain and prove the grant model live.</li>
+<li>Exercise a live GBrain backup and isolated restore.</li>
 <li>Give OpenClaw a least-privilege route to it (the design is a host-side bridge, so no token enters the container).</li>
 <li>Fix OpenClaw's own memory search (embeddings return <code>429 insufficient_quota</code>) or turn it off deliberately.</li>
 </ul>

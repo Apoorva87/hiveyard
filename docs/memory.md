@@ -26,12 +26,30 @@ Provisioning initializes a fresh PGLite with embeddings disabled. Team sources a
 |---|---|---|
 | `coordinator.token` | `agent-coordinator`, `shared-core`, `project-smoke` | `agent-coordinator` |
 | `builder.token` | `agent-builder`, `shared-core`, `project-smoke` | `agent-builder` |
+| `openclaw.token` | `agent-openclaw`, `shared-core` | `agent-openclaw` |
 | `shared-curator.token` | `shared-core` | `shared-core` |
 | `project-curator.token` | `project-smoke` | `project-smoke` |
 
-The owner keeps the four files under `${HIVEYARD_PRIVATE_DIR:-$HOME/.hiveyard}/gbrain`. Supply only the matching bearer to each runtime, and release a curator credential for an explicit assignment. Each grant permits `whoami`, `search`, `get_page`, `put_page` and `get_write_request`. Each worker has a member identity. Both curator grants use the coordinator's member identity with distinct source restrictions. The owner terminal and an unrestricted same-user process can access the files. Use a synthetic team account or OS-level isolation for hard boundaries. Keep sensitive personal memory on a separate brain. [GBrain grants](https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/docs/guides/multi-source-brains.md)
+The owner keeps the five files under `${HIVEYARD_PRIVATE_DIR:-$HOME/.hiveyard}/gbrain`. Supply only the matching bearer to each runtime, and release a curator credential for an explicit assignment. Each grant permits `whoami`, `search`, `get_page`, `put_page` and `get_write_request`. Each worker has a member identity. Both curator grants use the coordinator's member identity with distinct source restrictions. The owner terminal and an unrestricted same-user process can access the files. Use a synthetic team account or OS-level isolation for hard boundaries. Keep sensitive personal memory on a separate brain. [GBrain grants](https://github.com/garrytan/gbrain/blob/d12c584e087952cf48a170ce36011e0370ab9e27/docs/guides/multi-source-brains.md)
 
 An interruption during token creation may leave a private `.ROLE.mint.*` report or `.ROLE.pending` in the credential directory. Compare the grant using `gbrain access check --token hiveyard-ROLE --json` in stopped-service maintenance. Recover the original issued token from the report if necessary. The setup refuses an unexpected existing token file. Revoking a missing credential and minting a replacement is an explicit owner operation.
+
+## Attach the agents
+
+After provisioning GBrain and setting up the Buzz handoff workspaces, run the following from the checkout that owns those workspaces. OpenClaw must be running for its installation.
+
+```sh
+config/gbrain/attach-native
+config/gbrain/attach-openclaw
+./hiveyard demo memory --smoke
+checks/openclaw-memory.py --agent --shared-run RUN_ID
+```
+
+Use the run ID printed by the smoke check. The last command verifies a private write, its receipt, cross-source denials and a curator's shared note. It also starts one isolated subscription-backed OpenClaw turn to recall a marker absent from its prompt. Omit `--agent` for the grant checks alone.
+
+The native installer adds a `hiveyard-gbrain` skill to each role's workspace. The OpenClaw installer registers a managed skill in the state volume and supplies its helper and dedicated grant through the existing read-only config mount. No desktop or agent restart is required. The memory service refreshes the VM endpoint on start and removes it on stop. When upgrading an older installation without the OpenClaw grant, stop the memory service, rerun provision, then start it before installing the skill.
+
+Agents invoke the skill for explicit writes or recall. The service stores pages and performs keyword search. Use the source and slug returned by GBrain to retrieve a page or its revision.
 
 ## Promotion and receipts
 

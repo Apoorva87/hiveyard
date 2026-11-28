@@ -46,6 +46,17 @@ esac
 stopped() {
     if [[ $service_state == running ]]; then echo "Run $0 stop first to quiesce the team database." >&2; exit 1; fi
 }
+agent_config="$private/agents/openclaw/config"
+refresh_agent_endpoint() (
+    [[ -f "$agent_config/gbrain.token" ]] || exit 0
+    [[ ! -L "$private/agents" && ! -L "$private/agents/openclaw" && ! -L "$agent_config" ]]
+    address=$(container inspect "$name" | jq -er '
+        .[0].status.networks[] | select(.network == "default") | .ipv4Address | split("/")[0]')
+    tmp=$(mktemp "$agent_config/.gbrain-address.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    printf '%s\n' "$address" > "$tmp"
+    mv -f "$tmp" "$agent_config/gbrain-address"
+)
 case $1 in
 build)
     work=$(mktemp -d)
@@ -129,15 +140,21 @@ start)
         if jq -e --arg digest "$descriptor" --arg ref "$reference" --arg cmd "$serve_command" '
             .configuration as $c | $c.image.descriptor.digest == $digest and $c.image.reference == $ref
             and any($c.initProcess.arguments[]?; . == $cmd)' <<< "$service" >/dev/null; then
-            if [[ $service_state == running ]]; then exit 0; fi
-            exec container start "$name"
+            if [[ $service_state != running ]]; then container start "$name"; fi
+            refresh_agent_endpoint
+            exit 0
         fi
         replace_service
     fi
     container run -d --name "$name" --label "io.hiveyard.service=$name" "${base[@]}" "${state[@]}" -p 127.0.0.1:3131:3131 \
         "$image" sh -ec "$serve_command"
+    refresh_agent_endpoint
     ;;
-stop) if [[ $service_state == running ]]; then container stop "$name"; fi ;;
+stop)
+    if [[ $service_state == running ]]; then container stop "$name"; fi
+    if [[ -f "$agent_config/gbrain.token" && ! -L "$private/agents" && ! -L "$private/agents/openclaw" && ! -L "$agent_config" ]]; then
+        rm -f "$agent_config/gbrain-address"
+    fi ;;
 status) exec container inspect "$name" ;;
 logs) exec container logs "$name" ;;
 backup)

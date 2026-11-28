@@ -23,6 +23,7 @@ if a == ['ls','--all','--format','json']:
     print((d/'inventory').read_text())
     if (d/'fail-list').exists(): sys.exit(1)
 elif a[:2] == ['image','inspect']: print((d/'image').read_text())
+elif a[:1] == ['inspect']: print((d/'inventory').read_text())
 elif a[:2] == ['network','ls']: print('hiveyard-traces')
 elif a[:2] == ['volume','ls']: print('hiveyard-gbrain\\nhiveyard-jaeger-badger')
 """
@@ -95,6 +96,19 @@ class ServiceReuse(unittest.TestCase):
             self.assertEqual(self.invoke(), [])
             self.current["status"]["state"] = "stopped"
             self.assertEqual(self.invoke(), ["start"])
+
+    def test_attached_openclaw_follows_memory_address(self):
+        self.setup_service(self.memory)
+        config = self.private / "agents/openclaw/config"
+        config.mkdir(parents=True)
+        (config / "gbrain.token").touch()
+        endpoint = config / "gbrain-address"
+        for ip in ("192.0.2.10", "192.0.2.20"):
+            self.current["status"]["networks"] = [{"network": "default", "ipv4Address": ip + "/24"}]
+            self.assertEqual(self.invoke(), [])
+            self.assertEqual(endpoint.read_text().strip(), ip)
+        self.assertEqual(self.invoke("stop"), ["stop"])
+        self.assertFalse(endpoint.exists())
 
     def test_image_and_config_change(self):
         for name in (self.memory, self.jaeger):

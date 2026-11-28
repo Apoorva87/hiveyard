@@ -1,0 +1,35 @@
+#!/bin/bash
+# Install the managed skill as the guest user. Only its own grant enters the VM.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd -P)
+. "$here/../../agents/lib/conf.sh"
+dir=$(agent_dir openclaw)
+config=$dir/config
+grant=${HIVEYARD_PRIVATE_DIR:-$HOME/.hiveyard}/gbrain/openclaw.token
+[[ -d $config && ! -L $config && ! -L $dir && -s $grant && ! -L $grant ]] || {
+    echo 'Provision the OpenClaw agent and its GBrain grant first.' >&2; exit 1;
+}
+name=$(conf_read openclaw container)
+[[ $name == hiveyard-agent-openclaw ]] || { echo 'Unexpected OpenClaw container identity.' >&2; exit 1; }
+# Write through private temp files in the operator-owned, read-only guest mount.
+tmp=$(mktemp -d "$config/.gbrain-install.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+cp "$grant" "$tmp/gbrain.token"
+cp "$here/openclaw-call.mjs" "$tmp/gbrain-call.mjs"
+chmod 600 "$tmp/"*
+for file in gbrain.token gbrain-call.mjs; do
+    [[ ! -d $config/$file && ! -L $config/$file ]]
+    mv -f "$tmp/$file" "$config/$file"
+done
+"$here/../../infra/apple-container/memory/service" start
+container exec --interactive --user 1000:1000 "$name" sh -ec '
+    umask 077
+    dest=/state/skills/hiveyard-gbrain
+    mkdir -p "$dest"
+    temp=$(mktemp "$dest/.skill.XXXXXX")
+    trap '\''rm -f "$temp"'\'' EXIT
+    cat > "$temp"
+    mv -f "$temp" "$dest/SKILL.md"
+' < "$here/openclaw-skill.md"
+echo 'Installed hiveyard-gbrain for OpenClaw. Its private write source is agent-openclaw.'

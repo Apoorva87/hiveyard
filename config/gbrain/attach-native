@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Make each native runtime's scoped GBrain command discoverable in its Buzz workspace."""
+import os
+import sys
+from pathlib import Path
+
+root = (Path(sys.argv[1]) if len(sys.argv) == 2 else Path(__file__).resolve().parents[2]).resolve()
+if len(sys.argv) > 2 or not (root / "config/gbrain/call").is_file():
+    sys.exit("Usage: config/gbrain/attach-native [HIVEYARD_CHECKOUT]")
+private = Path(os.environ.get("HIVEYARD_PRIVATE_DIR", Path.home() / ".hiveyard"))
+for role, folder, catalog in (("coordinator", "planning", ".claude"), ("builder", "builder", ".agents")):
+    workspace = root / ".local/handoff" / folder
+    grant = private / "gbrain" / (role + ".token")
+    if not (workspace.is_dir() and grant.is_file()):
+        sys.exit(f"Missing {role} workspace or grant. Set up the Buzz workspace and provision GBrain first.")
+    directory = workspace / catalog / "skills/hiveyard-gbrain"
+    if directory.resolve() != directory:
+        sys.exit(f"Refusing a symlink in the {role} skill path.")
+    directory.mkdir(parents=True, exist_ok=True)
+    skill = directory / "SKILL.md"
+    command = f'ROLE_TOKEN_FILE="${{HIVEYARD_PRIVATE_DIR:-$HOME/.hiveyard}}/gbrain/{role}.token" ../../../config/gbrain/call'
+    content = f"""---
+name: hiveyard-gbrain
+description: Search shared Hiveyard team memory, store private {role} notes, and verify GBrain write receipts.
+---
+
+From the top of your assigned workspace, pipe one JSON argument object to `{command} TOOL`.
+Check the assigned grant with `printf '{{}}' | {command} whoami`.
+Use `search` with `match: "keyword"` and explicit `source_ids`, then `get_page` with `include_content: true`.
+Your write source is `agent-{role}`. You can also read `shared-core` and `project-smoke`.
+Use `put_page` with a fresh request UUID and confirm its revision with `get_write_request`. On an edit, include the current `expected_revision`.
+"""
+    if skill.is_symlink():
+        sys.exit(f"Refusing a symlink at {skill}")
+    try:
+        with skill.open("x") as output:
+            output.write(content)
+    except FileExistsError:
+        if skill.read_text() != content:
+            sys.exit(f"Existing skill has different instructions. Preserved {skill}")
+    print(f"Installed {role} GBrain skill in its {folder} workspace.")

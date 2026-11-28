@@ -16,7 +16,8 @@ Docs, setup guide and walk-throughs: **https://apoorva87.github.io/hiveyard/**
 | Codex subscription turn | Passed with the official PATH CLI |
 | Claude subscription turn | Pending in Buzz. The PATH CLI reported a first-party login, then returned “Not logged in” during its test turn. |
 | Jaeger ingest and query | Passed on the setup Mac. A synthetic OTLP/HTTP span was retrieved by trace ID through the dashboard’s Jaeger endpoint. |
-| Live GBrain reachability and Jaeger retention across restart | Pending |
+| Live GBrain access | Passed on the setup Mac. The coordinator, builder and OpenClaw each retrieved a private test note. Cross-grant denials and curator promotion passed. |
+| Jaeger retention across restart | Pending |
 | Buzz-managed handoff and human intervention | Pending |
 
 The acceptance record identifies which program ran each check and where its evidence lives. [Acceptance record](docs/acceptance.md#evidence-from-the-setup-mac)
@@ -95,7 +96,7 @@ Only the last layer persists across threads, and nothing enters it by itself. Th
 3. The curator writes with a fresh request UUID. An update also carries the `expected_revision` from a fresh read, so a stale write fails with `revision_conflict` and the committed page stays intact.
 4. The write returns a receipt (`queued`, `running`, `recovering` or `committed`). A timeout is resolved by looking up that request ID, never by retrying. The source, slug, revision and request ID go back into the thread.
 
-**How agents reach memory.** Buzz v1.0.6 disables inherited MCP servers in Codex threads, so agents call GBrain's HTTP endpoint from their native shell through [`config/gbrain/call`](config/gbrain/call), using their own token file. The transcript of that call is the evidence that a model, not a script, made it.
+**How agents reach memory.** Buzz v1.0.6 disables inherited MCP servers in Codex threads, so agents call GBrain's HTTP endpoint from their native shell through [`config/gbrain/call`](config/gbrain/call), using their own token file. OpenClaw uses the same authenticated HTTP operations from its VM. Its managed skill carries a separate grant to write `agent-openclaw` and read `shared-core`. Install the runtime skills and run the recall checks with the [memory setup guide](docs/memory.md#attach-the-agents).
 
 **Evidence.** Every claim in the acceptance record points at something checkable: a signed Buzz event ID, an artifact hash, a GBrain receipt, a native transcript line (`observability/transcript-ref.py` records its SHA-256), or a Jaeger trace. A missing link is recorded as `unverified` or `unlinked`, never filled in.
 

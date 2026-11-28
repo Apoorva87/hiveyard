@@ -3,10 +3,13 @@
 <title>GBrain: shared memory | Hiveyard docs</title><link rel="stylesheet" href="assets/style.css"></head>
 <body><main>
 <h1>GBrain: shared memory</h1>
-<p class="lede">How GBrain (garrytan/gbrain at the pinned commit) stores and retrieves memory, how Hiveyard builds and runs it, how its scoped grants are shared between the coordinator, the builder and a curator, what every agent type keeps in its own Markdown files instead, how OpenClaw's "dreaming" and GBrain's own cycles work, and how to inspect, reset and back up the brain. One fact first: GBrain is not deployed on this Mac today.</p>
+<p class="lede">How GBrain (garrytan/gbrain at the pinned commit) stores and retrieves memory, how Hiveyard builds and runs it, how its scoped grants are shared between the coordinator, the builder and a curator, what every agent type keeps in its own Markdown files instead, how OpenClaw's "dreaming" and GBrain's own cycles work, and how to inspect, reset and back up the brain. The November 27 inspection below records the pre-deployment baseline.</p>
 <p class="legend">Evidence tags: <span class="tag v">verified</span> read in source or ran it &middot; <span class="tag i">inferred</span> follows from what was read &middot; <span class="tag u">unknown</span> could not be determined &middot; <span class="tag d">design</span> intended or proposed, not exercised.</p>
 
-<h2>Answers at a glance</h2>
+<h2>Deployment verified on 2026-11-28</h2>
+<p>The pinned GBrain service passed deep health on Mac loopback port 3131. The Buzz-managed Claude and Codex CLIs each retrieved a note using their workspace skill. OpenClaw retrieved a hidden marker in a fresh Gateway turn using its managed <code>hiveyard-gbrain</code> skill. The three agents have distinct private write sources and can read <code>shared-core</code>. The live checks also covered curator promotion and cross-source denials. The <a href="https://github.com/Apoorva87/hiveyard/blob/main/docs/memory.md#attach-the-agents">current setup and checks</a> include the exact commands.</p>
+<h2>Pre-deployment findings from 2026-11-27</h2>
+
 <div class="scroll"><table><thead><tr><th>Question</th><th>Short answer</th><th>Status</th></tr></thead><tbody>
 <tr><td>How does GBrain work technically?</td><td>A Bun server over PGLite (Postgres in WASM) on one volume. It stores pages in sources, plus derived links, timeline rows, a write journal (receipts) and audit logs. Hiveyard runs it with no embeddings and keyword-only MCP search, and calls it over Streamable-HTTP MCP at <code>/mcp</code>. No LLM or embedding key is supplied. <a href="#how-gbrain-works-technically">Details</a></td><td>answered (from source)</td></tr>
 <tr><td>How is it run here?</td><td>Container <code>hiveyard-gbrain</code>, image built locally from the pinned commit with upstream's test Dockerfile, volume <code>hiveyard-gbrain</code> at <code>/data</code>, port <code>127.0.0.1:3131</code>, network <code>default</code>, health <code>/health?deep=1</code> checked by script, backups to <code>~/.hiveyard/backups/gbrain</code> with the service stopped. Not deployed on this Mac now. <a href="#how-gbrain-is-run-in-this-setup">Details</a></td><td>answered; not exercised live</td></tr>
@@ -19,7 +22,7 @@
 </tbody></table></div>
 
 <h2>Live state on this Mac (2026-11-27)</h2>
-<p>Nothing of GBrain exists on this Mac right now: no container, no image, no volume, no credentials, no backups. Every runtime statement on this page therefore comes from the repository's scripts, upstream GBrain's source and docs at the pinned commit, and the repository's own acceptance record. I did not start anything. <span class="tag v">verified</span></p>
+<p>The November 27 inspection found no GBrain deployment on this Mac: no container, no image, no volume, no credentials, no backups. Every runtime statement on this page therefore comes from the repository's scripts, upstream GBrain's source and docs at the pinned commit, and the repository's own acceptance record. I did not start anything. <span class="tag v">verified</span></p>
 <div class="scroll"><table><thead><tr><th>Thing the scripts would create</th><th>Present now?</th><th>How checked</th></tr></thead><tbody>
 <tr><td>Container <code>hiveyard-gbrain</code></td><td>absent</td><td><code>container ls --all</code> (relay stack, OpenClaw agent, buildkit, two unrelated <code>muster-*</code> containers only)</td></tr>
 <tr><td>Image <code>hiveyard-gbrain:d12c584e…</code></td><td>absent</td><td><code>container image ls</code></td></tr>
@@ -561,7 +564,7 @@ http_headers = { Authorization = "Bearer &lt;token&gt;" }</code></pre>
 </ul>
 <p class="src">config/gbrain/call; config/buzz/README.md:26-38; examples/memory/prompts.md; roles/builder.md, coordinator.md</p>
 
-<h2>Is OpenClaw connected to GBrain?</h2>
+<h2 id="is-openclaw-connected-to-gbrain">OpenClaw before deployment on 2026-11-27</h2>
 <div class="note bad"><p><strong>No.</strong> The contained OpenClaw agent has no GBrain configuration and no GBrain credential. <span class="tag v">verified</span></p></div>
 <ul>
 <li>The live <code>~/.hiveyard/agents/openclaw/config/openclaw.json</code> has exactly the top-level keys <code>browser, channels, desktop, gateway, plugins, secrets</code>; the seed <code>agents/openclaw/openclaw.seed.json</code> has the same without <code>desktop</code>, which <code>generate.sh</code> adds when the desktop is enabled. There is no <code>mcp</code> key, so no <code>mcp.servers</code> entry. The only plugin entry is <code>buzz</code>. (Read with <code>jq 'del(.gateway.auth.token)'</code>.)</li>
