@@ -105,8 +105,9 @@ def escape(value):
     return html.escape(str(value))
 
 
-def detail(label, value, body, tone=""):
-    return (f'<details class="{tone}"><summary><span>{escape(label)}</span>'
+def detail(label, value, body, tone="", opened=False):
+    state = " open" if opened else ""
+    return (f'<details class="{tone}"{state}><summary><span>{escape(label)}</span>'
             f'<b>{escape(value)}</b></summary><div class="inside">{body}</div></details>')
 
 
@@ -211,7 +212,7 @@ def message_panel():
     return rows
 
 
-def generate(root):
+def generate(root, session_html=None, live_key=""):
     warnings, usage_rows, quota_rows, tool_rows, combined = [], [], [], [], Counter()
     for name in ("Coordinator", "Builder"):
         totals, sessions, tools, latest = collect_native(root, name, warnings)
@@ -284,13 +285,24 @@ def generate(root):
     panels = [panel("Token accounting", overall + usage_rows), panel("Subscription windows", quota_rows),
               panel("Room traffic · 30 days", relay), panel("Tool activity", tool_rows), panel("Runtime state", services),
               panel("Coverage & next signals", gap_rows)]
-    return (HERE / "dashboard.html").read_text().replace("<!-- collected -->", escape(date_label(datetime.now().timestamp()))).replace("<!-- panels -->", "".join(panels))
+    if session_html is None:
+        from activity import Activity, session_panels
+        session_html = session_panels(*Activity(root).collect())
+    return (HERE / "dashboard.html").read_text().replace("<!-- collected -->", escape(date_label(datetime.now().timestamp()))).replace("<!-- panels -->", "".join(panels)).replace("<!-- sessions -->", session_html).replace("LIVE_KEY", live_key)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument("--live", action="store_true", help="serve the auto-updating dashboard and session launchers on loopback")
+    args = parser.parse_args()
     os.umask(0o077)
+    if args.live:
+        from dashboard_live import serve
+        try:
+            serve(ROOT)
+        except OSError as err:
+            parser.exit(1, f"Could not serve the local dashboard: {err}\n")
+        return
     dest = ROOT / ".local/observability/dashboard.html"
     dest.parent.mkdir(parents=True, exist_ok=True)
     report = generate(ROOT)

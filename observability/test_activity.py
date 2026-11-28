@@ -1,0 +1,83 @@
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from activity import Activity, Session, native_activity, native_sessions, session_panels
+from dashboard_live import Live, terminal_script
+
+
+class ActivityTest(unittest.TestCase):
+    def test_room_scope_and_metadata(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / ".local/handoff/builder"
+            workspace.mkdir(parents=True)
+            room = "00000000-0000-4000-8000-000000000001"
+            sid = "00000000-0000-4000-8000-000000000002"
+            binding = root / ("buzz.codex.sessions.v18%3A" + "a"*64)
+            data = dict(threadId=sid, workspace=str(workspace), at=1000)
+            binding.write_text(json.dumps({json.dumps([room, "b"*64]):data,
+                                           json.dumps(["another-relay-room"]):data}))
+            rollouts = root / "codex-home/sessions/2026/01/01"
+            rollouts.mkdir(parents=True)
+            path = rollouts / ("rollout-day-" + sid + ".jsonl")
+            records = [dict(type="event_msg", payload=dict(type="task_started")),
+                       dict(type="response_item",payload=dict(type="function_call",call_id="c",arguments="private args")),
+                       dict(type="event_msg", payload=dict(type="turn_aborted"))]
+            path.write_text("".join(json.dumps(r)+"\n" for r in records) + '{"partial":')
+            with patch("activity.STATE",root), patch("activity.BUZZ",root):
+                rows = native_sessions({room:"demo"},root,set())
+            self.assertEqual(len(rows),1)
+            self.assertEqual(rows[0].status,"Turn interrupted")
+            self.assertEqual(rows[0].workspace,workspace)
+            self.assertIn("1 without a recorded result", rows[0].info)
+            self.assertNotIn("private args", session_panels(rows,{},live=True))
+
+    def test_openclaw_context_and_multiple_sessions_same_room(self):
+        room = "00000000-0000-4000-8000-000000000001"
+        first = dict(key="agent:main:buzz:group:buzz:"+room, sessionId=room, updatedAt=1000,
+                     contextTokens=100, totalTokens=25, totalTokensFresh=True, status="done")
+        other = dict(first, sessionId=room[:-1]+"2", totalTokensFresh=False, status="failed")
+        with patch("activity.run",return_value=json.dumps([room,"demo"])), patch("activity.native_sessions",return_value=[]), patch("activity.openclaw",return_value={"sessions":[first,other]}):
+            rows,gaps = Activity(Path("/work")).collect()
+        self.assertFalse(gaps)
+        self.assertEqual(len(rows),2)
+        self.assertIn("25%",rows[0].info)
+        self.assertNotIn("context",rows[1].info)
+        self.assertIn("2 sessions",session_panels(rows,gaps))
+
+    def test_terminal_arguments_with_quoted_paths(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config/buzz").mkdir(parents=True)
+            workspace = root / "someone's workspace"
+            workspace.mkdir()
+            (root / "config/buzz/runtime.sh").write_text(
+                'buzz_data="$PWD/buzz managed"\nmanaged_binary() { echo /usr/bin/printf; }\n')
+            # Inspect the actual argv and cwd in a fresh bash launched like Terminal.
+            binary = root / "stub"
+            binary.write_text('#!/bin/bash\nprintf "%s\\n" "$PWD" "$@"\n')
+            binary.chmod(0o700)
+            with (root / "config/buzz/runtime.sh").open("a") as stream:
+                stream.write('managed_binary() { echo "$STUB"; }\n')
+            for runtime in ("Claude","Codex"):
+                s = Session("project","agent",runtime,"session-id","",0,"","",workspace)
+                for mode in ("fork","resume"):
+                    output = subprocess.check_output(["bash","-c",terminal_script(root,s,mode)],env={"STUB":str(binary)},text=True)
+                    lines = output.splitlines()
+                    self.assertEqual(lines[0],str(workspace))
+                    self.assertIn(s.sid,lines)
+                    if runtime=="Claude":
+                        self.assertEqual("--fork-session" in lines, mode=="fork")
+                    else:
+                        self.assertIn(mode,lines)
+                        self.assertTrue(any(arg.startswith('sqlite_home="') for arg in lines))
+            with self.assertRaises(ValueError):
+                Live(root,root).launch({"action":"resume","runtime":"Claude","sid":"unknown"})
+
+
+if __name__ == "__main__":
+    unittest.main()

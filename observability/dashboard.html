@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>Hiveyard · Activity dashboard</title>
 <style>
 :root{color-scheme:dark;--bg:#131817;--surface:#1b2220;--line:#37433f;--text:#e1e9e4;--muted:#a7b7ae;--lime:#c8ef96;--amber:#f2c385;font:13px/1.45 "IBM Plex Mono",ui-monospace,Menlo,monospace}
@@ -18,21 +18,106 @@ h2{font:650 14px/1.25 "Instrument Sans",system-ui,sans-serif;margin:0;padding:12
 summary{display:flex;align-items:baseline;gap:8px;cursor:pointer;padding:6px 10px;min-height:30px;list-style:none;overflow-wrap:anywhere}summary::-webkit-details-marker{display:none}
 summary:before{content:'▸';color:var(--muted);font-size:10px}details[open]>summary:before{content:'▾';color:var(--lime)}summary b{margin-left:auto;text-align:right;color:var(--lime);font-size:12px;white-space:normal;font-variant-numeric:tabular-nums}
 details+details{border-top:1px solid #303a35}.inside{border-left:2px solid #617a61;margin:0 10px 8px 14px;padding-left:7px}.inside p{font-size:12px;line-height:1.55;margin:0;padding:4px;color:var(--muted)}.inside summary{font-size:12px;padding:4px}
-.gap>summary b,section:last-child summary b{color:var(--amber)}section:first-child>details:first-of-type>summary{align-items:center}section:first-child>details:first-of-type>summary b{font-size:21px;letter-spacing:-.045em}
+.gap>summary b,.grid>section:last-child summary b{color:var(--amber)}.grid>section:first-child>details:first-of-type>summary{align-items:center}.grid>section:first-child>details:first-of-type>summary b{font-size:21px;letter-spacing:-.045em}
 footer{color:var(--muted);border-top:1px solid var(--line);padding-top:10px;margin-top:16px;font-size:11px}code{color:var(--text)}
 @media(max-width:1000px){.grid{grid-template-columns:1fr 1fr}}@media(max-width:650px){main{padding:15px 9px}.grid{grid-template-columns:1fr}.tools{align-items:flex-start}h1{font-size:22px}}
+#sessions{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;margin-bottom:12px;align-items:start}
+#sessions section>p,#sessions a,#sessions section>button{margin:6px 10px}#sessions p{font-size:11px;color:var(--muted)}
+#sessions button{margin:4px}a{color:var(--lime)}#live-state{color:var(--muted);font-size:12px}
+@media(max-width:650px){#sessions{grid-template-columns:1fr}}
 </style>
 </head>
 <body><main>
 <header><h1>Hiveyard <span>/ Activity dashboard</span></h1><time>Snapshot · <!-- collected --></time></header>
-<div class="tools"><span>Workspace activity &amp; account capacity</span>
+<div class="tools"><span id="live-state">Offline snapshot</span>
 <div class="controls"><button id="expand">Expand all</button><button id="collapse">Collapse all</button></div></div>
+<div id="sessions"><!-- sessions --></div><output id="launch-status" aria-live="polite"></output>
 <div class="grid"><!-- panels --></div>
 <footer>Refresh the snapshot with <code>./hiveyard dashboard</code>, then reload this page. Times use the labels shown.</footer>
 </main><script>
 for (const [id, open] of [['expand', true], ['collapse', false]]) {
   document.getElementById(id).addEventListener('click', () => {
     for (const row of document.querySelectorAll('details')) row.open = open;
+  });
+}
+const launchKey = 'LIVE_KEY';
+if (launchKey) {
+  const status = document.getElementById('live-state');
+  const actionStatus = document.getElementById('launch-status');
+  const sessionArea = document.getElementById('sessions');
+  const stats = document.querySelector('.grid');
+  const footer = document.querySelector('footer');
+  footer.textContent = 'Session activity refreshes every 15 seconds while visible. Accounting refreshes every 5 minutes. Stop the local server with Ctrl-C.';
+  function updated() {
+    status.textContent = 'Live sessions · checked ' + new Date().toLocaleTimeString();
+  }
+  function replaceFields(area, markup) {
+    const rowKey = (row) => {
+      const labels = [];
+      for (let node = row; node && node !== area; node = node.parentElement) {
+        if (node.tagName === 'DETAILS') {
+          labels.push(node.querySelector('summary span').textContent);
+          const sid = node.querySelector(':scope > .inside > button[data-sid]')?.dataset.sid;
+          if (sid) labels.push(sid);
+        }
+        if (node.tagName === 'SECTION') labels.push(node.querySelector('h2').textContent);
+      }
+      return JSON.stringify(labels);
+    };
+    const states = new Map(Array.from(area.querySelectorAll('details'), row => [rowKey(row), row.open]));
+    const focus = document.activeElement;
+    const focused = focus && focus.closest('details');
+    const previous = focused && area.contains(focused) ? rowKey(focused) : null;
+    const previousAction = focus?.dataset.action;
+    area.innerHTML = markup;
+    for (const row of area.querySelectorAll('details')) {
+      const key = rowKey(row);
+      if (states.has(key)) row.open = states.get(key);
+      if (key === previous) {
+        const elem = previousAction ? Array.from(row.querySelectorAll('button')).find(b => b.dataset.action === previousAction) : row.querySelector('summary');
+        if (elem) elem.focus({preventScroll:true});
+      }
+    }
+  }
+  updated();
+  let fullRefresh = Date.now();
+  let refreshing = false;
+  async function refresh() {
+    if (refreshing || document.hidden) return;
+    refreshing = true;
+    try {
+      const full = Date.now() - fullRefresh >= 300000;
+      const response = await fetch(full ? '/' : '/sessions');
+      if (!response.ok) throw new Error();
+      const content = await response.text();
+      if (full) {
+        const page = new DOMParser().parseFromString(content, 'text/html');
+        replaceFields(stats, page.querySelector('.grid').innerHTML);
+        replaceFields(sessionArea, page.getElementById('sessions').innerHTML);
+        document.querySelector('time').textContent = page.querySelector('time').textContent;
+        fullRefresh = Date.now();
+      } else replaceFields(sessionArea, content);
+      updated();
+    } catch {
+      status.textContent = 'Connection lost · showing last readings';
+    } finally { refreshing = false; }
+  }
+  setInterval(refresh, 15000);
+  document.addEventListener('visibilitychange', refresh);
+  sessionArea.addEventListener('click', async event => {
+    const button = event.target.closest('button[data-action]');
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    actionStatus.textContent = 'Opening…';
+    try {
+      const response = await fetch('/launch', {method:'POST', headers:{'Content-Type':'application/json','X-Hiveyard-Key':launchKey}, body:JSON.stringify({...button.dataset})});
+      if (response.status === 403) throw new Error('Reload the dashboard to reconnect the launcher.');
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message);
+      if (result.url) location.assign(result.url);
+      else actionStatus.textContent = result.message;
+    } catch (error) { actionStatus.textContent = error.message; }
+    finally { button.disabled = false; }
   });
 }
 </script></body></html>

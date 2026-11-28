@@ -22,7 +22,13 @@ The acceptance record identifies which program ran each check and where its evid
 
 ## Local activity dashboard
 
-Run `./hiveyard dashboard` and open the printed HTML file in a browser. Rerun the command and reload to refresh. Each field expands in place. The report uses the coordinator and builder handoff workspaces, the two project rooms, and the OpenClaw gateway. It records token buckets, tool counts, message references, subscription snapshots and container state. The private output lives in the ignored `.local/observability/` directory.
+Run `./hiveyard dashboard --live` and open **http://127.0.0.1:18790/**. The visible page checks session activity every 15 seconds and accounting every five minutes. OpenClaw’s session inventory is cached for 30 seconds. Ctrl-C stops the local server and its viewer.
+
+**Sessions by project & agent** groups Buzz’s saved Claude and Codex bindings and OpenClaw’s reported sessions by room on this relay. Hiveyard uses the room as the project boundary. Expand an agent to see the native session ID, thread, last update and outcome. Shared thread counts group agents by thread root. Native records supply unmatched tool-call counts, and OpenClaw reports context occupancy when its token count is fresh. “Recent” means an update in the last five minutes. Ephemeral turns and bindings evicted by Buzz can be absent.
+
+**Session launchers** opens the OpenClaw Control UI through the existing container viewer. Choose **+ → Desktop** for the screen share. The viewer copies its Gateway secret to the clipboard for sign-in and requires the desktop layer for that panel. For a Claude or Codex session with a saved transcript and workspace, **Open fork** starts Terminal with a copy, and **Resume original** continues the original session. Both use Buzz’s managed CLI in the recorded workspace. Resume an idle original to avoid contending with Buzz for the same transcript.
+
+For an offline snapshot, run `./hiveyard dashboard` and open the printed HTML file in a browser. Rerun the command and reload to refresh. Each field expands in place. The report uses the coordinator and builder handoff workspaces, the two project rooms, and the OpenClaw gateway. It records token buckets, tool counts, message references, subscription snapshots and container state. The private output lives in the ignored `.local/observability/` directory.
 
 The builder’s window comes from its last saved Codex rollout. OpenClaw queries its signed-in provider when you refresh. Claude’s current limits are available through its native `/usage` command. The page runs offline and requires only Python’s standard library to generate, plus the existing Apple Container services for their respective sections.
 
