@@ -214,4 +214,24 @@ grep -qE '^HOST = "127\.0\.0\.1"$' "$viewer" || fail "the viewer does not pin it
 ! grep -qE '0\.0\.0\.0|"::"|"" *,' "$viewer" || fail "the viewer mentions a wildcard address"
 ! grep -E '^(import|from) ' "$viewer" | grep -vE '^import (asyncio|signal|sys)$' | grep -q . || fail "the viewer imports something outside asyncio, signal and sys"
 
+# RFB servers speak first. Verify the default HTTP gate still has its own tests above.
+port=$(free_port)
+python3 -I "$viewer" "$port" --server-first -- bash -c 'printf "RFB 003.008\n"; exec cat' > "$tmp/out" 2> "$tmp/err" &
+pid=$!
+python3 - "$port" <<'PYTHON'
+import socket, sys, time
+for _ in range(50):
+    try:
+        conn = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2)
+        break
+    except ConnectionRefusedError:
+        time.sleep(.1)
+else:
+    raise SystemExit("VNC forwarder did not start")
+with conn, conn.makefile("rb") as stream:
+    assert stream.read(12) == b"RFB 003.008\n"
+    conn.sendall(b"client reply\x00")
+    assert stream.read(13) == b"client reply\x00"
+PYTHON
+stop
 echo "test_viewer.sh: all passed"

@@ -4,7 +4,7 @@
 #
 #   add openclaw [--auth subscription|apikey|local] [--name NAME] [--quiet]
 #   login NAME | start NAME | stop NAME | status [NAME] | remove NAME [--purge] | check NAME
-#   shell NAME | logs NAME [-f] [-n N] | view NAME [--port N] [--no-copy]
+#   shell NAME | logs NAME [-f] [-n N] | view NAME [--port N] [--no-copy] [--vnc]
 #   desktop NAME enable|disable
 #   start-desired | stop-all     (used by ./hiveyard up and ./hiveyard down)
 #
@@ -62,11 +62,12 @@ Usage: ./hiveyard agent COMMAND
   shell NAME            Open a shell inside the agent's container (as the agent's own user;
                         the root filesystem is read-only).
   logs NAME [-f] [-n N] Show the container's log (the Gateway's console); -f follows it.
-  view NAME [--port N] [--no-copy]
+  view NAME [--port N] [--no-copy] [--vnc]
                         Open a local-only window onto the agent: OpenClaw's Control UI at
                         http://127.0.0.1:PORT (default 18789) while this command runs. It
                         documents a Browser and a Terminal panel; this setup has not exercised
-                        them in a real browser. Nothing is published.
+                        them in a real browser. --vnc serves the full desktop at vnc://127.0.0.1:15900
+                        and copies its password. --vnc --copy-only refreshes the clipboard.
 
   desktop NAME enable|disable
                         Add (or remove) a full graphical desktop of the agent's own Linux system
@@ -686,8 +687,8 @@ cmd_desktop() {
     conf_write "$name" "desktop=$want" || exit 1
     narrate_result pass "recorded desktop=$want"
     narrate_step "$total" "Rewrite the agent's configuration (agents/openclaw/generate.sh $name $room)" \
-        "OpenClaw's configuration is read-only to the agent; with the desktop enabled it gains desktop.host {enabled, managed}, which lets the Gateway start a loopback-only VNC server and an Xfce session on demand and show it in the Control UI's Desktop panel" \
-        "secret: the existing gateway token in $dir/config/openclaw.json is kept and never shown; nothing else secret is read"
+        "OpenClaw's configuration is read-only to the agent; with the desktop enabled the Gateway and Mac Screen Sharing attach to one loopback-only TigerVNC/Xfce desktop" \
+        "secret: the existing gateway token in $dir/config/openclaw.json is kept and never shown; a separate owner-only VNC password is provisioned for the enabled desktop"
     out=$("$BASH" "$AGENT_HOME/openclaw/generate.sh" "$name" "$room" 2>&1) ||
         { narrate_result fail "configuration not written: $(tool_text "$out")"; exit 1; }
     narrate_result pass "rewrote $dir/config/openclaw.json"
@@ -699,7 +700,7 @@ cmd_desktop() {
         narrate_result warn "agent '$name' is not running ($st): the change takes effect at its next start (./hiveyard agent start $name)"
     fi
     if [[ $want == yes ]]; then
-        narrate_result ask "open the window with ./hiveyard agent view $name; the Control UI's Desktop panel (+ menu) is OpenClaw's, and this setup has not exercised it in a real browser: tell us what you see"
+        narrate_result ask "open Screen Sharing from the live dashboard, or run ./hiveyard agent view $name --vnc and open vnc://127.0.0.1:15900"
         narrate_result warn "the desktop runs inside the container as the agent's user: anything you do in it acts with the agent's permissions, and it shares the container's memory (the limit is 4 GiB)"
     fi
 }
@@ -779,11 +780,13 @@ VIEW_RELAY_JS='const s=require("net").connect(Number(process.argv[1]),"127.0.0.1
 VIEW_DEFAULT_PORT=18789
 
 cmd_view() {
-    local name="" port=$VIEW_DEFAULT_PORT copy=1 dir cname token="" copied=0
+    local name="" port="" copy=1 vnc=0 copy_only=0 dir cname token="" copied=0
     while [[ $# -gt 0 ]]; do
         case $1 in
             --port) [[ $# -ge 2 && $2 =~ ^[1-9][0-9]{3,4}$ ]] && (( $2 >= 1024 && $2 <= 65535 )) || { report fail agent "--port needs a number from 1024 to 65535, without a leading zero"; exit 2; }; port=$2; shift 2 ;;
             --no-copy) copy=0; shift ;;
+            --vnc) vnc=1; shift ;;
+            --copy-only) copy_only=1; shift ;;
             -*) die_usage ;;
             *) [[ -z $name ]] || die_usage; name=$1; shift ;;
         esac
@@ -796,6 +799,21 @@ cmd_view() {
     cname=$(running_container "$name")
     open_log "$dir" 0
     NARRATE_AREA=view
+    if (( vnc )); then
+        port=${port:-15900}
+        local password=$dir/config/desktop-password
+        [[ -f $password && ! -L $password ]] || { report fail view "Enable the shared desktop with ./hiveyard agent desktop $name enable"; exit 1; }
+        if (( copy )); then
+            pbcopy < "$password" || { report fail view "Could not copy the VNC password"; exit 1; }
+            narrate_result pass "Copied the desktop password to the Mac clipboard for Screen Sharing."
+        fi
+        (( copy_only )) && return 0
+        narrate_result step "Serving vnc://127.0.0.1:$port on this Mac. Paste the desktop password in Screen Sharing. Ctrl-C closes the local connection."
+        exec python3 -I "$AGENT_HOME/openclaw/viewer.py" "$port" --server-first -- \
+            container exec --interactive --user "$OPENCLAW_RUN_USER" "$cname" node -e "$VIEW_RELAY_JS" 5900
+    fi
+    (( ! copy_only )) || die_usage
+    port=${port:-$VIEW_DEFAULT_PORT}
     local steps=2
     (( copy )) || steps=1
 

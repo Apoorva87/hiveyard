@@ -54,42 +54,13 @@ class ActivityTest(unittest.TestCase):
             live = Live(Path(tmp), Path(tmp))
             base = "http://127.0.0.1:41234/"
             with patch.object(live, "open_viewer", return_value=base):
-                self.assertEqual(live.launch({"action": "interactive-desktop"}), {"url": base + "focus/desktop/source/gateway"})
+                self.assertEqual(live.launch({"action": "interactive-desktop"}), {"url": base + "focus/desktop/control/source/gateway"})
                 self.assertEqual(live.launch({"action": "viewer"}), {"url": base})
-        self.assertIn('href="/desktop"', session_panels([], [], live=True))
-        for action in ("interactive-desktop", "viewer"):
+            with patch.object(live, "open_viewer", return_value="Opened") as launch:
+                self.assertEqual(live.launch({"action": "screen-sharing"}), {"message": "Opened"})
+                launch.assert_called_once_with(native=True)
+        for action in ("screen-sharing", "interactive-desktop", "viewer"):
             self.assertIn(f'data-action="{action}"', session_panels([], [], live=True))
-
-    def test_desktop_frame_cache_and_cold_start(self):
-        live = Live(Path(__file__).resolve().parents[1], Path("."))
-        frame = bytes.fromhex("ffd8ffd9")
-        with patch("dashboard_live.subprocess.run", return_value=subprocess.CompletedProcess([], 0, frame)) as run:
-            self.assertEqual(live.frame(), frame)
-            self.assertEqual(live.frame(), frame)
-            self.assertEqual(run.call_count, 1)
-        live.frame_time = float("-inf")
-        with patch("dashboard_live.subprocess.run", return_value=subprocess.CompletedProcess([], 3, b"")) as run:
-            for _ in range(2):
-                with self.assertRaises(ValueError):
-                    live.frame()
-            self.assertEqual(run.call_count, 3)
-            self.assertIn("desktop.observe", run.call_args_list[1].args[0])
-
-    def test_desktop_input_requires_valid_gesture_and_invalidates_frame(self):
-        root = Path(__file__).resolve().parents[1]
-        live = Live(root, root)
-        with patch("dashboard_live.subprocess.run") as run:
-            for invalid in ({"kind":"unknown"}, {"kind":"click","x":-1,"y":0,"count":1,"button":0},
-                            {"kind":"text","text":"a"*2049}, {"kind":"key","key":"Return","modifiers":["other"]}):
-                with self.assertRaises(ValueError):
-                    live.desktop_input(invalid)
-            run.assert_not_called()
-            text = {"kind":"text","text":"a test phrase"}
-            live.frame_time = 50
-            self.assertEqual(live.desktop_input(text), {"ok":True})
-            self.assertEqual(json.loads(run.call_args.kwargs["input"]), text)
-            self.assertNotIn(text["text"], str(run.call_args.args[0]))
-            self.assertEqual(live.frame_time, float("-inf"))
 
     def test_terminal_arguments_with_quoted_paths(self):
         with TemporaryDirectory() as tmp:

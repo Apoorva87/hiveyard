@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Loopback forwarder for `./hiveyard agent view`.
 
-    viewer.py PORT -- COMMAND [ARG ...]
+    viewer.py PORT [--server-first] -- COMMAND [ARG ...]
 
 Listens on 127.0.0.1:PORT and, for every connection that sends something, runs COMMAND and
 pipes the connection's bytes to its stdin and its stdout back. The dispatcher passes a
@@ -15,6 +15,8 @@ credential to be reached, so it protects the Mac and the container by limits ins
 
   - a command is started only once the client has sent its first bytes, so a connection
     that stays silent costs a socket, not a process, and is closed after FIRST_BYTE_SECONDS;
+  - --server-first starts the command immediately for VNC, caps it at four clients, and
+    waits FIRST_BYTE_SECONDS for a client response;
   - at most MAX_CONNECTIONS connections are served at once; more are closed at once;
   - a connection with no traffic in either direction for IDLE_SECONDS is closed;
   - on shutdown every started command is killed and reaped before the viewer exits.
@@ -37,21 +39,23 @@ GRACE_SECONDS = 5
 
 def parse(argv):
     """PORT -- COMMAND...  ->  (port, command), or None when malformed."""
-    if len(argv) < 4 or argv[2] != "--":
+    server_first = argv[2:3] == ["--server-first"]
+    separator = 3 if server_first else 2
+    if len(argv) < separator + 2 or argv[separator] != "--":
         return None
     raw = argv[1]
     if not (raw.isascii() and raw.isdigit()) or not 1 <= int(raw) <= 65535:
         return None
-    return int(raw), argv[3:]
+    return int(raw), argv[separator+1:], server_first
 
 
-async def pump(reader, writer, idle):
+async def pump(reader, writer, idle, first_timeout=None):
     """Copy until EOF, an error or IDLE seconds of silence, then close the writing side.
     Returns the number of bytes copied."""
     total = 0
     try:
         while True:
-            data = await asyncio.wait_for(reader.read(CHUNK), idle)
+            data = await asyncio.wait_for(reader.read(CHUNK), first_timeout if total == 0 and first_timeout else idle)
             if not data:
                 break
             writer.write(data)
@@ -68,7 +72,8 @@ async def pump(reader, writer, idle):
 
 
 class Viewer:
-    def __init__(self, command):
+    def __init__(self, command, server_first=False):
+        self.server_first = server_first
         self.command = command
         self.active = set()      # handler tasks currently serving a connection
         self.warned = False      # one diagnostic about a failing command is enough
@@ -78,18 +83,20 @@ class Viewer:
 
     async def handle(self, reader, writer):
         task = asyncio.current_task()
-        if len(self.active) >= MAX_CONNECTIONS:
+        if len(self.active) >= (4 if self.server_first else MAX_CONNECTIONS):
             writer.close()
             return
         self.active.add(task)
         proc = None
         try:
-            try:
-                first = await asyncio.wait_for(reader.read(CHUNK), FIRST_BYTE_SECONDS)
-            except (ConnectionError, OSError, asyncio.TimeoutError):
-                first = b""
-            if not first:
-                return
+            first = b""
+            if not self.server_first:
+                try:
+                    first = await asyncio.wait_for(reader.read(CHUNK), FIRST_BYTE_SECONDS)
+                except (ConnectionError, OSError, asyncio.TimeoutError):
+                    first = b""
+                if not first:
+                    return
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *self.command,
@@ -105,7 +112,7 @@ class Viewer:
                 await proc.stdin.drain()
             except (ConnectionError, OSError):
                 pass
-            up = asyncio.ensure_future(pump(reader, proc.stdin, IDLE_SECONDS))
+            up = asyncio.ensure_future(pump(reader, proc.stdin, IDLE_SECONDS, FIRST_BYTE_SECONDS if self.server_first else None))
             down = asyncio.ensure_future(pump(proc.stdout, writer, IDLE_SECONDS))
             # The Gateway closing its socket (the exec ends) ends the browser's connection at
             # once. A browser that closes or half-closes its side only ends the exec's input:
@@ -147,8 +154,8 @@ class Viewer:
             self.active.discard(task)
 
 
-async def serve(port, command):
-    viewer = Viewer(command)
+async def serve(port, command, server_first):
+    viewer = Viewer(command, server_first)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     # Handlers first, so a signal that arrives right after "listening" is a clean stop.
@@ -173,7 +180,7 @@ async def serve(port, command):
 def main(argv):
     parsed = parse(argv)
     if parsed is None:
-        print("usage: viewer.py PORT -- COMMAND [ARG ...]", file=sys.stderr)
+        print("usage: viewer.py PORT [--server-first] -- COMMAND [ARG ...]", file=sys.stderr)
         return 2
     return asyncio.run(serve(*parsed))
 

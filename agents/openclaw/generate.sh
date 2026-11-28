@@ -112,10 +112,19 @@ rendered=$(GATEWAY_TOKEN=$token jq --arg owner "$owner" --arg room "$room" '
     | .channels.buzz.groupAllowFrom = [$owner]
     | .channels.buzz.groups = {($room): {requireMention: false}}
     | .channels.buzz.defaultTo = $room' "$SEED")
-# An agent whose desktop layer is enabled (agents/agent desktop NAME enable) gets OpenClaw's managed
-# Desktop: a loopback-only VNC server and desktop session that the Gateway starts on demand.
+# Both the gateway and the Mac viewer attach to one authenticated TigerVNC session.
 if [[ $(conf_read "$name" desktop 2>/dev/null || true) == yes ]]; then
-    rendered=$(jq '.desktop = {host: {enabled: true, managed: true}}' <<< "$rendered")
+    password=$config/desktop-password
+    [[ ! -L $password ]] || { report fail generate "refusing a symlink for the desktop password" >&2; exit 1; }
+    if [[ ! -e $password ]]; then
+        openssl rand -base64 6 | tr -d '\n' | put "$password"
+    fi
+    [[ -f $password && $(wc -c < "$password") -eq 8 ]] || { report fail generate "invalid desktop password file" >&2; exit 1; }
+    chmod 600 "$password"
+    put "$config/start-desktop.sh" < "$here/desktop/start.sh"
+    rendered=$(jq '.desktop = {host: {enabled: true, managed: false, port: 5900, passwordFile: "/config/desktop-password"}}' <<< "$rendered")
+else
+    rm -f "$config/start-desktop.sh" "$config/desktop-password"
 fi
 printf '%s\n' "$rendered" | put "$config/openclaw.json"
 put "$config/supervisor.mjs" < "$here/supervisor.mjs"

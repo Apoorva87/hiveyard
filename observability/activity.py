@@ -223,10 +223,10 @@ def session_panels(sessions, gaps, live=False):
         rows.append(note("No room-linked sessions found."))
     rows.append(note("Recent = a recorded update within 5 minutes. Native outcomes describe the last recorded step."))
     if live:
-        launchers.insert(0, '<a href="/desktop" target="_blank" rel="noopener">Full OS screen ↗</a> '
-                         '<button type="button" data-action="interactive-desktop">Interactive desktop ↗</button> '
+        launchers.insert(0, '<button id="screen-sharing" type="button" data-action="screen-sharing">Open in Screen Sharing ↗</button> '
+                         '<button type="button" data-action="interactive-desktop">Browser desktop ↗</button> '
                          '<button type="button" data-action="viewer">OpenClaw Control UI ↗</button>' +
-                         note("Full OS screen controls the Linux desktop directly. Interactive desktop opens the gateway’s viewer."))
+                         note("Screen Sharing opens the full Xfce desktop on this Mac and copies its VNC password. The browser desktop shows the same session."))
         launchers.append(note("Fork opens a new Terminal conversation from that point. Resume continues the saved original. Use an idle session for direct resume. Buzz-only tools are available inside Buzz."))
     else:
         launchers.append(note("Start ./hiveyard dashboard --live to open the screen viewer or a native session in Terminal.") +

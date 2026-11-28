@@ -8,7 +8,8 @@
 // Node built-ins only. The SUPERVISOR_* variables exist for tests; the defaults are the
 // real container values.
 import net from 'node:net';
-import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
 
 const env = process.env;
 const die = (code, msg) => { console.error(`supervisor: ${msg}`); process.exit(code); };
@@ -57,6 +58,14 @@ v4.listen(listenPort, '127.0.0.1', () => {
 const v6 = net.createServer(forward);
 v6.on('error', () => {});
 v6.listen(listenPort, '::1');
+
+if (existsSync('/config/start-desktop.sh')) {
+  env.XDG_RUNTIME_DIR = '/tmp/hiveyard-desktop';
+  env.XAUTHORITY = env.XDG_RUNTIME_DIR + '/Xauthority';
+  env.DISPLAY = ':1';
+  const desktop = spawnSync('/bin/sh', ['/config/start-desktop.sh'], { stdio: 'inherit', timeout: 20000 });
+  if (desktop.status !== 0) console.error('supervisor: TigerVNC startup failed; continuing with the gateway');
+}
 
 const child = spawn(childCmd[0], childCmd.slice(1), { cwd: childCwd, stdio: 'inherit' });
 child.on('error', (e) => die(127, `cannot start ${childCmd[0]} in ${childCwd}: ${e.code ?? e.message}`));
