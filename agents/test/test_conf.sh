@@ -183,6 +183,12 @@ for bad in "" "${k1%?}" "${k1}0" "$(printf %s "$k1" | tr a-f A-F)" "$k1," ",$k1"
 done
 conf_write openclaw "allow_from=$k1,$k2"; [[ $(conf_read openclaw allow_from) == "$k1,$k2" ]] || fail "allow_from not stored"
 conf_write openclaw siblings=no; [[ $(conf_read openclaw siblings) == no ]] || fail "siblings=no not stored"
+# dm_channel: a lowercase UUID or none
+for bad in "" "not-a-uuid" "BDA159BB-4CAF-4261-ABF6-AFDED6AA0324" "bda159bb-4caf-4261-abf6-afded6aa0324x" "off"; do
+    run conf_write openclaw "dm_channel=$bad"; [[ $rc == 2 ]] || fail "dm_channel '$bad' accepted"
+done
+conf_write openclaw dm_channel=bda159bb-4caf-4261-abf6-afded6aa0324; [[ $(conf_read openclaw dm_channel) == bda159bb-4caf-4261-abf6-afded6aa0324 ]] || fail "dm_channel not stored"
+conf_write openclaw dm_channel=none; [[ $(conf_read openclaw dm_channel) == none ]] || fail "dm_channel=none not stored"
 
 # --- a hostile agent.conf is parsed, never sourced -----------------------------
 pwn="$tmp/pwned"

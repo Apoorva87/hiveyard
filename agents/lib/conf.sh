@@ -20,7 +20,7 @@
 
 CONF_REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 CONF_NAME_PATTERN='^[a-z][a-z0-9-]{1,30}$'
-CONF_KEYS="runtime auth container room_uuid desired desktop siblings allow_from"
+CONF_KEYS="runtime auth container room_uuid desired desktop siblings allow_from dm_channel"
 
 validate_name() {
     local value=${1-}
@@ -125,6 +125,12 @@ conf_value_ok() {
     # allow_from: one or more comma-separated public keys, each 64 lowercase hex characters.
     if [[ $key == allow_from ]] && ! (LC_ALL=C; [[ $value =~ ^[0-9a-f]{64}(,[0-9a-f]{64})*$ ]]); then
         report fail agent "agent.conf allow_from must be comma-separated public keys of 64 lowercase hex characters"
+        return 1
+    fi
+    # dm_channel: the owner's DM with the bot, a lowercase UUID, or none.
+    if [[ $key == dm_channel && $value != none ]] &&
+        ! (LC_ALL=C; [[ $value =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]); then
+        report fail agent "agent.conf dm_channel must be a lowercase channel UUID or 'none'"
         return 1
     fi
 }

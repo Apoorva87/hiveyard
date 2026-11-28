@@ -7,6 +7,7 @@
 #   shell NAME | logs NAME [-f] [-n N] | view NAME [--port N] [--no-copy] [--vnc]
 #   desktop NAME enable|disable
 #   siblings NAME enable PUBKEY... | siblings NAME disable
+#   dm NAME CHANNEL_UUID | dm NAME off
 #   start-desired | stop-all     (used by ./hiveyard up and ./hiveyard down)
 #
 # `add` narrates every consequential step (what, why, the secret or grant involved,
@@ -79,6 +80,9 @@ Usage: ./hiveyard agent COMMAND
                         saved as <agent dir>/owner-proof.json) to every event, so your Buzz agents
                         act on its mentions, and it also accepts messages from the listed agents'
                         public keys. The proof lets the bot direct your Buzz agents as you.
+  dm NAME CHANNEL_UUID | dm NAME off
+                        Also listen in your DM with the bot (its channel ID is in a message link,
+                        channel=...), like in its room. Replies there need siblings enabled.
 
 Used by ./hiveyard up and down:
   start-desired         Start every agent recorded as running.
@@ -781,6 +785,52 @@ cmd_siblings() {
     fi
 }
 
+# cmd_dm NAME CHANNEL_UUID | NAME off: add (or drop) the owner's DM with the bot as a channel
+# the bot listens in, then rewrite the configuration and recreate the container.
+cmd_dm() {
+    [[ $# == 2 ]] || die_usage
+    local name=$1 want=$2 total=3 dir cname room st out
+    validate_name "$name"
+    need_jq
+    if [[ $want != off ]] && ! (LC_ALL=C; [[ $want =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]); then
+        report fail agent "the DM's channel ID must be a lowercase UUID (the channel= part of a message link), or 'off'"
+        exit 2
+    fi
+    dir=$(existing_dir "$name")
+    cname=$(conf_read "$name" container) || { report fail agent "agent.conf for '$name' has no container"; exit 1; }
+    room=$(conf_read "$name" room_uuid) || { report fail agent "agent '$name' has no recorded room; run ./hiveyard agent add openclaw first"; exit 1; }
+    if [[ $want == "$room" ]]; then
+        report fail agent "$want is the agent's room '$AGENT_ROOM', not a DM"
+        exit 2
+    fi
+    open_log "$dir" 0
+    NARRATE_AREA=dm
+    [[ $want == off ]] && want=none
+    narrate_step "$total" "Record dm_channel=$want for agent '$name' in $dir/agent.conf" \
+        "the bot listens in its room and, with this set, also in your DM with it; the configuration is derived from this setting, so a restart or a rerun of add keeps it" \
+        "none: a channel ID in an owner-only file"
+    conf_write "$name" "dm_channel=$want" || exit 1
+    narrate_result pass "recorded dm_channel=$want"
+    narrate_step "$total" "Rewrite the agent's configuration (agents/openclaw/generate.sh $name $room)" \
+        "OpenClaw's configuration is read-only to the agent; the DM becomes one more channel it subscribes to, answering you without a mention" \
+        "secret: the existing gateway token in $dir/config/openclaw.json is kept and never shown"
+    if ! out=$("$BASH" "$AGENT_HOME/openclaw/generate.sh" "$name" "$room" 2>&1); then
+        narrate_result fail "configuration not written: $(tool_text "$out")"
+        exit 1
+    fi
+    narrate_result pass "rewrote $dir/config/openclaw.json"
+    st=$(container_state "$cname") || exit 1
+    if [[ $st == running ]]; then
+        start_agent "$name" "$total" || exit 1
+    else
+        narrate_step "$total" "Recreate the container" "the new configuration applies when it starts" "none"
+        narrate_result warn "agent '$name' is not running ($st): the change takes effect at its next start (./hiveyard agent start $name)"
+    fi
+    if [[ $want != none && $(conf_read "$name" siblings 2>/dev/null || true) != yes ]]; then
+        narrate_result warn "siblings is not enabled, so the bot does not carry your proof and is not one of your agents in the DM; replies there were tested only with siblings enabled (./hiveyard agent siblings $name enable ...)"
+    fi
+}
+
 cmd_check() {
     [[ $# == 1 ]] || die_usage
     validate_name "$1"
@@ -990,6 +1040,7 @@ case $cmd in
     view) cmd_view "$@" ;;
     desktop) cmd_desktop "$@" ;;
     siblings) cmd_siblings "$@" ;;
+    dm) cmd_dm "$@" ;;
     start-desired) cmd_start_desired "$@" ;;
     stop-all) cmd_stop_all "$@" ;;
     help|-h|--help) usage ;;

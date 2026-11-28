@@ -4,7 +4,7 @@ Reference for `./hiveyard agent`, which runs an OpenClaw agent in a hardened con
 
 **Read this first.** Stage 1, which is what exists today, is a hardened container. It is **not network-contained**. The agent can reach the internet, the relay stack's internal services, GBrain (when it runs), this Mac and your local network. What stage 1 does enforce is the container's own file system and privileges, and the check (`./hiveyard agent check openclaw`) lists every claim it enforces and every gap it does not. Do not describe this agent as isolated, sandboxed or safe against a hostile agent.
 
-Contents: [Stage plan](#stage-plan) · [Requirements](#requirements) · [Things that may surprise you](#things-that-may-surprise-you) · [Set up](#set-up) · [The setup is announced before it runs](#the-setup-is-announced-before-it-runs) · [Model access modes](#model-access-modes) · [Sign in](#sign-in) · [Commands](#commands) · [Let your other agents work with it](#let-your-other-agents-work-with-it) · [Watch and enter the agent](#watch-and-enter-the-agent) · [The containment check](#the-containment-check) · [State and privacy](#state-and-privacy) · [Owner key handling and its limits](#owner-key-handling-and-its-limits) · [Troubleshooting](#troubleshooting) · [Removal](#removal) · [Not proven yet](#not-proven-yet)
+Contents: [Stage plan](#stage-plan) · [Requirements](#requirements) · [Things that may surprise you](#things-that-may-surprise-you) · [Set up](#set-up) · [The setup is announced before it runs](#the-setup-is-announced-before-it-runs) · [Model access modes](#model-access-modes) · [Sign in](#sign-in) · [Commands](#commands) · [Let your other agents work with it](#let-your-other-agents-work-with-it) · [Talk to it in a DM](#talk-to-it-in-a-dm) · [Watch and enter the agent](#watch-and-enter-the-agent) · [The containment check](#the-containment-check) · [State and privacy](#state-and-privacy) · [Owner key handling and its limits](#owner-key-handling-and-its-limits) · [Troubleshooting](#troubleshooting) · [Removal](#removal) · [Not proven yet](#not-proven-yet)
 
 ## Stage plan
 
@@ -199,6 +199,7 @@ This runs OpenClaw's own device-code login inside the running container (no term
 | `./hiveyard agent logs NAME [-f] [-n N]` | The container's log (the Gateway's console). `-f` follows it. |
 | `./hiveyard agent desktop NAME enable\|disable` | Add (or remove) a full graphical desktop of the agent's own Linux system to the window: builds a small image layer, rewrites the configuration and recreates the container. See [A full desktop](#a-full-desktop). |
 | `./hiveyard agent siblings NAME enable PUBKEY...` / `siblings NAME disable` | Attach (or drop) your owner proof and the agents the bot accepts messages from, rewrite the configuration and recreate the container. See [Let your other agents work with it](#let-your-other-agents-work-with-it). |
+| `./hiveyard agent dm NAME CHANNEL_UUID` / `dm NAME off` | Also listen in your DM with the bot, then rewrite the configuration and recreate the container. See [Talk to it in a DM](#talk-to-it-in-a-dm). |
 | `./hiveyard agent view NAME [--port N] [--no-copy]` | A local-only window onto the agent: OpenClaw's Control UI with its live Browser and Terminal panels. See [Watch and enter the agent](#watch-and-enter-the-agent). |
 
 Exit status of the `agent` commands: 0 done; 1 failed or refused; 2 bad usage or input; 3 not implemented (`apikey`, `local`); 4 (`login` only) a sign-in is already pending.
@@ -222,6 +223,12 @@ Steps:
 `./hiveyard agent siblings openclaw disable` drops the proof and the extra senders from the configuration and recreates the container; the proof file is kept.
 
 **What this gives the bot.** Buzz describes the proof as letting the key "direct your Buzz coding agents to run commands as you". It has no expiry, and no Buzz control withdraws it by itself: giving the bot a new key, or turning off proof admission on the relay (which also affects the desktop agents), ends it. Stage 1 is not network-contained, so anyone who controls the agent could use that. The containment check lists a `siblings` gap while it is on.
+
+## Talk to it in a DM
+
+OpenClaw's Buzz plugin lists DMs as not supported yet, but it subscribes to every channel ID in its configuration that is not archived, without telling rooms from DMs, and a Buzz DM carries the same message kind and `h` tag as a room. `./hiveyard agent dm openclaw CHANNEL_UUID` adds your DM with the bot to that list, answering you there without a mention, and recreates the container. Get the ID from a message in the DM: **Copy link** gives a `buzz://message?channel=...` link. `dm openclaw off` removes it.
+
+Replies in a DM have been tried only with [siblings](#let-your-other-agents-work-with-it) enabled, so the bot carries your proof; the command warns when it is not.
 
 ## Watch and enter the agent
 

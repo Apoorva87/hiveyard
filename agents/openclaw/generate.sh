@@ -161,6 +161,17 @@ if [[ $(conf_read "$name" siblings 2>/dev/null || true) == yes ]]; then
 else
     rm -f "$proof"
 fi
+# --- the owner's DM with the bot: listened to like the room --------------------------------
+# OpenClaw's Buzz plugin subscribes to every configured channel ID that is not archived, and
+# does not tell rooms from DMs, so the DM is one more entry in groups.
+dm=$(conf_read "$name" dm_channel 2>/dev/null || true)
+if [[ -n $dm && $dm != none ]]; then
+    if [[ $dm == "$room" ]]; then
+        report fail generate "dm_channel is the agent's room $room; it must be the owner's DM with the bot" >&2
+        exit 1
+    fi
+    rendered=$(jq --arg dm "$dm" '.channels.buzz.groups[$dm] = {requireMention: false}' <<< "$rendered")
+fi
 printf '%s\n' "$rendered" | put "$config/openclaw.json"
 put "$config/supervisor.mjs" < "$here/supervisor.mjs"
 put "$config/probe.mjs" < "$here/probe.mjs"

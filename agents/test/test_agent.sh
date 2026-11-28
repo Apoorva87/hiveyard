@@ -1378,10 +1378,43 @@ t_siblings() {
     no_secrets
 }
 
+t_dm() {
+    newcase
+    ag add openclaw; expect_eq "$rc" 0 "add"
+    local cfg room dmid
+    cfg=$D/config/openclaw.json
+    room=$(sed -n 's/^room_uuid=//p' "$D/agent.conf")
+    dmid=99999999-8888-7777-6666-555555555555
+    ag dm; expect_eq "$rc" 2 "no arguments"
+    ag dm openclaw; expect_eq "$rc" 2 "no channel"
+    ag dm openclaw not-a-uuid; expect_eq "$rc" 2 "a bad channel ID"
+    ag dm openclaw BDA159BB-4CAF-4261-ABF6-AFDED6AA0324; expect_eq "$rc" 2 "an uppercase channel ID"
+    ag dm openclaw "$room"; expect_eq "$rc" 2 "the room as a DM"
+    ag dm openclaw "$dmid" extra; expect_eq "$rc" 2 "an extra argument"
+    ag dm nosuch "$dmid"; [[ $rc != 0 ]] || fail "an agent that does not exist was accepted"
+    fresh_log
+    ag dm openclaw "$dmid"; expect_eq "$rc" 0 "dm"
+    expect_eq "$(grep -o '\[[0-9]*/[0-9]*\]' "$C/err" | tr '\n' ' ')" "[1/3] [2/3] [3/3] " "numbered steps"
+    grep -qx "dm_channel=$dmid" "$D/agent.conf" || fail "agent.conf does not record the DM"
+    jq -e --arg d "$dmid" --arg r "$room" '.channels.buzz.groups[$d] == {requireMention: false} and .channels.buzz.defaultTo == $r and (.channels.buzz.groups | has($r))' "$cfg" >/dev/null || fail "the DM is not configured next to the room"
+    expect_run_record "$CADDY"
+    expect_in "siblings is not enabled" "$C/err"
+    no_secrets
+    fresh_log
+    ag add openclaw; expect_eq "$rc" 0 "add keeps the DM"
+    jq -e --arg d "$dmid" '.channels.buzz.groups | has($d)' "$cfg" >/dev/null || fail "add dropped the DM"
+    fresh_log
+    ag dm openclaw off; expect_eq "$rc" 0 "dm off"
+    grep -qx 'dm_channel=none' "$D/agent.conf" || fail "agent.conf does not record dm_channel=none"
+    [[ $(jq -c --arg r "$room" '.channels.buzz.groups | keys == [$r]' "$cfg") == true ]] || fail "off kept the DM"
+    expect_not_in "siblings is not enabled" "$C/err"
+    no_secrets
+}
+
 ALL="t_add_fresh t_add_idempotent t_auth_not_implemented t_relay_not_localhost t_names t_interruptions
 t_genkey_output_untrusted t_redaction_fails_closed t_quiet t_start t_stop_status_stale t_remove t_login t_login_pending
 t_add_refreshes_files t_loops_continue t_loops_stdin t_desired_not_recorded t_front_door t_private_dir_in_checkout
-t_honest_wording t_stub_rejects t_shell t_logs t_view t_view_refusals t_desktop t_siblings t_static"
+t_honest_wording t_stub_rejects t_shell t_logs t_view t_view_refusals t_desktop t_siblings t_dm t_static"
 if [[ -n ${1-} ]]; then "$1"; echo "$1: ok"; exit 0; fi
 for t in $ALL; do "$t"; done
 echo "test_agent.sh: all checks passed"

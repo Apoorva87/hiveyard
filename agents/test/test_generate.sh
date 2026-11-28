@@ -282,6 +282,17 @@ run /bin/bash "$generate" sib "$room"; [[ $rc == 0 ]] || fail "siblings=no faile
 [[ $(jq -c .channels.buzz.groupAllowFrom "$scfg") == "[\"$owner\"]" ]] || fail "siblings=no kept extra senders"
 [[ -f $sib/owner-proof.json ]] || fail "siblings=no deleted the owner's proof file"
 
+# --- dm_channel adds the owner's DM as one more channel, and only then ---------------------
+dmid=99999999-8888-7777-6666-555555555555
+conf_write sib dm_channel=$dmid
+run /bin/bash "$generate" sib "$room"; [[ $rc == 0 ]] || { cat "$tmp/err" >&2; fail "generate with a DM failed: $rc"; }
+[[ $(jq -c --arg r "$room" --arg d "$dmid" '[(.channels.buzz.groups | keys) == ([$r, $d] | sort), .channels.buzz.groups[$d] == {requireMention: false}, .channels.buzz.defaultTo == $r]' "$scfg") == '[true,true,true]' ]] || fail "the DM is not a second channel next to the room"
+conf_write sib "dm_channel=$room"
+run /bin/bash "$generate" sib "$room"; [[ $rc == 1 ]] || fail "a DM equal to the room was accepted"
+conf_write sib dm_channel=none
+run /bin/bash "$generate" sib "$room"; [[ $rc == 0 ]] || fail "dm_channel=none failed: $rc"
+[[ $(jq -c --arg r "$room" '.channels.buzz.groups | keys == [$r]' "$scfg") == true ]] || fail "dm_channel=none kept the DM"
+
 # --- the desktop setting adds OpenClaw's managed Desktop, and only then ----------------------
 [[ $(jq -r 'has("desktop")' "$HIVEYARD_PRIVATE_DIR/agents/fifth/config/openclaw.json") == false ]] || fail "a default agent has a desktop block"
 . "$(cd "$(dirname "$0")/../.." && pwd)/agents/lib/conf.sh"
