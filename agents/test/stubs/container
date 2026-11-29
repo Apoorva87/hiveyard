@@ -52,6 +52,14 @@ keyflag=unset; [[ -z ${BUZZ_PRIVATE_KEY:-} ]] || keyflag=set
 { printf '%s\0' container "$@"; printf '| key=%s\n' "$keyflag"; } >> "$STUB_LOG"
 if [[ -f $state/read_stdin ]]; then cat > /dev/null; fi
 die() { echo "container stub: $*" >&2; exit "${2:-1}"; }
+if [[ ${1:-} == exec && ${2:-} == --interactive && ${3:-} == --user && ${4:-} == postgres && ${5:-} == hiveyard-buzz-pg && ${6:-} == psql ]]; then
+    [[ $# == 21 && ${15} == dm=* && ${17} == owner=* && ${19} == bot=* && ${20} == -f ]] || die "unexpected DM check arguments"
+    sql=$(cat)
+    [[ $sql == *'BEGIN READ ONLY;'* ]] || die "expected read-only DM check"
+    # Only the known owner/bot conversation is accepted by the fixture relay.
+    if [[ ${15} == dm=99999999-8888-7777-6666-555555555555 ]]; then echo t; else echo f; fi
+    exit 0
+fi
 sup=$(env | LC_ALL=C sed -n 's/^\(SUPERVISOR_[A-Za-z0-9_]*\)=.*/\1/p')
 [[ -z $sup ]] || printf '%s\n' "$sup" >> "$state/supervisor_env"
 failing() { [[ -f $state/fail_$1 ]]; }

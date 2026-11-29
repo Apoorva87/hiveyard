@@ -42,6 +42,8 @@
 <dt>Inspect recent OpenClaw gateway logs locally</dt><dd><code data-command="Read OpenClaw logs">./hiveyard agent logs openclaw -n 40</code></dd>
 <dt>Stop the stack after active turns finish</dt><dd><code data-command="Stop stack">./hiveyard down</code></dd>
 </dl></section></div>
+<h2>Messaging OpenClaw in Buzz</h2>
+<p>Use the configured room or the owner DM registered with <code>./hiveyard agent dm openclaw CHANNEL_UUID</code>. The command verifies private channel membership and recreates a running agent. Sibling messaging uses a separate owner proof and explicit sender keys. See the <a href="https://github.com/Apoorva87/hiveyard/blob/main/docs/agents.md#talk-to-it-in-a-dm">messaging setup</a> before enabling either mode.</p>
 <h2>Using the launchers</h2>
 <p>On the <a href="http://127.0.0.1:18790/">local dashboard</a>, use <strong>Open in Screen Sharing</strong> for the full Linux desktop or <strong>OpenClaw Control UI</strong> for web chat. The dashboard opens the viewer and prepares the clipboard. For a native Claude or Codex session, <strong>Open fork</strong> opens a copy in Terminal. <strong>Resume original</strong> continues the selected session, so choose an idle session.</p>
 <p>For the direct commands above, leave the forwarder running in one terminal. Open the printed portal or VNC address from another terminal. The default portal is <a href="http://127.0.0.1:18789/">localhost port 18789</a>. The forwarder copies the matching credential to your clipboard. If its port is occupied, pass <code>--port PORT</code> and open that port. For another managed VM, substitute its name from <code>./hiveyard agent status</code> in the shell or logs command.</p>
