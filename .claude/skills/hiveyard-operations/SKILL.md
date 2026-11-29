@@ -1,0 +1,1 @@
+../../../.agents/skills/hiveyard-operations/SKILL.md

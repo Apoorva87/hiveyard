@@ -22,6 +22,10 @@ Docs, setup guide and walk-throughs: **https://apoorva87.github.io/hiveyard/**
 
 The acceptance record identifies which program ran each check and where its evidence lives. [Acceptance record](docs/acceptance.md#evidence-from-the-setup-mac)
 
+## Everyday commands
+
+Run `./hiveyard health` for a color-coded, read-only full-stack check and the command list. Run `./hiveyard commands` for the list alone, or `./hiveyard help --open` for the [operator guide](site/help.html).
+
 ## Local activity dashboard
 
 Run `./hiveyard dashboard --live` and open **http://127.0.0.1:18790/**. The visible page checks session activity every 15 seconds and accounting every five minutes. OpenClaw’s session inventory is cached for 30 seconds. Select **Open Jaeger traces** at the top for trace search and span timelines. Ctrl-C stops the local dashboard and its desktop viewer.

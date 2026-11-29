@@ -21,6 +21,9 @@ Usage: ./hiveyard COMMAND
                       Then restarts the container agents recorded as running.
   status              Show containers, Buzz, the managed agents, the endpoints and
                       the container agents.
+  health [--color auto|always|never]
+                      Check the live full stack and print everyday commands.
+  commands            Print the everyday command reference.
   dashboard [--live]  Write the private HTML snapshot, or serve live activity and
                       session launchers on this Mac.
   down                Stop the Linux services, then the container agents (even if
@@ -33,7 +36,7 @@ Usage: ./hiveyard COMMAND
   demo memory [--smoke]
                       Check each agent's memory grant against a running GBrain.
                       --smoke also runs the full grant and promotion exercise.
-  help                Show this text.
+  help [--open]       Show this text, or open the local HTML operator guide.
 EOF
 }
 
@@ -94,6 +97,8 @@ case "${1:-help}" in
     doctor) [[ $# == 1 ]] || { usage; exit 2; }; doctor ;;
     up)     shift; up "$@" ;;
     status) [[ $# == 1 ]] || { usage; exit 2; }; status ;;
+    health) shift; exec python3 checks/health.py "$@" ;;
+    commands) [[ $# == 1 ]] || { usage; exit 2; }; exec python3 checks/health.py --commands-only ;;
     dashboard) shift; exec python3 observability/dashboard.py "$@" ;;
     down)   [[ $# == 1 ]] || { usage; exit 2; }; down ;;
     agent)  shift; exec agents/agent "$@" ;;
@@ -103,6 +108,8 @@ case "${1:-help}" in
             memory)  shift 2; exec examples/memory/preflight.sh "$@" ;;
             *) usage; exit 2 ;;
         esac ;;
-    help|-h|--help) usage ;;
+    help|-h|--help)
+        if [[ $# == 2 && $2 == --open ]]; then exec open "$root/site/help.html"; fi
+        [[ $# -le 1 ]] || { usage; exit 2; }; usage ;;
     *) usage; exit 2 ;;
 esac

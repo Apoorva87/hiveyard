@@ -3,6 +3,10 @@ Mac workspace on Apple Container 1.3.1 (every container is its own Linux VM): a 
 in a private Buzz room (self-hosted closed relay), scoped memory (GBrain), tracing (Jaeger), and a contained OpenClaw agent.
 Repo is PUBLIC. Technical docs: docs/internals/index.html (live at /internals/ on the Pages site). Roadmap: docs/internals/remaining.html.
 
+## Repository skills
+
+Use [hiveyard-operations](.agents/skills/hiveyard-operations/SKILL.md) to diagnose the running stack and [hiveyard-development](.agents/skills/hiveyard-development/SKILL.md) to change its implementation. Both are available to Codex and Claude from this checkout.
+
 ## Layout
 - `hiveyard` front door (doctor, up, status, down, agent, demo); `start.command`/`stop.command`; `versions.lock` pins every image/commit by digest
 - `infra/apple-container/**` relay stack, GBrain; `observability/**` Jaeger; `config/{buzz,gbrain}/**`; `checks/**`; `examples/{handoff,memory}`

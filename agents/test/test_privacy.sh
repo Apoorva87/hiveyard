@@ -24,7 +24,7 @@ command -v git >/dev/null 2>&1 || fail "git is required to run this test"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-PRIVACY_PATHS=(agents checks docs config infra observability examples site roles .github README.md LICENSE versions.lock .gitignore hiveyard start.command stop.command)
+PRIVACY_PATHS=(.agents/skills .claude/skills agents checks docs config infra observability examples site roles .github README.md LICENSE versions.lock .gitignore hiveyard start.command stop.command)
 # Generic names that identify nobody. node is the OpenClaw image's own Linux user (uid 1000),
 # seen in its recorded `container inspect` (/home/node/...), not a person.
 PRIVACY_ALLOW=" example someone you USER user name node "

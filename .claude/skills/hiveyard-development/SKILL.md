@@ -1,0 +1,1 @@
+../../../.agents/skills/hiveyard-development/SKILL.md

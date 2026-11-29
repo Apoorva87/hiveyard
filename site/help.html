@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark"><title>Operator help · Hiveyard</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+.guide{max-width:70rem;margin:auto;padding:1.5rem clamp(1rem,4vw,3rem);font-size:.94rem}
+.guide nav{display:flex;flex-wrap:wrap;gap:1rem}.guide h1{font-size:clamp(2rem,5vw,3.4rem);margin:1rem 0}
+.guide h2{margin:1.7rem 0 .5rem}.guide dl{margin:0}.guide dt{font-weight:600;margin-top:.65rem}
+.guide dd{margin:.15rem 0 .55rem}.guide code{overflow-wrap:anywhere;white-space:normal}
+.guide .commands{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,23rem),1fr));gap:.3rem 2rem}
+</style>
+</head><body><main class="guide">
+<nav aria-label="Operator navigation"><a href="index.html">Hiveyard overview</a><a href="setup.html">Setup</a><a href="reference.html">Reference</a></nav>
+<h1>Operator help</h1>
+<p>Run these commands from the Hiveyard checkout on the Mac that hosts the stack.</p>
+<h2>Check the stack</h2>
+<dl><dt>Live health report</dt><dd><code data-command="Check health">./hiveyard health</code></dd></dl>
+<p><strong class="st st-pass">OK</strong> means the named check passed. <strong class="st st-pending">WARN</strong> marks an unavailable on-demand feature. <strong class="st st-blocked">FAIL</strong> marks a required full-stack check that failed. <strong>SKIP</strong> means its prerequisite was unavailable. The command returns 1 when a required check fails. A core-only deployment reports failures for missing full-stack services.</p>
+<p>The report checks VM state, Buzz and subscription sign-in, OpenClaw’s Buzz channel and guest desktop, GBrain’s database and three agent grants, Jaeger’s query API and ingestion ports, and the dashboard. It makes read-only requests and uses zero model turns. For a custom relay TLS name, set <code>HIVEYARD_RELAY_HOST</code> to the configured hostname. Jaeger’s ingestion check opens TCP connections. Use the trace smoke command below for a write-and-readback test.</p>
+<p>Terminal colors are automatic. Use <code>./hiveyard health --color never</code> for plain text or <code>--color always</code> to retain colors in captured output.</p>
+<div class="commands"><section><h2>Start and inspect</h2><dl>
+<dt>Check Mac prerequisites</dt><dd><code data-command="Check prerequisites">./hiveyard doctor</code></dd>
+<dt>Start Buzz, GBrain, Jaeger and the desired agents</dt><dd><code data-command="Start full stack">./hiveyard up --full</code></dd>
+<dt>Inspect VM state, ports and managed runtimes</dt><dd><code data-command="Inspect inventory">./hiveyard status</code></dd>
+<dt>List the terminal reference</dt><dd><code data-command="Show commands">./hiveyard commands</code></dd>
+<dt>Open this guide locally</dt><dd><code data-command="Open operator help">./hiveyard help --open</code></dd>
+</dl></section><section><h2>Open a session</h2><dl>
+<dt>Serve the dashboard</dt><dd><code data-command="Serve dashboard">./hiveyard dashboard --live</code></dd>
+<dt>Open the running dashboard</dt><dd><code data-command="Open dashboard">open http://127.0.0.1:18790/</code></dd>
+<dt>Forward the OpenClaw web portal</dt><dd><code data-command="Forward OpenClaw web">./hiveyard agent view openclaw</code></dd>
+<dt>Forward the full Xfce desktop</dt><dd><code data-command="Forward full desktop">./hiveyard agent view openclaw --vnc</code></dd>
+<dt>Open the forwarded desktop in Screen Sharing</dt><dd><code data-command="Open Screen Sharing">open vnc://127.0.0.1:15900</code></dd>
+<dt>Open an agent shell</dt><dd><code data-command="Enter OpenClaw">./hiveyard agent shell openclaw</code></dd>
+</dl></section><section><h2>Memory and traces</h2><dl>
+<dt>Check native memory grants</dt><dd><code data-command="Check GBrain grants">./hiveyard demo memory</code></dd>
+<dt>Open Jaeger trace search</dt><dd><code data-command="Open Jaeger">open http://127.0.0.1:16686/</code></dd>
+<dt>Write and retrieve one synthetic trace</dt><dd><code data-command="Test a trace">checks/trace-smoke.py</code></dd>
+</dl></section><section><h2>Inspect and stop</h2><dl>
+<dt>List managed agents</dt><dd><code data-command="List agents">./hiveyard agent status</code></dd>
+<dt>Inspect recent OpenClaw gateway logs locally</dt><dd><code data-command="Read OpenClaw logs">./hiveyard agent logs openclaw -n 40</code></dd>
+<dt>Stop the stack after active turns finish</dt><dd><code data-command="Stop stack">./hiveyard down</code></dd>
+</dl></section></div>
+<h2>Using the launchers</h2>
+<p>On the <a href="http://127.0.0.1:18790/">local dashboard</a>, use <strong>Open in Screen Sharing</strong> for the full Linux desktop or <strong>OpenClaw Control UI</strong> for web chat. The dashboard opens the viewer and prepares the clipboard. For a native Claude or Codex session, <strong>Open fork</strong> opens a copy in Terminal. <strong>Resume original</strong> continues the selected session, so choose an idle session.</p>
+<p>For the direct commands above, leave the forwarder running in one terminal. Open the printed portal or VNC address from another terminal. The default portal is <a href="http://127.0.0.1:18789/">localhost port 18789</a>. The forwarder copies the matching credential to your clipboard. If its port is occupied, pass <code>--port PORT</code> and open that port. For another managed VM, substitute its name from <code>./hiveyard agent status</code> in the shell or logs command.</p>
+</main></body></html>
